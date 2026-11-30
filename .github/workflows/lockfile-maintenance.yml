@@ -73,7 +73,7 @@ jobs:
         if: steps.maintenance.outputs.changed == 'true' || github.event_name == 'pull_request'
         run: |
           set -euo pipefail
-          python3 scripts/check-version-consistency.py --cargo-only
+          python3 scripts/check-version-consistency.py
           cargo metadata --locked --format-version 1 --no-deps >/dev/null
           while IFS= read -r -d '' manifest; do
             directory="$(dirname "$manifest")"

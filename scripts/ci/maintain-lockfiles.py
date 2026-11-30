@@ -93,7 +93,9 @@ def maintain_cargo_lock(path: Path) -> None:
 
 def maintain_npm_lock(path: Path) -> None:
     manifest = path.parent / "package.json"
-    if not (ROOT / manifest).is_file():
+    lockfile = ROOT / path
+    manifest_file = ROOT / manifest
+    if not manifest_file.is_file():
         raise RuntimeError(f"no package.json beside {path}")
     run(
         [
@@ -106,6 +108,17 @@ def maintain_npm_lock(path: Path) -> None:
         ],
         cwd=ROOT / path.parent,
     )
+    package = json.loads(manifest_file.read_text(encoding="utf-8"))
+    lock = json.loads(lockfile.read_text(encoding="utf-8"))
+    root_package = lock.get("packages", {}).get("", {})
+    expected = (package.get("name"), package.get("version"))
+    actual = (lock.get("name"), lock.get("version"))
+    locked_root = (root_package.get("name"), root_package.get("version"))
+    if actual != expected or locked_root != expected:
+        raise RuntimeError(
+            f"{path} root metadata {actual!r}/{locked_root!r} "
+            f"does not match package.json {expected!r}"
+        )
 
 
 def main() -> int:

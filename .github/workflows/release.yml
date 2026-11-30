@@ -1367,7 +1367,7 @@ jobs:
             grep -Fq '/usr/bin/gitrun' <<< "$legacy_contents"
           else
             shopt -s nullglob
-            legacy_candidates=("$root"/GitRun-*-linux-x86_64-deb.deb)
+            legacy_candidates=("$root"/GitRun-v*-linux-x86_64-deb.deb)
             shopt -u nullglob
             if (("${#legacy_candidates[@]}" > 0)); then
               echo "A legacy migration DEB was staged for a standard release" >&2

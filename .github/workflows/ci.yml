@@ -3290,12 +3290,17 @@ jobs:
             mv "$tmp" "$icon"
           done
       - name: Build native ARM64 Dashboard
+        env:
+          RUST_BACKTRACE: full
+          RUST_LOG: tauri_bundler=trace,tauri_cli=debug
         run: |
           set -euo pipefail
           export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"
           mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
           npm --prefix crates/gitrun-dashboard-tauri run tauri build -- --ci --no-bundle
-          npm --prefix crates/gitrun-dashboard-tauri run tauri bundle -- --bundles appimage --no-binary-patching
+          # Keep the bundler verbose: Tauri otherwise reduces linuxdeploy failures
+          # to the generic "failed to run linuxdeploy" message.
+          npm --prefix crates/gitrun-dashboard-tauri run tauri bundle -- --verbose --bundles appimage --no-binary-patching
           appimage="$(find target/release/bundle -type f -name '*.AppImage' -print -quit)"
           test -n "$appimage"
           file "$appimage"

@@ -3114,6 +3114,7 @@ jobs:
       # Canary only: exercise GARR on the x64 Tauri job before considering a
       # repository-wide mirror change. ARM64 and all other jobs stay on Canonical.
       GITRUN_APT_MIRROR: https://ubuntu.mirror.garr.it/ubuntu-archive/
+      APPIMAGE_EXTRACT_AND_RUN: "1"
     outputs: *job_outputs
     steps:
       - *checkout
@@ -3238,6 +3239,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_INCREMENTAL: "0"
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.gitrun-ci/npm-cache
+      APPIMAGE_EXTRACT_AND_RUN: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

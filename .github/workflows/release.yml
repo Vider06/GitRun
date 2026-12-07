@@ -384,6 +384,8 @@ jobs:
       - name: Build standalone Dashboard AppImage
         if: matrix.kind == 'gnu'
         working-directory: crates/gitrun-dashboard-tauri
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           set -euo pipefail
           export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"

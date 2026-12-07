@@ -997,6 +997,7 @@ dependencies = [
  "rustc_version",
  "syn 2.0.119",
 ]
+
 [[package]]
 name = "digest"
 version = "0.10.7"
@@ -1997,6 +1998,7 @@ dependencies = [
  "bytes",
  "itoa",
 ]
+
 [[package]]
 name = "http-body"
 version = "1.1.0"
@@ -3995,7 +3997,8 @@ version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
- "ring", "rustls-pki-types",
+ "ring",
+ "rustls-pki-types",
  "untrusted 0.9.0",
 ]
 
@@ -4994,7 +4997,8 @@ dependencies = [
  "phf 0.11.3",
  "sha2 0.10.9",
  "signal-hook 0.3.18",
- "siphasher", "terminfo",
+ "siphasher",
+ "terminfo",
  "termios",
  "thiserror 1.0.69",
  "ucd-trie",

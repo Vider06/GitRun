@@ -23,26 +23,22 @@ PROBES = (
         "Fedora (glibc)",
         "fedora:latest",
         "dnf install -y pkgconf-pkg-config gcc gcc-c++ make curl wget file openssl-devel "
-        "libappindicator-gtk3-devel librsvg2-devel libxdo-devel webkit2gtk4.1-devel",
+        "libayatana-appindicator-gtk3-devel librsvg2-devel libxdo-devel webkit2gtk4.1-devel",
     ),
     (
         "Arch Linux (glibc)",
         "archlinux:latest",
         "pacman -Syu --noconfirm --needed pkgconf base-devel curl wget file openssl "
-        "appmenu-gtk-module libappindicator-gtk3 librsvg xdotool webkit2gtk-4.1",
+        "appmenu-gtk-module libayatana-appindicator librsvg xdotool webkit2gtk-4.1",
     ),
     (
         "openSUSE (glibc)",
         "opensuse/tumbleweed:latest",
-        "refreshed=0; "
-        "for attempt in 1 2 3; do "
-        "if zypper --non-interactive refresh --force; then refreshed=1; break; fi; "
-        "sleep 5; "
-        "done; "
-        "test \"$refreshed\" -eq 1; "
+        "zypper --non-interactive refresh --force && "
         "zypper --non-interactive install --no-recommends "
-        "pkgconf-pkg-config gcc gcc-c++ make curl wget file libopenssl-devel "
-        "libayatana-appindicator3-devel librsvg-devel webkitgtk3-devel",
+        "pkgconf-pkg-config gcc gcc-c++ make gtk3-devel webkitgtk3-devel "
+        "libopenssl-devel libayatana-appindicator3-devel librsvg-devel "
+        "curl wget file",
     ),
     (
         "Alpine Linux (musl, x86_64 APK)",
@@ -77,7 +73,9 @@ def main() -> int:
             + "pkg-config --exists webkit2gtk-4.1; "
             + "pkg-config --exists gtk+-3.0; "
             + "pkg-config --exists openssl; "
-            + "printf 'WebKitGTK %s\\n' \"$(pkg-config --modversion webkit2gtk-4.1)\""
+            + "pkg-config --exists ayatana-appindicator3-0.1; "
+            + "printf 'WebKitGTK %s\\n' \"$(pkg-config --modversion webkit2gtk-4.1)\"; "
+            + "printf 'AppIndicator %s\\n' \"$(pkg-config --modversion ayatana-appindicator3-0.1)\""
         )
         result = subprocess.run(
             ["docker", "run", "--rm", "--pull=always", image, "sh", "-ec", command],

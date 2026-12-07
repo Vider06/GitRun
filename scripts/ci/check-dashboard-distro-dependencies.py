@@ -35,11 +35,10 @@ PROBES = (
         "openSUSE (glibc)",
         "opensuse/tumbleweed:latest",
         "zypper --non-interactive refresh --force && "
-        "zypper --non-interactive update && "
         "zypper --non-interactive install --no-recommends "
-        "webkit2gtk3-devel libopenssl-devel curl wget file libappindicator3-1 "
-        "librsvg-devel && "
-        "zypper --non-interactive install -t pattern devel_basis",
+        "pkg-config gcc gcc-c++ make gtk+3-devel webkitgtk3-devel "
+        "libopenssl-devel libayatana-appindicator3-devel librsvg-devel "
+        "curl wget file",
     ),
     (
         "Alpine Linux (musl, x86_64 APK)",
@@ -74,7 +73,9 @@ def main() -> int:
             + "pkg-config --exists webkit2gtk-4.1; "
             + "pkg-config --exists gtk+-3.0; "
             + "pkg-config --exists openssl; "
-            + "printf 'WebKitGTK %s\\n' \"$(pkg-config --modversion webkit2gtk-4.1)\""
+            + "pkg-config --exists ayatana-appindicator3-0.1; "
+            + "printf 'WebKitGTK %s\\n' \"$(pkg-config --modversion webkit2gtk-4.1)\"; "
+            + "printf 'AppIndicator %s\\n' \"$(pkg-config --modversion ayatana-appindicator3-0.1)\""
         )
         result = subprocess.run(
             ["docker", "run", "--rm", "--pull=always", image, "sh", "-ec", command],

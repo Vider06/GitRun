@@ -2995,7 +2995,8 @@ dependencies = [
 
 [[package]]
 name = "objc2-core-graphics"
-version = "0.3.2"source = "registry+https://github.com/rust-lang/crates.io-index"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e022c9d066895efa1345f8e33e584b9f958da2fd4cd116792e15e07e4720a807"
 dependencies = [
  "bitflags 2.13.2",
@@ -5992,7 +5993,8 @@ dependencies = [
 
 [[package]]
 name = "windows-targets"
-version = "0.52.6"source = "registry+https://github.com/rust-lang/crates.io-index"
+version = "0.52.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b724f72796e036ab90c1021d4780d4d3d648aca59e491e6b98e725b84e99973"
 dependencies = [
  "windows_aarch64_gnullvm 0.52.6",

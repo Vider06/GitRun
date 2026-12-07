@@ -34,15 +34,12 @@ PROBES = (
     (
         "openSUSE (glibc)",
         "opensuse/tumbleweed:latest",
-        "refreshed=0; "
-        "for attempt in 1 2 3; do "
-        "if zypper --non-interactive refresh --force; then refreshed=1; break; fi; "
-        "sleep 5; "
-        "done; "
-        "test \"$refreshed\" -eq 1; "
+        "zypper --non-interactive refresh --force && "
+        "zypper --non-interactive update && "
         "zypper --non-interactive install --no-recommends "
-        "pkgconf-pkg-config gcc gcc-c++ make curl wget file libopenssl-devel "
-        "libayatana-appindicator3-devel librsvg-devel webkitgtk3-devel",
+        "webkit2gtk3-devel libopenssl-devel curl wget file libappindicator3-1 "
+        "librsvg-devel && "
+        "zypper --non-interactive install -t pattern devel_basis",
     ),
     (
         "Alpine Linux (musl, x86_64 APK)",

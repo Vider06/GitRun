@@ -21,6 +21,7 @@ def main() -> int:
     ci = read(".github/workflows/ci.yml")
     workflow = read(".github/workflows/dashboard-musl-appimage.yml")
     packager = read("scripts/ci/prepare-musl-dashboard-appdir.sh")
+    runner_setup = read("scripts/ci/prepare-rust-system-deps.sh")
     validator = read("scripts/ci/check-musl-dashboard-appdir.py")
     docs = read("docs/DESKTOP_MUSL_APPIMAGE.md")
 
@@ -41,6 +42,17 @@ def main() -> int:
 
     if "python3 scripts/ci/check-desktop-appimage-contracts.py" not in ci:
         errors.append("CI release-contracts job does not run the Desktop AppImage contract")
+
+    if 'chmod 0644 "$tmp"' not in runner_setup:
+        errors.append("shared Tauri icon normalization must make generated PNGs world-readable")
+    if 'chmod 0644 "$tmp"' not in ci:
+        errors.append("ARM64 Tauri icon normalization must make generated PNGs world-readable")
+    for marker in (
+        'RUST_LOG: tauri_bundler=trace,tauri_cli=debug',
+        'tauri bundle -- --verbose --bundles deb,appimage --no-binary-patching',
+    ):
+        if marker not in ci:
+            errors.append(f"x86_64 Tauri bundling is missing diagnostic marker {marker!r}")
 
     workflow_markers = (
         "pull_request:",

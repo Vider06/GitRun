@@ -16,6 +16,8 @@ icons=(crates/gitrun-dashboard-tauri/src-tauri/icons/*.png)
 for icon in "${icons[@]}"; do
   tmp="$(mktemp --suffix=.png)"
   convert "$icon" -alpha on -define png:color-type=6 "PNG32:$tmp"
+  # ImageMagick creates mktemp outputs as 0600; AppImages need public-readable icons.
+  chmod 0644 "$tmp"
   mv "$tmp" "$icon"
 done
 

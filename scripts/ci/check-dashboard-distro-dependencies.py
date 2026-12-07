@@ -23,20 +23,20 @@ PROBES = (
         "Fedora (glibc)",
         "fedora:latest",
         "dnf install -y pkgconf-pkg-config gcc gcc-c++ make curl wget file openssl-devel "
-        "libappindicator-gtk3-devel librsvg2-devel libxdo-devel webkit2gtk4.1-devel",
+        "libayatana-appindicator-gtk3-devel librsvg2-devel libxdo-devel webkit2gtk4.1-devel",
     ),
     (
         "Arch Linux (glibc)",
         "archlinux:latest",
         "pacman -Syu --noconfirm --needed pkgconf base-devel curl wget file openssl "
-        "appmenu-gtk-module libappindicator-gtk3 librsvg xdotool webkit2gtk-4.1",
+        "appmenu-gtk-module libayatana-appindicator librsvg xdotool webkit2gtk-4.1",
     ),
     (
         "openSUSE (glibc)",
         "opensuse/tumbleweed:latest",
         "zypper --non-interactive refresh --force && "
         "zypper --non-interactive install --no-recommends "
-        "pkg-config gcc gcc-c++ make gtk+3-devel webkitgtk3-devel "
+        "pkgconf-pkg-config gcc gcc-c++ make gtk3-devel webkitgtk3-devel "
         "libopenssl-devel libayatana-appindicator3-devel librsvg-devel "
         "curl wget file",
     ),

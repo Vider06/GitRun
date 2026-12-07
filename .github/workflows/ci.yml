@@ -2308,7 +2308,11 @@ jobs:
           Terminal=false
           Categories=Development;System;
           DESKTOP
-          GOBIN="$RUNNER_TEMP/bin" go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
+          source "$RUNNER_TEMP/ci-lib.sh"
+          # sum.golang.org occasionally resets HTTP/2 streams on hosted runners;
+          # retry the pinned tool install without bypassing checksum verification.
+          ci_retry 4 5 env GOBIN="$RUNNER_TEMP/bin" GOPROXY="https://proxy.golang.org,direct" \
+            go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
           export PATH="$RUNNER_TEMP/bin:$PATH"
           cat > "$RUNNER_TEMP/dashboard-musl-nfpm.yaml" <<NFPM
           name: gitrun-desktop
@@ -3197,11 +3201,16 @@ jobs:
           build() { (cd crates/gitrun-dashboard-tauri && npm run tauri build -- --ci --no-bundle); }
           ci_run "tauri build --no-bundle" build
       - name: Bundle Tauri application
+        env:
+          RUST_BACKTRACE: full
+          RUST_LOG: tauri_bundler=trace,tauri_cli=debug
         run: |
           source "$RUNNER_TEMP/ci-lib.sh"
           export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"
           mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          bundle() { (cd crates/gitrun-dashboard-tauri && npm run tauri bundle -- --bundles deb,appimage --no-binary-patching); }
+          # Keep linuxdeploy's plugin diagnostics visible instead of reducing
+          # AppImage packaging failures to Tauri's generic exit message.
+          bundle() { (cd crates/gitrun-dashboard-tauri && npm run tauri bundle -- --verbose --bundles deb,appimage --no-binary-patching); }
           ci_run "tauri bundle (deb, appimage)" bundle
       - name: Upload Tauri bundles for release package certification
         if: success()
@@ -3287,6 +3296,8 @@ jobs:
           for icon in "${icons[@]}"; do
             tmp="$(mktemp --suffix=.png)"
             convert "$icon" -alpha on -define png:color-type=6 "PNG32:$tmp"
+            # mktemp defaults to 0600; the generated AppDir must be readable by all users.
+            chmod 0644 "$tmp"
             mv "$tmp" "$icon"
           done
       - name: Build native ARM64 Dashboard

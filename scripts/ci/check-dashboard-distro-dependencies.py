@@ -35,7 +35,10 @@ PROBES = (
         "openSUSE (glibc)",
         "opensuse/tumbleweed:latest",
         "zypper --non-interactive refresh --force && "
-        "zypper --non-interactive install --no-recommends "
+        # The rolling image can be newer than the repository snapshot served
+        # during this run. Permit the solver to align already-installed runtime
+        # libraries with the matching -devel packages from the refreshed repos.
+        "zypper --non-interactive install --no-recommends --allow-downgrade "
         "pkgconf-pkg-config gcc gcc-c++ make gtk3-devel webkitgtk3-devel "
         "libopenssl-devel libayatana-appindicator3-devel librsvg-devel "
         "curl wget file",

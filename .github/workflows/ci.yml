@@ -570,7 +570,7 @@ jobs:
 
       - name: Publish secret pattern findings to Code Scanning
         if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: gitrun-secret-patterns.sarif
           category: gitrun-secret-patterns
@@ -3409,7 +3409,7 @@ jobs:
       - *checkout
       - *boot
       - name: Expose GitHub Actions runtime
-        uses: crazy-max/ghaction-github-runtime@04d248b84655b509d8c44dc1d6f990c879747487 # v4.0.0
+        uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
       - name: Restore Docker tools cache
         id: c_dtools
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

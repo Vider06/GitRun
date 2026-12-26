@@ -306,6 +306,44 @@ def ensure_powershell():
  ghfile("GITHUB_PATH",str(Path(pwsh).parent)+"\n")
  cache_note("pwsh",os.getenv("PRIMARY",""),os.getenv("MATCHED",""),root)
  run([pwsh,"--version"])
+def garr_apt_canary():
+ apt_install([])
+ codename="noble"
+ osrel=Path("/etc/os-release")
+ if osrel.exists():
+  match=re.search(r"(?m)^VERSION_CODENAME=(.*)$",osrel.read_text(errors="replace"))
+  if match:codename=match.group(1).strip().strip('"')
+ url=f"https://ubuntu.mirror.garr.it/ubuntu-archive/dists/{codename}/InRelease"
+ started=time.monotonic()
+ req=urllib.request.Request(url,method="GET")
+ with urllib.request.urlopen(req,timeout=60) as response:
+  response.read(1024);print(f"GARR InRelease: HTTP {response.status}")
+ print(f"Probing GARR InRelease for Ubuntu {codename}")
+ ci=Path(os.getenv("CI_DIR",Path(os.environ["RUNNER_TEMP"])/"gitrun-ci"));ci.mkdir(parents=True,exist_ok=True)
+ (ci/"apt-mirror-forced").touch();(ci/"apt-updated").touch()
+ elapsed=int(time.monotonic()-started)
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:
+   f.write("### GARR APT mirror canary\n\n| Measurement | Result |\n|---|---|\n")
+   f.write("| Mirror | https://ubuntu.mirror.garr.it/ubuntu-archive/ |\n")
+   f.write(f"| Ubuntu suite | {codename} |\n| APT index refresh | success |\n| APT index refresh duration | {elapsed}s |\n| InRelease probe | success |\n\n")
+def docker_tools():
+ arch=os.getenv("RUNNER_ARCH","X64").lower()
+ if arch=="x64":dk="x86_64";compose_url="https://github.com/docker/compose/releases/download/v5.5.1/docker-compose-linux-x86_64";compose_sha="db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576";buildx_url="https://github.com/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-amd64";buildx_sha="9447199cdb435f25880548343c128a4b6650e8891ee598905d8d29d39a8e359b";hadolint_url="https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64";hadolint_sha="c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507"
+ elif arch=="arm64":dk="aarch64";compose_url="https://github.com/docker/compose/releases/download/v5.5.1/docker-compose-linux-aarch64";compose_sha="732e3a84c1a0f67256ce80bc2598a24546b10ca05f9faa97efceb1171ece2ef7";buildx_url="https://github.com/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-arm64";buildx_sha="e5cc9fe3bbff5cbc91230981f7860e06076110730a2db997082652199042a1f2";hadolint_url="https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-arm64";hadolint_sha="f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d"
+ else:raise RuntimeError("unsupported Docker tools architecture: "+arch)
+ cache_note("docker-tools",os.getenv("PRIMARY",""),os.getenv("MATCHED",""),Path(os.environ["RUNNER_TOOL_CACHE"])/"gitrun-tools")
+ cli_url=f"https://download.docker.com/linux/static/stable/{dk}/docker-29.8.1.tgz"
+ cli=ensure_pinned_tool("docker-cli","29.8.1",cli_url,"","archive","docker")
+ compose=ensure_pinned_tool("docker-compose","5.5.1",compose_url,compose_sha)
+ buildx=ensure_pinned_tool("docker-buildx","0.37.1",buildx_url,buildx_sha)
+ hadolint=ensure_pinned_tool("hadolint","2.15.1",hadolint_url,hadolint_sha)
+ docker_config=Path(os.environ["DOCKER_CONFIG"]);(docker_config/"cli-plugins").mkdir(parents=True,exist_ok=True)
+ plugin=docker_config/"cli-plugins"/"docker-buildx"
+ plugin.unlink(missing_ok=True);plugin.symlink_to(buildx)
+ for args in ([str(cli),"--version"],[str(compose),"version"],[str(buildx),"version"],[str(hadolint),"--version"]):
+  if not run_logged(" ".join(args[:2]),args):raise SystemExit(1)
 def rust_audit_cache_report():
  def state(outcome,matched,primary):
   if outcome=="success":return "saved"
@@ -322,7 +360,6 @@ def rust_audit_cache_report():
    f.write("\n")
 def apt_install(packages):
  packages=list(dict.fromkeys(packages))
- if not packages:return
  if shutil.which("apt-get") is None:raise RuntimeError("apt-get is unavailable; required packages: "+", ".join(packages))
  sudo=[] if os.geteuid()==0 else ["sudo","-n"]
  if sudo and subprocess.run(sudo+["true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:raise RuntimeError("APT prerequisites are missing and passwordless sudo is unavailable")
@@ -365,6 +402,7 @@ def apt_install(packages):
   args=["apt-get","-o",f"Dir::Etc::sourcelist={sourcelist}","-o",f"Dir::Etc::sourceparts={parts}/","-o","Acquire::http::Timeout=30","-o","Acquire::https::Timeout=30","-o","Acquire::Retries=2","update"]
   if privileged(args,"apt-update.log"):raise RuntimeError("apt-get update failed")
   (ci/"apt-updated").touch()
+ if not packages:return
  args=["env","DEBIAN_FRONTEND=noninteractive","apt-get","-o","Acquire::http::Timeout=30","-o","Acquire::https::Timeout=30","-o","Acquire::Retries=2","install","-y","--no-install-recommends",*packages]
  if privileged(args,"apt.log"):raise RuntimeError("apt-get install failed for: "+", ".join(packages))
 def ensure_apt_packages(packages,commands=()):
@@ -1197,7 +1235,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"actionlint":actionlint,"ensure-powershell":ensure_powershell,"rust-audit-cache-report":rust_audit_cache_report,"rust-keys":rust_keys,"tauri-system-deps":tauri_system_deps,"tauri-linux-deps":tauri_linux_deps,"metadata-tools":metadata_tools,"package-inspection-tools":package_inspection_tools,"release-inspection-tools":release_inspection_tools,"assemble-release-assets":assemble_release_assets,"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"garr-apt-canary":garr_apt_canary,"docker-tools":docker_tools,"actionlint":actionlint,"ensure-powershell":ensure_powershell,"rust-audit-cache-report":rust_audit_cache_report,"rust-keys":rust_keys,"tauri-system-deps":tauri_system_deps,"tauri-linux-deps":tauri_linux_deps,"metadata-tools":metadata_tools,"package-inspection-tools":package_inspection_tools,"release-inspection-tools":release_inspection_tools,"assemble-release-assets":assemble_release_assets,"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

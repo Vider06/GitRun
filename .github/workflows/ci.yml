@@ -2238,38 +2238,7 @@ jobs:
       - *checkout
       - *boot
       - name: Probe GARR Ubuntu archive and refresh APT indexes
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          sudo env GITRUN_APT_MIRROR="$GITRUN_APT_MIRROR" bash scripts/ci/force-ubuntu-archive-mirror.sh
-          codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-noble}")"
-          echo "Probing GARR InRelease for Ubuntu $codename"
-          curl --fail --silent --show-error --location \
-            --connect-timeout 15 --max-time 60 \
-            --output /dev/null \
-            --write-out 'GARR InRelease: HTTP %{http_code}, %{size_download} bytes, %{time_total}s total\n' \
-            "https://ubuntu.mirror.garr.it/ubuntu-archive/dists/$codename/InRelease"
-          started="$(date +%s)"
-          sudo apt-get \
-            -o Acquire::http::Timeout=30 \
-            -o Acquire::https::Timeout=30 \
-            -o Acquire::Retries=2 \
-            update 2>&1 | tee "$CI_LOGS/apt-update-garr.log"
-          elapsed="$(( $(date +%s) - started ))"
-          : > "$CI_DIR/apt-mirror-forced"
-          : > "$CI_DIR/apt-updated"
-          {
-            echo "### GARR APT mirror canary"
-            echo
-            echo "| Measurement | Result |"
-            echo "|---|---|"
-            printf '%s\\n' '| Mirror | https://ubuntu.mirror.garr.it/ubuntu-archive/ |'
-            echo "| Ubuntu suite | $codename |"
-            echo "| APT index refresh | success |"
-            echo "| APT index refresh duration | ${elapsed}s |"
-            echo "| InRelease probe | success |"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py garr-apt-canary
       - name: Verify Tauri system dependencies
         run: python3 scripts/ci/ci-workflow.py tauri-system-deps
       - *rust_keys
@@ -2468,35 +2437,7 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_dtools.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_dtools.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_cache_note docker-tools "$PRIMARY" "$MATCHED" "$RUNNER_TOOL_CACHE/gitrun-tools/docker-cli"
-          base=https://github.com
-          case "$(ci_arch)" in
-            x64)              dk=x86_64
-              compose_url="$base/docker/compose/releases/download/v5.5.1/docker-compose-linux-x86_64"
-              compose_sha=db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576
-              buildx_url="$base/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-amd64"
-              buildx_sha=9447199cdb435f25880548343c128a4b6650e8891ee598905d8d29d39a8e359b ;;
-            arm64)
-              dk=aarch64
-              compose_url="$base/docker/compose/releases/download/v5.5.1/docker-compose-linux-aarch64"
-              compose_sha=732e3a84c1a0f67256ce80bc2598a24546b10ca05f9faa97efceb1171ece2ef7
-              buildx_url="$base/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-arm64"
-              buildx_sha=e5cc9fe3bbff5cbc91230981f7860e06076110730a2db997082652199042a1f2 ;;
-            *) ci_err "unsupported architecture $RUNNER_ARCH for the Docker tools"; exit 1 ;;
-          esac
-          # The static Docker CLI tarball has no published checksum: it is trusted over TLS only.
-          ci_tool docker-cli 29.8.1 "https://download.docker.com/linux/static/stable/$dk/docker-29.8.1.tgz" "" archive docker
-          ci_tool docker-compose 5.5.1 "$compose_url" "$compose_sha" bin
-          ci_tool docker-buildx 0.37.1 "$buildx_url" "$buildx_sha" bin
-          mkdir -p "$DOCKER_CONFIG/cli-plugins"
-          ln -sf "$(command -v docker-buildx)" "$DOCKER_CONFIG/cli-plugins/docker-buildx"
-          ci_ensure_hadolint
-          docker --version
-          docker-compose version
-          docker buildx version
-          hadolint --version
+        run: python3 scripts/ci/ci-workflow.py docker-tools
       - name: Save Docker tools cache
         if: success() && steps.c_dtools.outputs.cache-matched-key != steps.c_dtools.outputs.cache-primary-key && env.CI_CACHE_WRITE_ALLOWED == 'true'
         continue-on-error: true

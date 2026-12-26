@@ -4,6 +4,47 @@ import os,sys,shutil,subprocess,tempfile,hashlib,urllib.request,re,time,json
 from pathlib import Path
 ROOT=Path(os.environ.get("GITHUB_WORKSPACE",Path.cwd())).resolve()
 TEMP=Path(os.environ.get("RUNNER_TEMP",tempfile.gettempdir()))
+def yaml_scalar(value):
+ if value is None:return "null"
+ if isinstance(value,bool):return "true" if value else "false"
+ if isinstance(value,(int,float)):return str(value)
+ return json.dumps(str(value),ensure_ascii=False)
+def yaml_emit(value,indent=0):
+ pad=" "*indent;lines=[]
+ if isinstance(value,dict):
+  for key,item in value.items():
+   if isinstance(item,dict):
+    if item:lines.append(pad+str(key)+":");lines.extend(yaml_emit(item,indent+2))
+    else:lines.append(pad+str(key)+": {}")
+   elif isinstance(item,list):
+    if item:lines.append(pad+str(key)+":");lines.extend(yaml_emit(item,indent+2))
+    else:lines.append(pad+str(key)+": []")
+   else:lines.append(pad+str(key)+": "+yaml_scalar(item))
+ elif isinstance(value,list):
+  for item in value:
+   if isinstance(item,dict):
+    entries=list(item.items())
+    if not entries:lines.append(pad+"- {}");continue
+    key,first=entries[0]
+    if isinstance(first,dict) and first:
+     lines.append(pad+"- "+str(key)+":");lines.extend(yaml_emit(first,indent+4))
+    elif isinstance(first,list) and first:
+     lines.append(pad+"- "+str(key)+":");lines.extend(yaml_emit(first,indent+4))
+    else:
+     rendered="{}" if isinstance(first,dict) else "[]" if isinstance(first,list) else yaml_scalar(first)
+     lines.append(pad+"- "+str(key)+": "+rendered)
+    for key,item_value in entries[1:]:
+     if isinstance(item_value,dict):
+      if item_value:lines.append(pad+"  "+str(key)+":");lines.extend(yaml_emit(item_value,indent+4))
+      else:lines.append(pad+"  "+str(key)+": {}")
+     elif isinstance(item_value,list):
+      if item_value:lines.append(pad+"  "+str(key)+":");lines.extend(yaml_emit(item_value,indent+4))
+      else:lines.append(pad+"  "+str(key)+": []")
+     else:lines.append(pad+"  "+str(key)+": "+yaml_scalar(item_value))
+   else:lines.append(pad+"- "+yaml_scalar(item))
+ return lines
+def write_yaml(path,data):
+ Path(path).write_text("\n".join(yaml_emit(data))+"\n",encoding="utf-8")
 def run(args,cwd=ROOT,env=None,capture=False):
  print("+"," ".join(map(str,args)),flush=True)
  p=subprocess.run(list(map(str,args)),cwd=cwd,env=env,text=True,capture_output=capture,check=False)
@@ -56,7 +97,6 @@ def server_build():
    dest=pkgstage/"etc/init.d"/name;install(ROOT/"packaging/openrc"/name,dest,0o755)
   init_contents=[{"src":str(service),"dst":"/usr/libexec/gitrun/gitrun-service","file_info":{"mode":"0755"}}]
   for name in ("gitrun","gitrun-gsr"):init_contents.append({"src":str(pkgstage/"etc/init.d"/name),"dst":"/etc/init.d/"+name,"file_info":{"mode":"0755"}})
- import yaml
  config={
  "name":"gitrun-server","arch":arch,"platform":"linux","version":number,"maintainer":"Vider06",
  "description":"GitRun headless server, scheduler, runner manager and recovery CLI","license":"Apache-2.0",
@@ -69,7 +109,7 @@ def server_build():
  "depends":[base_dep],"scripts":{"preremove":"packaging/apk-pre-remove"},
  "apk":{"scripts":{"postupgrade":"packaging/apk-post-upgrade"}},
  "overrides":{"deb":{"depends":["libc6","policykit-1"],"conflicts":["gitrun"],"replaces":["gitrun"],"scripts":{"postinstall":"packaging/gitrun-postinst","preremove":"packaging/gitrun-prerm"}},"rpm":{"depends":["glibc","polkit"]},"apk":{"depends":["musl"]},"archlinux":{"depends":["glibc","polkit"]}}}
- config_path=TEMP/"nfpm.yaml";config_path.write_text(yaml.safe_dump(config,sort_keys=False))
+ config_path=TEMP/"nfpm.yaml";write_yaml(config_path,config)
  gobin=TEMP/"bin";gobin.mkdir(exist_ok=True);env=os.environ.copy();env["GOBIN"]=str(gobin)
  run(["go","install","github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0"],env=env)
  nfpm=gobin/"nfpm"
@@ -217,13 +257,12 @@ Categories=Development;System;
 """
  (stage/"usr/share/applications/gitrun-desktop.desktop").write_text(desktop)
 def dashboard_gnu_packages():
- import yaml
  stage=TEMP/"dashboard-stage";out=TEMP/"dashboard-package";out.mkdir(exist_ok=True)
  if not (stage/"opt/gitrun-desktop/GitRun.AppImage").is_file():raise RuntimeError("Staged Dashboard AppImage missing")
  gobin=TEMP/"bin";gobin.mkdir(exist_ok=True);env=os.environ.copy();env["GOBIN"]=str(gobin)
  run(["go","install","github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0"],env=env);nfpm=gobin/"nfpm"
  config={"name":"gitrun-desktop","arch":os.environ["PACKAGE_ARCH"],"platform":"linux","version":os.environ["VERSION_NUMBER"],"maintainer":"Vider06","description":"GitRun Tauri Dashboard, independently installable from the server","license":"Apache-2.0","depends":["libwebkit2gtk-4.1-0","policykit-1"],"overrides":{"rpm":{"depends":["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)","polkit"]},"archlinux":{"depends":["webkit2gtk-4.1","polkit"]}},"contents":[{"src":str(stage/"opt/gitrun-desktop/GitRun.AppImage"),"dst":"/opt/gitrun-desktop/GitRun.AppImage","file_info":{"mode":"0755"}},{"src":str(stage/"usr/share/applications/gitrun-desktop.desktop"),"dst":"/usr/share/applications/gitrun-desktop.desktop"}]}
- cfg=TEMP/"dashboard-nfpm.yaml";cfg.write_text(yaml.safe_dump(config,sort_keys=False))
+ cfg=TEMP/"dashboard-nfpm.yaml";write_yaml(cfg,config)
  version=os.environ["VERSION"];arch=os.environ["DESKTOP_ARCH"];number=os.environ["VERSION_NUMBER"]
  for fmt,pattern,suffix,extension in (("deb","gitrun-desktop_*.deb","deb","deb"),("rpm","gitrun-desktop-*.rpm","rpm","rpm"),("archlinux","gitrun-desktop-*.pkg.tar.zst","archlinux","pkg.tar.zst")):
   run([str(nfpm),"package","--config",str(cfg),"--packager",fmt,"--target",str(out)])
@@ -344,10 +383,9 @@ Categories=Development;System;
   if attempt<4:time.sleep(5*attempt)
  if not installed:raise RuntimeError("Could not install pinned nFPM after four attempts")
  nfpm=gobin/"nfpm"
- import yaml
  number=os.environ["VERSION_NUMBER"];version=os.environ["VERSION"]
  config={"name":"gitrun-desktop","arch":os.environ["PACKAGE_ARCH"],"platform":"linux","version":number,"maintainer":"Vider06","description":"GitRun Tauri Dashboard for musl Linux, independently installable from the server","license":"Apache-2.0","depends":["musl"],"overrides":{"apk":{"depends":["musl","webkit2gtk-4.1","polkit"]}},"contents":[{"src":str(stage/"usr/bin/gitrun-desktop"),"dst":"/usr/bin/gitrun-desktop","file_info":{"mode":"0755"}},{"src":str(stage/"usr/share/applications/gitrun-desktop.desktop"),"dst":"/usr/share/applications/gitrun-desktop.desktop"}]}
- cfg=TEMP/"dashboard-musl-nfpm.yaml";cfg.write_text(yaml.safe_dump(config,sort_keys=False))
+ cfg=TEMP/"dashboard-musl-nfpm.yaml";write_yaml(cfg,config)
  if os.environ["DESKTOP_ARCH"]=="x86_64":
   run([str(nfpm),"package","--config",str(cfg),"--packager","apk","--target",str(out)])
   matches=sorted(out.glob("gitrun-desktop*.apk"))

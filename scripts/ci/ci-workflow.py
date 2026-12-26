@@ -154,7 +154,7 @@ def selftest():
  print("PASS target cache GC family normalization")
  with tempfile.TemporaryDirectory(prefix="gitrun-ci-selftest-") as tmp:
   source=Path(tmp)/"source.bin";source.write_bytes(b"fixture")
-  try:ensure_pinned_tool("selftest","1",source.as_uri(),"0"*64,"bin")
+  try:ensure_pinned_tool("selftest","invalid-checksum-test",source.as_uri(),"0"*64,"bin")
   except RuntimeError as exc:
    if "checksum mismatch" not in str(exc):raise
   else:raise RuntimeError("tool installer accepted an invalid SHA-256")
@@ -284,7 +284,12 @@ def zizmor_audit():
  executable=toolroot/"bin"/"zizmor"
  if not executable.is_file():
   shutil.rmtree(toolroot,ignore_errors=True);toolroot.mkdir(parents=True,exist_ok=True)
-  if not run_logged("Install pinned zizmor "+version,[sys.executable,"-m","pip","install","--quiet","--disable-pip-version-check","--no-cache-dir","--target",str(toolroot),"zizmor=="+version]):raise SystemExit(1)
+  installed=False
+  for attempt in range(1,4):
+   if run_logged("Install pinned zizmor "+version,[sys.executable,"-m","pip","install","--quiet","--disable-pip-version-check","--no-cache-dir","--target",str(toolroot),"zizmor=="+version]):
+    installed=True;break
+   if attempt<3:time.sleep(3*attempt)
+  if not installed:raise SystemExit(1)
  if not executable.is_file():raise RuntimeError("Pinned zizmor executable was not installed")
  ghfile("GITHUB_PATH",str(executable.parent)+"\n")
  if not run_logged("zizmor version",[str(executable),"--version"]):raise SystemExit(1)

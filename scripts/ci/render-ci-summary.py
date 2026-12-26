@@ -76,7 +76,7 @@ def all_run_jobs():
 def map_job(name, definitions):
     matches = []
     for job_id, definition in definitions.items():
-        configured = re.sub(r"\$\{\{.*?\}\}", "", definition["name"]).strip(" -·:()")
+        configured = re.sub(r"\$\{\{.*?\}\}", "", definition["name"]).strip().rstrip(" -·:")
         for candidate in (configured, job_id):
             if candidate and (name == candidate or name.startswith(candidate + " ") or name.startswith(candidate + " (") or name.startswith(candidate + " /")):
                 matches.append((len(candidate), job_id))
@@ -103,8 +103,6 @@ def collect(definitions, executions):
         grouped.setdefault(job_id, []).append(execution)
     states = {}
     for job_id, definition in definitions.items():
-        if job_id == "summary":
-            continue
         items = grouped.pop(job_id, [])
         conclusions = [item.get("conclusion") or item.get("status") or "unknown" for item in items]
         if not items:
@@ -162,7 +160,7 @@ def graph(definitions, states, verdict):
     return "\n".join(lines)
 
 def report(definitions, states, executions):
-    counts = {key: sum(item["state"] == key for item in states.values())
+    counts = {key: sum(item["state"] == key for job_id, item in states.items() if job_id != "summary")
               for key in ("success", "failure", "cancelled", "skipped", "in_progress", "unknown")}
     verdict = "failure" if counts["failure"] or counts["unknown"] or counts["in_progress"] else "cancelled" if counts["cancelled"] else "success"
     heading = {"success": "All completed applicable jobs passed", "failure": "Verification failed or returned incomplete results", "cancelled": "Run cancelled"}[verdict]

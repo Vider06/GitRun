@@ -16,7 +16,6 @@ REQUIRED_JOBS = (
     "verus-formal-verification",
     "formal-verification",
     "miri",
-    "summary",
 )
 
 

@@ -12,7 +12,7 @@ name: GitRun CI
 #        ├─ release-inputs ─► all package matrices ─► exact Release asset assembly
 #        ├─ security-hardening · gsr-watchdog · runtime-contracts · platform-compatibility
 #        └─ + frontend ─► Tauri GNU/musl builds ─► Desktop package matrices
-#    everything ─► summary (PR comment + Mermaid map) ─► cache-gc (push only)
+#    all jobs ─► cache-gc (push only) ─► verification-attestation (main only) ─► summary (always last)
 #
 #  Cache namespace:  gitrun-<epoch>-<os>-<arch>-<kind>-<details>-<hash>
 #  Docker BuildKit cache scopes follow the same namespace shape and live in
@@ -3028,6 +3028,24 @@ jobs:
       - *logs
 
   # ─────────────────────────────────────────────────────────── audit-rust ──
+  audit-osv:
+    name: OSV dependency vulnerability audit
+    needs: cargo-lock
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
+    runs-on: *runner
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs: *job_outputs
+    steps:
+      - *checkout
+      - *boot
+      - name: Scan dependency lockfiles with OSV-Scanner
+        run: python3 scripts/ci/osv-audit.py
+      - *report
+      - *job_result
+      - *logs
+
   audit-rust:
     name: Cargo audit and deny
     needs: cargo-lock
@@ -3603,10 +3621,9 @@ jobs:
       - *job_result
       - *logs
 
-  # ───────────────────────────────────────────────────────────── summary ──
-  summary:
-    name: Verification summary
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (always()) }}
+  # ──────────────────────────────────────────── cache-gc ──
+  cache-gc:
+    name: Cache garbage collection
     needs:
       - variables-verification
       - environment
@@ -3649,32 +3666,7 @@ jobs:
       - release-dashboard-musl-package-certification
       - tauri-recovery
       - docker
-    runs-on: *runner
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - *checkout
-      - *boot
-      - name: Verdict, pipeline map and PR report
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          REF_NAME: ${{ github.ref_name }}
-          ATTEMPT: ${{ github.run_attempt }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 scripts/ci/render-ci-summary.py
-      - *report
-      - *job_result
-
-  # ──────────────────────────────────────────────────────────── cache-gc ──
-  cache-gc:
-    name: Cache garbage collection
-    needs: summary
+      - audit-osv
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (!cancelled() && github.event_name != 'pull_request') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -3690,9 +3682,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ env.CI_GC_DRY_RUN }}
           CACHE_BASE_EPOCH: ${{ env.CACHE_BASE_EPOCH }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/render-cache-gc-summary.py | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/render-cache-gc-summary.py
 
   verification-attestation:
     name: Publish main verification attestation
@@ -3738,7 +3728,7 @@ jobs:
       - release-dashboard-musl-package-certification
       - tauri-recovery
       - docker
-      - summary
+      - audit-osv
       - cache-gc
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
@@ -3767,3 +3757,25 @@ jobs:
           path: ${{ runner.temp }}/gitrun-verification-attestation.json
           if-no-files-found: ignore
           retention-days: 30
+
+  # ───────────────────────────────────────────── summary ──
+  summary:
+    name: Verification summary
+    needs: verification-attestation
+    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && always() }}
+    runs-on: *runner
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - *checkout
+      - *boot
+      - *report
+      - name: Discover workflow, collect all job results and render final verification report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/ci/render-ci-summary.py
+      - *job_result

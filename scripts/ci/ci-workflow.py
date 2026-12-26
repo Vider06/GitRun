@@ -998,14 +998,6 @@ def release_contracts():
 def install_kani():
  if not run_logged("Install pinned Kani verifier",["cargo","install","--locked","kani-verifier","--version","0.68.0"]):raise SystemExit(1)
  if not run_logged("Prepare Kani CBMC toolchain",["cargo","kani","setup"]):raise SystemExit(1)
-def verify_verus():
- if not run_logged("Rust compiler version",["rustc","-vV"]):raise SystemExit(1)
- if not run_logged("Cargo version",["cargo","--version"]):raise SystemExit(1)
- if not run_logged("Verus smoke and production proofs",[sys.executable,"scripts/ci/verify-verus-formal.py"]):
-  if not (ROOT/"scripts/ci/verify-verus-formal.py").is_file():
-   raise RuntimeError("Verus proof runner has not yet been migrated to Python; refusing to invoke the legacy shell script")
-  raise SystemExit(1)
-
 def npm_hash():
  value=tracked_hash(["**/package-lock.json","!**/node_modules/**"])
  ghfile("GITHUB_OUTPUT",f"hash={value}\n")

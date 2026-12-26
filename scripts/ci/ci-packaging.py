@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Python-owned Linux release packaging and package certification."""
-import os,sys,shutil,subprocess,tempfile,hashlib,tarfile,urllib.request,re,time
+import os,sys,shutil,subprocess,tempfile,hashlib,urllib.request,re,time
 from pathlib import Path
 ROOT=Path(os.environ.get("GITHUB_WORKSPACE",Path.cwd())).resolve()
 TEMP=Path(os.environ.get("RUNNER_TEMP",tempfile.gettempdir()))

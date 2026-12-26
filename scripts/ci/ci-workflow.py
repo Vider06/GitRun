@@ -72,6 +72,25 @@ def install_rust():
  run(args,env);run(["rustup","default",os.environ["RUST_VERSION"]],env)
  if (ROOT/"rust-toolchain").exists() or (ROOT/"rust-toolchain.toml").exists():print("::notice::CI RUSTUP_TOOLCHAIN overrides the repository toolchain file")
  run(["rustc","-vV"],env);run(["cargo","--version"],env)
+def miri_setup():
+ run(["cargo","+nightly-2026-11-06","miri","setup"])
+def miri_test():
+ toolchain="+nightly-2026-11-06";name="canonical_premade_runner_source_is_immutable"
+ source="crates/gitrun-updater/src/lib.rs"
+ listed=run(["cargo",toolchain,"miri","test","--locked","-p","gitrun-updater","--lib","--","--list"],capture=True).stdout
+ if not any(line.strip()==name+": test" for line in listed.splitlines()):
+  raise RuntimeError(f"required Miri test was not found: {name}")
+ run(["cargo",toolchain,"miri","test","--locked","-p","gitrun-updater","--lib",name])
+ coverage=Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-miri-source-coverage.tsv"
+ coverage.write_text(f"MIRI_TESTED\t{source}\t{name}\n",encoding="utf-8")
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:
+   f.write("### Miri interpreter coverage\n\n| Scope | Status |\n|---|---|\n")
+   f.write(f"| {source}::{name} | **MIRI_TESTED** |\n")
+   f.write("| Other Rust sources | NOT IN SCOPE for this targeted Miri run |\n\n")
+   f.write("Miri executes one deterministic, pure updater-source test under the interpreter. It does not claim whole-workspace Miri coverage or replace Kani, Clippy, Cargo tests, or package checks.\n\n")
+
 def verify_runner():
  checks=[];steps=[]
  def check(level,name,fn):
@@ -217,7 +236,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

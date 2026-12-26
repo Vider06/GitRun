@@ -58,10 +58,15 @@ def install_rust():
  bindir=Path(os.environ["CARGO_HOME"])/"bin";bindir.mkdir(parents=True,exist_ok=True)
  env=os.environ.copy();env["PATH"]=str(bindir)+os.pathsep+env.get("PATH","")
  if shutil.which("rustup",path=env["PATH"]) is None:
-  installer=Path(os.environ["RUNNER_TEMP"])/"rustup-init.sh"
-  with urllib.request.urlopen("https://sh.rustup.rs",timeout=60) as response:installer.write_bytes(response.read())
+  target_map={("Linux","X64"):"x86_64-unknown-linux-gnu",("Linux","ARM64"):"aarch64-unknown-linux-gnu"}
+  host=target_map.get((os.getenv("RUNNER_OS","Linux"),os.getenv("RUNNER_ARCH","X64")))
+  if not host:raise RuntimeError(f"Unsupported rustup bootstrap host: {os.getenv('RUNNER_OS')}/{os.getenv('RUNNER_ARCH')}")
+  installer=Path(os.environ["RUNNER_TEMP"])/"rustup-init"
+  url=f"https://static.rust-lang.org/rustup/dist/{host}/rustup-init"
+  with urllib.request.urlopen(url,timeout=60) as response:installer.write_bytes(response.read())
+  installer.chmod(0o755)
   env["RUSTUP_INIT_SKIP_PATH_CHECK"]="yes"
-  run(["sh",str(installer),"-y","--profile","minimal","--default-toolchain","none","--no-modify-path"],env)
+  run([str(installer),"-y","--profile","minimal","--default-toolchain","none","--no-modify-path"],env)
  args=["rustup","toolchain","install",os.environ["RUST_VERSION"],"--profile","minimal","--no-self-update"]
  for c in filter(None,os.getenv("RUST_COMPONENTS","").split(",")):args+=["-c",c]
  run(args,env);run(["rustup","default",os.environ["RUST_VERSION"]],env)
@@ -85,7 +90,7 @@ def set_version():
  print(f"Release version: {version}")
 def restore_canonical():
  src=ROOT/"canonical"/"gitrun"
- if not src.is_file():raise FileNotFoundError(src)
+ if not src.is_file() or src.stat().st_size==0:raise FileNotFoundError(f"missing or empty canonical executable: {src}")
  src.chmod(0o755)
  if os.getenv("TARGET"):
   dst=src.with_name("gitrun-"+os.environ["TARGET"])

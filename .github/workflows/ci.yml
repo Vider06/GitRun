@@ -503,10 +503,7 @@ jobs:
         name: Compute npm cache fingerprint
         id: npm_hash
         shell: bash
-        run: |
-          set -euo pipefail
-          hash="$(bash scripts/ci/hash-tracked-files.sh '**/package-lock.json' '!**/node_modules/**')"
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/ci/ci-workflow.py npm-hash
       - &c_npm
         name: Restore npm cache
         id: c_npm
@@ -519,66 +516,12 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_npm.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_npm.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mkdir -p "$NPM_CONFIG_CACHE"
-          ci_cache_note npm "$PRIMARY" "$MATCHED" "$NPM_CONFIG_CACHE"
-          echo "node $(node --version), npm $(npm --version)"
-
-          has_script() { node -e 'const p = require("./package.json"); process.exit(p.scripts && p.scripts[process.argv[1]] ? 0 : 1)' "$1"; }
-          in_dir() { (cd "$dir" && "$@"); }
-          pkg_has_script() { (cd "$dir" && has_script "$1"); }
-
-          mapfile -t pkgs < <(git ls-files | grep -E '(^|/)package\.json$')
-          echo "${#pkgs[@]} package.json files found"
-          rc=0
-          for pj in "${pkgs[@]}"; do
-            dir="$(dirname "$pj")"; lbl="[$dir]"; bad=0
-            step() { local l="$1"; shift; ci_run "$lbl $l" in_dir "$@" || bad=1; }
-
-            if [ -f "$dir/package-lock.json" ]; then
-              step "npm ci" npm ci --ignore-scripts --no-audit --no-fund
-            else
-              ci_warn "$dir: no package-lock.json, installing without a lockfile is not reproducible"
-              step "npm install" npm install --ignore-scripts --no-audit --no-fund
-            fi
-            if [ "$bad" -ne 0 ]; then rc=1; continue; fi
-
-            if pkg_has_script lint; then step "npm run lint" npm run lint; fi
-            if pkg_has_script typecheck; then step "npm run typecheck" npm run typecheck
-            elif [ -f "$dir/tsconfig.json" ] && [ -x "$dir/node_modules/.bin/tsc" ]; then
-              step "tsc --noEmit" node_modules/.bin/tsc --noEmit --pretty false
-            fi
-            if ! pkg_has_script lint; then
-              if { [ -f "$dir/eslint.config.js" ] || [ -f "$dir/eslint.config.mjs" ] || [ -f "$dir/.eslintrc" ] || [ -f "$dir/.eslintrc.json" ]; } && [ -x "$dir/node_modules/.bin/eslint" ]; then
-                step "eslint" node_modules/.bin/eslint . --max-warnings=0
-              fi
-            fi
-            if { [ -f "$dir/stylelint.config.js" ] || [ -f "$dir/stylelint.config.mjs" ] || [ -f "$dir/.stylelintrc" ] || [ -f "$dir/.stylelintrc.json" ]; } && [ -x "$dir/node_modules/.bin/stylelint" ]; then
-              step "stylelint" node_modules/.bin/stylelint '**/*.css'
-            fi
-
-            if [ "$dir" = . ]; then base=""; else base="$dir/"; fi
-            ci_run "$lbl node --check (tracked JS)" python3 scripts/ci/check-tracked-javascript.py "$base" "$lbl" || bad=1
-
-            if pkg_has_script test; then step "npm test" npm test; fi
-            if pkg_has_script build; then step "npm run build" npm run build; fi
-            if [ "$bad" -ne 0 ]; then rc=1; fi
-          done
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py npm-validate
       - &npm_prune
         name: Prune npm cache
         id: npm_prune
         if: success()
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mb="$(du -sm "$NPM_CONFIG_CACHE" 2>/dev/null | cut -f1)"; mb="${mb:-0}"
-          if [ "$mb" -gt "$NPM_CACHE_MAX_MB" ]; then
-            ci_warn "npm cache is ${mb} MB (limit ${NPM_CACHE_MAX_MB} MB): not saving it, the next run starts clean"
-            rm -rf "$NPM_CONFIG_CACHE"; echo "save=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "npm cache ${mb} MB (limit ${NPM_CACHE_MAX_MB} MB)"; echo "save=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 scripts/ci/ci-workflow.py npm-prune
       - &s_npm
         id: save_npm
         name: Save npm cache
@@ -597,31 +540,7 @@ jobs:
           NPM_MATCH: ${{ steps.c_npm.outputs.cache-matched-key }}
           NPM_PRIMARY: ${{ steps.c_npm.outputs.cache-primary-key }}
           NPM_PRUNE_SAVE: ${{ steps.npm_prune.outputs.save || 'unknown' }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          case "$NPM_OUTCOME" in
-            success) result="saved" ;;
-            failure) result="save failed (continue-on-error)" ;;
-            *)
-              if [ "$CACHE_WRITE_ALLOWED" != true ]; then
-                result="not saved (fork pull-request cache-write policy)"
-              elif [ -n "$NPM_MATCH" ] && [ "$NPM_MATCH" = "$NPM_PRIMARY" ]; then
-                result="not saved (exact cache already restored)"
-              elif [ "$NPM_PRUNE_SAVE" != true ]; then
-                result="not saved (npm cache exceeded size limit)"
-              else
-                result="skipped (job did not reach cache save)"
-              fi
-              ;;
-          esac
-          {
-            echo "### Cache save activity"
-            echo
-            echo "| Cache | Save result |"
-            echo "|---|---|"
-            printf '| npm | %s |\n' "$result"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py npm-save-report
       - *report
       - *job_result
       - *logs
@@ -646,22 +565,7 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_npm.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_npm.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mkdir -p "$NPM_CONFIG_CACHE"
-          ci_cache_note npm "$PRIMARY" "$MATCHED" "$NPM_CONFIG_CACHE"
-          mapfile -t pkgs < <(git ls-files | grep -E '(^|/)package\.json$')
-          rc=0
-          for pj in "${pkgs[@]}"; do
-            dir="$(dirname "$pj")"
-            if [ ! -f "$dir/package-lock.json" ]; then
-              ci_warn "$dir: no package-lock.json, generating one only to run the audit (add and commit a lockfile)"
-              (cd "$dir" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null)
-            fi
-            audit() { (cd "$dir" && npm audit --audit-level=high 2>&1) | ci_awk_npm "$pj"; }
-            ci_run "npm audit [$dir]" audit || rc=1
-          done
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py npm-audit
       - *report
       - *job_result
       - *logs

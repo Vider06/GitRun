@@ -72,6 +72,140 @@ def install_rust():
  run(args,env);run(["rustup","default",os.environ["RUST_VERSION"]],env)
  if (ROOT/"rust-toolchain").exists() or (ROOT/"rust-toolchain.toml").exists():print("::notice::CI RUSTUP_TOOLCHAIN overrides the repository toolchain file")
  run(["rustc","-vV"],env);run(["cargo","--version"],env)
+def tracked_hash(pathspecs):
+ p=run(["git","ls-files","-z","--",*pathspecs],capture=True)
+ paths=sorted((x for x in p.stdout.split("\0") if x),key=os.fsencode)
+ digest=__import__("hashlib").sha256();count=0
+ for name in paths:
+  path=ROOT/name
+  if not path.is_file():continue
+  content=__import__("hashlib").sha256(path.read_bytes()).hexdigest()
+  digest.update(os.fsencode(name)+b"\0"+content.encode("ascii")+b"\0");count+=1
+ return digest.hexdigest() if count else ""
+def npm_hash():
+ value=tracked_hash(["**/package-lock.json","!**/node_modules/**"])
+ ghfile("GITHUB_OUTPUT",f"hash={value}\n")
+def cache_note(name,primary,matched,path):
+ if not matched:result="miss"
+ elif matched==primary:result="exact"
+ else:result="partial"
+ size="-"
+ if result!="miss":
+  total=0
+  paths=[Path(path)] if isinstance(path,str) else [Path(x) for x in path]
+  for base in paths:
+   if base.is_file():total+=base.stat().st_size
+   elif base.is_dir():
+    for item in base.rglob("*"):
+     if item.is_file():
+      try:total+=item.stat().st_size
+      except OSError:pass
+  size=f"{total/1024/1024:.1f} MB"
+ ci=Path(os.getenv("CI_CACHES",Path(os.getenv("CI_DIR",tempfile.gettempdir()))/"caches.tsv"))
+ with ci.open("a",encoding="utf-8") as f:f.write(f"{name}\t{result}\t{size}\t{primary}\t{matched}\n")
+ print(f"cache {name}: {result} ({size})")
+def npm_validate():
+ cache=Path(os.environ["NPM_CONFIG_CACHE"]);cache.mkdir(parents=True,exist_ok=True)
+ cache_note("npm",os.getenv("PRIMARY",""),os.getenv("MATCHED",""),str(cache))
+ for tool in ("node","npm"):run([tool,"--version"])
+ listing=run(["git","ls-files"],capture=True).stdout.splitlines()
+ packages=sorted(x for x in listing if re.search(r"(^|/)package\.json$",x))
+ print(f"{len(packages)} package.json files found")
+ if not packages:raise RuntimeError("No tracked package.json files were found")
+ failures=0
+ def logged(label,args,cwd):
+  nonlocal failures
+  start=time.monotonic();slug=re.sub(r"[^A-Za-z0-9._-]","_",label)
+  logdir=Path(os.getenv("CI_LOGS",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"/"logs"));logdir.mkdir(parents=True,exist_ok=True)
+  p=subprocess.run(args,cwd=cwd,text=True,capture_output=True,check=False)
+  output=p.stdout+(p.stderr if p.stderr else "")
+  print(output,end="" if output.endswith("\n") or not output else "\n")
+  (logdir/(slug+".log")).write_text(output,encoding="utf-8")
+  elapsed=int(time.monotonic()-start)
+  steps=os.getenv("CI_STEPS")
+  if steps:
+   with open(steps,"a",encoding="utf-8") as f:f.write(f"{label}\t{'ok' if p.returncode==0 else 'fail'}\t{elapsed}\n")
+  if p.returncode:
+   failures+=1;print(f"::error title={label}::exit code {p.returncode}")
+   tails=os.getenv("CI_TAILS")
+   if tails:
+    with open(tails,"a",encoding="utf-8") as f:f.write(f"### {label} (exit {p.returncode})\n"+"\n".join(output.splitlines()[-25:])+"\n")
+  return p.returncode==0
+ for pj in packages:
+  directory=ROOT/Path(pj).parent
+  rel=Path(pj).parent.as_posix();label=f"[{rel}]"
+  manifest=json.loads((ROOT/pj).read_text(encoding="utf-8"))
+  scripts=manifest.get("scripts") or {}
+  lock=directory/"package-lock.json";bad=False
+  if lock.is_file():ok=logged(label+" npm ci",["npm","ci","--ignore-scripts","--no-audit","--no-fund"],directory)
+  else:
+   print(f"::warning::{rel}: no package-lock.json; install without a lockfile is not reproducible")
+   ok=logged(label+" npm install",["npm","install","--ignore-scripts","--no-audit","--no-fund"],directory)
+  if not ok:continue
+  def step(title,args):
+   nonlocal_bad=not logged(label+" "+title,args,directory)
+   return nonlocal_bad
+  if "lint" in scripts:bad|=step("npm run lint",["npm","run","lint"])
+  if "typecheck" in scripts:bad|=step("npm run typecheck",["npm","run","typecheck"])
+  elif (directory/"tsconfig.json").is_file() and (directory/"node_modules/.bin/tsc").exists():
+   bad|=step("tsc --noEmit",["node_modules/.bin/tsc","--noEmit","--pretty","false"])
+  if "lint" not in scripts and any((directory/x).exists() for x in ("eslint.config.js","eslint.config.mjs",".eslintrc",".eslintrc.json")) and (directory/"node_modules/.bin/eslint").exists():
+   bad|=step("eslint",["node_modules/.bin/eslint",".","--max-warnings=0"])
+  if any((directory/x).exists() for x in ("stylelint.config.js","stylelint.config.mjs",".stylelintrc",".stylelintrc.json")) and (directory/"node_modules/.bin/stylelint").exists():
+   bad|=step("stylelint",["node_modules/.bin/stylelint","**/*.css"])
+  base="" if rel=="." else rel+"/"
+  bad|=step("node --check (tracked JS)",[sys.executable,str(ROOT/"scripts/ci/check-tracked-javascript.py"),base,label])
+  if "test" in scripts:bad|=step("npm test",["npm","test"])
+  if "build" in scripts:bad|=step("npm run build",["npm","run","build"])
+  if bad:failures+=1
+ if failures:raise SystemExit(1)
+def npm_prune():
+ cache=Path(os.environ["NPM_CONFIG_CACHE"]);total=0
+ if cache.exists():
+  for p in cache.rglob("*"):
+   if p.is_file():
+    try:total+=p.stat().st_size
+    except OSError:pass
+ mb=total//(1024*1024);limit=int(os.getenv("NPM_CACHE_MAX_MB","600"))
+ if mb>limit:
+  print(f"::warning::npm cache is {mb} MB (limit {limit} MB): not saving it")
+  shutil.rmtree(cache,ignore_errors=True);ghfile("GITHUB_OUTPUT","save=false\n")
+ else:
+  print(f"npm cache {mb} MB (limit {limit} MB)");ghfile("GITHUB_OUTPUT","save=true\n")
+def npm_save_report():
+ outcome=os.getenv("NPM_OUTCOME","skipped");matched=os.getenv("NPM_MATCH","");primary=os.getenv("NPM_PRIMARY","")
+ if outcome=="success":result="saved"
+ elif outcome=="failure":result="save failed (continue-on-error)"
+ elif os.getenv("CACHE_WRITE_ALLOWED")!="true":result="not saved (fork pull-request cache-write policy)"
+ elif matched and matched==primary:result="not saved (exact cache already restored)"
+ elif os.getenv("NPM_PRUNE_SAVE")!="true":result="not saved (npm cache exceeded size limit)"
+ else:result="skipped (job did not reach cache save)"
+ target=os.getenv("CI_DETAILS") or os.getenv("GITHUB_STEP_SUMMARY")
+ if target:
+  with open(target,"a",encoding="utf-8") as f:f.write(f"### Cache save activity\n\n| Cache | Save result |\n|---|---|\n| npm | {result} |\n\n")
+def npm_audit():
+ cache=Path(os.environ["NPM_CONFIG_CACHE"]);cache.mkdir(parents=True,exist_ok=True)
+ cache_note("npm",os.getenv("PRIMARY",""),os.getenv("MATCHED",""),str(cache))
+ packages=sorted(x for x in run(["git","ls-files"],capture=True).stdout.splitlines() if re.search(r"(^|/)package\.json$",x))
+ failed=False
+ for pj in packages:
+  directory=ROOT/Path(pj).parent
+  if not (directory/"package-lock.json").is_file():
+   print(f"::warning::{directory.relative_to(ROOT)}: no package-lock.json; generating one for audit")
+   p=subprocess.run(["npm","install","--package-lock-only","--ignore-scripts","--no-audit","--no-fund"],cwd=directory,check=False)
+   if p.returncode:failed=True;continue
+  p=subprocess.run(["npm","audit","--audit-level=high","--json"],cwd=directory,text=True,capture_output=True,check=False)
+  output=p.stdout or p.stderr
+  try:data=json.loads(p.stdout)
+  except (ValueError,TypeError):data={}
+  vulnerabilities=data.get("metadata",{}).get("vulnerabilities",{})
+  high=int(vulnerabilities.get("high",0));critical=int(vulnerabilities.get("critical",0))
+  if high or critical:
+   print(f"::error file={pj},title=npm audit high::high={high}, critical={critical}")
+  if p.returncode:
+   print(output);failed=True
+ if failed:raise SystemExit(1)
+
 def job_report():
  ci=Path(os.environ["CI_DIR"]);started=(ci/"t0").read_text().strip() if (ci/"t0").exists() else str(int(time.time()))
  secs=max(0,int(time.time())-int(started));started_at=(ci/"started_at").read_text().strip() if (ci/"started_at").exists() else "unavailable"
@@ -290,7 +424,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

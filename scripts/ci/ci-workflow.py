@@ -123,8 +123,6 @@ def watchdog_regression():
   ("Build the packaged CLI entrypoint",["cargo","build","--locked","-p","gitrun-cli","--bin","gitrun"]),
   ("Inject a real child-process exit into the GSR watchdog",[sys.executable,"scripts/test-runtime-contracts.py","target/debug/gitrun"])
  ]
- if not (ROOT/"scripts/test-runtime-contracts.py").is_file():
-  raise RuntimeError("runtime process-exit contract test has not yet been migrated to Python; refusing to run the legacy shell implementation")
  if not run_cargo_group(tests):raise SystemExit(1)
 def runtime_contracts():
  tests=[

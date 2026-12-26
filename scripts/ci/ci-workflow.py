@@ -180,7 +180,16 @@ def powershell_quality():
  print(p.stdout,end="");print(p.stderr,end="")
  if p.returncode:raise SystemExit(p.returncode)
 def zizmor_audit():
- version="1.30.1";toolroot=Path(os.environ["RUNNER_TOOL_CACHE"])/"gitrun-tools"/"zizmor"/(version+"-"+os.getenv("RUNNER_ARCH","X64").lower())
+ version="1.30.1";arch=os.getenv("RUNNER_ARCH","X64").lower()
+ toolroot=Path(os.environ["RUNNER_TOOL_CACHE"])/"gitrun-tools"/"zizmor"/(version+"-"+arch)
+ executable=toolroot/"bin"/"zizmor"
+ if not executable.is_file():
+  shutil.rmtree(toolroot,ignore_errors=True);toolroot.mkdir(parents=True,exist_ok=True)
+  if not run_logged("Install pinned zizmor "+version,[sys.executable,"-m","pip","install","--quiet","--disable-pip-version-check","--no-cache-dir","--target",str(toolroot),"zizmor=="+version]):raise SystemExit(1)
+ if not executable.is_file():raise RuntimeError("Pinned zizmor executable was not installed")
+ ghfile("GITHUB_PATH",str(executable.parent)+"\n")
+ if not run_logged("zizmor version",[str(executable),"--version"]):raise SystemExit(1)
+ if not run_logged("zizmor audit",[str(executable),"--min-severity=high","--strict-collection","--collect=workflows",".github/workflows"]):raise SystemExit(1)
 def rust_cache_note():
  cache_note("target",os.getenv("TGT_KEY",""),os.getenv("TGT_MATCH",""),os.getenv("CARGO_TARGET_DIR","target"))
 def rust_cache_prune():

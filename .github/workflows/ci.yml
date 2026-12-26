@@ -2512,43 +2512,17 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_npm.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_npm.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mkdir -p "$NPM_CONFIG_CACHE"
-          ci_cache_note npm "$PRIMARY" "$MATCHED" "$NPM_CONFIG_CACHE"
-          deps() { (cd crates/gitrun-dashboard-tauri && npm install --ignore-scripts --no-audit --no-fund); }
-          ci_run "npm install (tauri frontend)" deps
+        run: python3 scripts/ci/ci-workflow.py tauri-frontend-install
       - name: Test management privileged executable trust boundary
         if: runner.os == 'Linux'
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          dashboard_security_test() {
-            cargo test --locked -p gitrun-management --no-default-features trusted_privileged_binary_accepts_system_cli_and_rejects_symlinks
-          }
-          rc=0
-          ci_run "Trusted system CLI and symlink rejection" dashboard_security_test || rc=1
-          ci_run "Dashboard command registry delegates to shared backend" cargo test --locked -p gitrun-dashboard-tauri --lib dashboard_uses_the_shared_management_command_registry || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py tauri-security-tests
       - name: Build Tauri application
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"
-          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          command -v cargo
-          build() { (cd crates/gitrun-dashboard-tauri && npm run tauri build -- --ci --no-bundle); }
-          ci_run "tauri build --no-bundle" build
+        run: python3 scripts/ci/ci-workflow.py tauri-build
       - name: Bundle Tauri application
         env:
           RUST_BACKTRACE: full
           RUST_LOG: tauri_bundler=trace,tauri_cli=debug
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"
-          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          # Keep linuxdeploy's plugin diagnostics visible instead of reducing
-          # AppImage packaging failures to Tauri's generic exit message.
-          bundle() { (cd crates/gitrun-dashboard-tauri && npm run tauri bundle -- --verbose --bundles deb,appimage --no-binary-patching); }
-          ci_run "tauri bundle (deb, appimage)" bundle
+        run: python3 scripts/ci/ci-workflow.py tauri-bundle
       - name: Upload Tauri bundles for release package certification
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2619,40 +2593,15 @@ jobs:
           node-version: "22"
           package-manager-cache: false
       - name: Install Dashboard frontend dependencies
-        run: |
-          set -euo pipefail
-          mkdir -p "$NPM_CONFIG_CACHE"
-          npm --prefix crates/gitrun-dashboard-tauri ci
+        run: python3 scripts/ci/ci-workflow.py tauri-frontend-ci
       - name: Normalize ARM64 Tauri PNG icons
         shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          icons=(crates/gitrun-dashboard-tauri/src-tauri/icons/*.png)
-          (("${#icons[@]}" > 0))
-          for icon in "${icons[@]}"; do
-            tmp="$(mktemp --suffix=.png)"
-            convert "$icon" -alpha on -define png:color-type=6 "PNG32:$tmp"
-            # mktemp defaults to 0600; the generated AppDir must be readable by all users.
-            chmod 0644 "$tmp"
-            mv "$tmp" "$icon"
-          done
+        run: python3 scripts/ci/ci-workflow.py normalize-tauri-icons
       - name: Build native ARM64 Dashboard
         env:
           RUST_BACKTRACE: full
           RUST_LOG: tauri_bundler=trace,tauri_cli=debug
-        run: |
-          set -euo pipefail
-          export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"
-          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          npm --prefix crates/gitrun-dashboard-tauri run tauri build -- --ci --no-bundle
-          # Keep the bundler verbose: Tauri otherwise reduces linuxdeploy failures
-          # to the generic "failed to run linuxdeploy" message.
-          npm --prefix crates/gitrun-dashboard-tauri run tauri bundle -- --verbose --bundles appimage --no-binary-patching
-          appimage="$(find target/release/bundle -type f -name '*.AppImage' -print -quit)"
-          test -n "$appimage"
-          file "$appimage"
-          install -Dm0755 "$appimage" "$RUNNER_TEMP/GitRun-Desktop-linux-aarch64.AppImage"
+        run: python3 scripts/ci/ci-workflow.py tauri-arm64-build
       - name: Upload native ARM64 Dashboard artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -2705,20 +2654,9 @@ jobs:
       - *npm_hash
       - *c_npm
       - name: Test GitRun Recovery GUI
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          recovery_gui() { cargo check -p gitrun-recovery --features desktop --locked 2>&1 | ci_cargo_json; }
-          ci_run "GitRun Recovery GUI smoke check" recovery_gui
+        run: python3 scripts/ci/ci-workflow.py recovery-gui-test
       - name: Build GitRun Recovery Tauri application
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          export TMPDIR="$RUNNER_TEMP/tauri-recovery-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-recovery-cache"
-          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          build() {
-            cd crates/gitrun-recovery
-            npm exec --yes --package "@tauri-apps/cli@2.12.1" -- tauri build --ci --no-bundle --features desktop
-          }
-          ci_run "tauri recovery build --no-bundle" build
+        run: python3 scripts/ci/ci-workflow.py recovery-build
       - *rust_prune
       - *npm_prune
       - *s_tc

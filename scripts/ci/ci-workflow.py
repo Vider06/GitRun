@@ -190,6 +190,66 @@ def zizmor_audit():
  ghfile("GITHUB_PATH",str(executable.parent)+"\n")
  if not run_logged("zizmor version",[str(executable),"--version"]):raise SystemExit(1)
  if not run_logged("zizmor audit",[str(executable),"--min-severity=high","--strict-collection","--collect=workflows",".github/workflows"]):raise SystemExit(1)
+def tauri_frontend_install(ci=False):
+ cwd=ROOT/"crates/gitrun-dashboard-tauri"
+ args=["npm","ci"] if ci else ["npm","install","--ignore-scripts","--no-audit","--no-fund"]
+ Path(os.environ["NPM_CONFIG_CACHE"]).mkdir(parents=True,exist_ok=True)
+ cache_note("npm",os.getenv("PRIMARY",""),os.getenv("MATCHED",""),os.environ["NPM_CONFIG_CACHE"])
+ if not run_logged("Install Tauri frontend dependencies",args,cwd):raise SystemExit(1)
+def tauri_frontend_ci():tauri_frontend_install(ci=True)
+def tauri_security_tests():
+ tests=[
+  ("Trusted system CLI and symlink rejection",["cargo","test","--locked","-p","gitrun-management","--no-default-features","trusted_privileged_binary_accepts_system_cli_and_rejects_symlinks"]),
+  ("Dashboard command registry delegates to shared backend",["cargo","test","--locked","-p","gitrun-dashboard-tauri","--lib","dashboard_uses_the_shared_management_command_registry"])
+ ]
+ if not run_cargo_group(tests):raise SystemExit(1)
+def tauri_build():
+ tmp=Path(os.environ["RUNNER_TEMP"])/"tauri-tmp";cache=Path(os.environ["RUNNER_TEMP"])/"tauri-cache"
+ tmp.mkdir(parents=True,exist_ok=True);cache.mkdir(parents=True,exist_ok=True)
+ env=os.environ.copy();env.update(TMPDIR=str(tmp),XDG_CACHE_HOME=str(cache))
+ if not run_logged("tauri build --no-bundle",["npm","run","tauri","build","--","--ci","--no-bundle"],ROOT/"crates/gitrun-dashboard-tauri"):raise SystemExit(1)
+def tauri_bundle():
+ tmp=Path(os.environ["RUNNER_TEMP"])/"tauri-tmp";cache=Path(os.environ["RUNNER_TEMP"])/"tauri-cache"
+ tmp.mkdir(parents=True,exist_ok=True);cache.mkdir(parents=True,exist_ok=True)
+ env=os.environ.copy();env.update(TMPDIR=str(tmp),XDG_CACHE_HOME=str(cache))
+ p=subprocess.run(["npm","run","tauri","bundle","--","--verbose","--bundles","deb,appimage","--no-binary-patching"],cwd=ROOT/"crates/gitrun-dashboard-tauri",env=env,check=False)
+ if p.returncode:raise SystemExit(p.returncode)
+def recovery_gui_test():
+ if not run_logged("GitRun Recovery GUI smoke check",["cargo","check","-p","gitrun-recovery","--features","desktop","--locked"]):raise SystemExit(1)
+def recovery_build():
+ tmp=Path(os.environ["RUNNER_TEMP"])/"tauri-recovery-tmp";cache=Path(os.environ["RUNNER_TEMP"])/"tauri-recovery-cache"
+ tmp.mkdir(parents=True,exist_ok=True);cache.mkdir(parents=True,exist_ok=True)
+ env=os.environ.copy();env.update(TMPDIR=str(tmp),XDG_CACHE_HOME=str(cache))
+ args=["npm","exec","--yes","--package","@tauri-apps/cli@2.12.1","--","tauri","build","--ci","--no-bundle","--features","desktop"]
+ if not run_logged("tauri recovery build --no-bundle",args,ROOT/"crates/gitrun-recovery"):raise SystemExit(1)
+def normalize_tauri_icons():
+ icons=sorted((ROOT/"crates/gitrun-dashboard-tauri/src-tauri/icons").glob("*.png"))
+ if not icons:raise RuntimeError("No ARM64 Tauri PNG icons found")
+ convert=shutil.which("convert")
+ if not convert:raise RuntimeError("ImageMagick convert is required to normalize Tauri PNG icons")
+ for icon in icons:
+  fd,tmp=tempfile.mkstemp(suffix=".png",dir=os.getenv("RUNNER_TEMP"));os.close(fd);Path(tmp).unlink()
+  try:
+   if not run_logged("Normalize "+str(icon.relative_to(ROOT)),[convert,str(icon),"-alpha","on","-define","png:color-type=6","PNG32:"+tmp]):raise SystemExit(1)
+   os.chmod(tmp,0o644);Path(tmp).replace(icon)
+  finally:Path(tmp).unlink(missing_ok=True)
+ print(f"{len(icons)} Tauri PNG icons normalized with ImageMagick")
+def tauri_arm64_build():
+ tmp=Path(os.environ["RUNNER_TEMP"])/"tauri-tmp";cache=Path(os.environ["RUNNER_TEMP"])/"tauri-cache"
+ tmp.mkdir(parents=True,exist_ok=True);cache.mkdir(parents=True,exist_ok=True)
+ env=os.environ.copy();env.update(TMPDIR=str(tmp),XDG_CACHE_HOME=str(cache))
+ cwd=ROOT/"crates/gitrun-dashboard-tauri"
+ commands=[
+  ("Build native ARM64 Dashboard",["npm","--prefix",str(cwd),"run","tauri","build","--","--ci","--no-bundle"]),
+  ("Bundle native ARM64 Dashboard",["npm","--prefix",str(cwd),"run","tauri","bundle","--","--verbose","--bundles","appimage","--no-binary-patching"])
+ ]
+ for label,args in commands:
+  if not run_logged(label,args):raise SystemExit(1)
+ matches=sorted((ROOT/"target/release/bundle").rglob("*.AppImage"))
+ if not matches:raise RuntimeError("Native ARM64 Dashboard AppImage was not produced")
+ if not run_logged("Inspect native ARM64 AppImage",["file",str(matches[0])]):raise SystemExit(1)
+ dest=Path(os.environ["RUNNER_TEMP"])/"GitRun-Desktop-linux-aarch64.AppImage"
+ shutil.copy2(matches[0],dest);dest.chmod(0o755)
 def privileged_mount_test():
  if not shutil.which("docker") or not Path("/var/run/docker.sock").is_socket() or subprocess.run(["docker","info"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
   raise RuntimeError("GitDockRun privileged mount integration test requires a usable local Docker daemon; refusing to skip")
@@ -808,7 +868,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

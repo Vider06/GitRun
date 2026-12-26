@@ -194,7 +194,59 @@ Description: GitRun self-hosted GitHub Actions runner manager
   if not os.access(extracted/rel,os.X_OK):raise RuntimeError("Migration package missing executable "+rel)
  (out/"SHA256SUMS").write_text(hashlib.sha256(artifact.read_bytes()).hexdigest()+"  "+artifact.name+"\n")
 
+
+def dashboard_stage():
+ version=os.environ["VERSION"];arch=os.environ["DESKTOP_ARCH"]
+ candidates=sorted((ROOT/"dashboard-input").rglob("*.AppImage"))
+ if not candidates:raise RuntimeError("No Dashboard AppImage was downloaded")
+ app=candidates[0]
+ if not app.is_file() or app.stat().st_size==0:raise RuntimeError("Dashboard AppImage is empty")
+ run(["file",str(app)])
+ stage=TEMP/"dashboard-stage";out=TEMP/"dashboard-package"
+ shutil.rmtree(stage,ignore_errors=True);shutil.rmtree(out,ignore_errors=True)
+ (stage/"opt/gitrun-desktop").mkdir(parents=True);(stage/"usr/share/applications").mkdir(parents=True);out.mkdir()
+ install(app,stage/"opt/gitrun-desktop/GitRun.AppImage",0o755)
+ install(app,out/f"GitRun-Desktop-{version}-linux-{arch}.AppImage",0o755)
+ desktop="""[Desktop Entry]
+Type=Application
+Name=GitRun Desktop
+Comment=GitRun desktop management interface
+Exec=/opt/gitrun-desktop/GitRun.AppImage
+Terminal=false
+Categories=Development;System;
+"""
+ (stage/"usr/share/applications/gitrun-desktop.desktop").write_text(desktop)
+def dashboard_gnu_packages():
+ import yaml
+ stage=TEMP/"dashboard-stage";out=TEMP/"dashboard-package";out.mkdir(exist_ok=True)
+ if not (stage/"opt/gitrun-desktop/GitRun.AppImage").is_file():raise RuntimeError("Staged Dashboard AppImage missing")
+ gobin=TEMP/"bin";gobin.mkdir(exist_ok=True);env=os.environ.copy();env["GOBIN"]=str(gobin)
+ run(["go","install","github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0"],env=env);nfpm=gobin/"nfpm"
+ config={"name":"gitrun-desktop","arch":os.environ["PACKAGE_ARCH"],"platform":"linux","version":os.environ["VERSION_NUMBER"],"maintainer":"Vider06","description":"GitRun Tauri Dashboard, independently installable from the server","license":"Apache-2.0","depends":["libwebkit2gtk-4.1-0","policykit-1"],"overrides":{"rpm":{"depends":["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)","polkit"]},"archlinux":{"depends":["webkit2gtk-4.1","polkit"]}},"contents":[{"src":str(stage/"opt/gitrun-desktop/GitRun.AppImage"),"dst":"/opt/gitrun-desktop/GitRun.AppImage","file_info":{"mode":"0755"}},{"src":str(stage/"usr/share/applications/gitrun-desktop.desktop"),"dst":"/usr/share/applications/gitrun-desktop.desktop"}]}
+ cfg=TEMP/"dashboard-nfpm.yaml";cfg.write_text(yaml.safe_dump(config,sort_keys=False))
+ version=os.environ["VERSION"];arch=os.environ["DESKTOP_ARCH"];number=os.environ["VERSION_NUMBER"]
+ for fmt,pattern,suffix,extension in (("deb","gitrun-desktop_*.deb","deb","deb"),("rpm","gitrun-desktop-*.rpm","rpm","rpm"),("archlinux","gitrun-desktop-*.pkg.tar.zst","archlinux","pkg.tar.zst")):
+  run([str(nfpm),"package","--config",str(cfg),"--packager",fmt,"--target",str(out)])
+  matches=sorted(out.glob(pattern))
+  if not matches:raise RuntimeError("nFPM did not create Dashboard "+fmt+" package")
+  dest=out/f"GitRun-Desktop-{version}-linux-{arch}-{suffix}.{extension}"
+  matches[0].replace(dest)
+ deb=out/f"GitRun-Desktop-{version}-linux-{arch}-deb.deb"
+ for field,expected in (("Package","gitrun-desktop"),("Version",number)):
+  if run(["dpkg-deb","-f",str(deb),field],capture=True).stdout.strip()!=expected:raise RuntimeError("Dashboard DEB "+field+" mismatch")
+ rpm=out/f"GitRun-Desktop-{version}-linux-{arch}-rpm.rpm"
+ if run(["rpm","-qp","--queryformat","%{NAME}",str(rpm)],capture=True).stdout.strip()!="gitrun-desktop":raise RuntimeError("Dashboard RPM package name mismatch")
+ requires=run(["rpm","-qp","--requires",str(rpm)],capture=True).stdout
+ if "webkit2gtk4.1" not in requires or "libwebkit2gtk-4_1-0" not in requires:raise RuntimeError("Dashboard RPM WebKitGTK dependencies are incomplete")
+ archpkg=out/f"GitRun-Desktop-{version}-linux-{arch}-archlinux.pkg.tar.zst"
+ info=run(["tar","--zstd","-xOf",str(archpkg),".PKGINFO"],capture=True).stdout
+ if "pkgname = gitrun-desktop" not in info or "depend = webkit2gtk-4.1" not in info:raise RuntimeError("Dashboard Arch package metadata mismatch")
+ sums=out/"SHA256SUMS"
+ with sums.open("w") as stream:
+  for p in sorted(out.iterdir()):
+   if p.is_file() and p!=sums:stream.write(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")
+
 if __name__=="__main__":
- actions={"server-build":server_build,"server-audit":server_audit,"migration-checkout":migration_checkout,"migration-build":migration_build}
+ actions={"server-build":server_build,"server-audit":server_audit,"migration-checkout":migration_checkout,"migration-build":migration_build,"dashboard-stage":dashboard_stage,"dashboard-gnu-packages":dashboard_gnu_packages}
  if len(sys.argv)!=2 or sys.argv[1] not in actions:raise SystemExit("usage: ci-packaging.py "+"|".join(actions))
  actions[sys.argv[1]]()

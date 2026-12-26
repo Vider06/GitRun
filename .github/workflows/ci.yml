@@ -977,27 +977,7 @@ jobs:
           path: dashboard-input
       - name: Stage Dashboard AppImage
         shell: bash
-        run: |
-          set -euo pipefail
-          appimage="$(find dashboard-input -type f -name '*.AppImage' -print -quit)"
-          test -n "$appimage"
-          test -s "$appimage"
-          file "$appimage"
-          stage="$RUNNER_TEMP/dashboard-stage"
-          out="$RUNNER_TEMP/dashboard-package"
-          rm -rf "$stage" "$out"
-          mkdir -p "$stage/opt/gitrun-desktop" "$stage/usr/share/applications" "$out"
-          install -m 0755 "$appimage" "$stage/opt/gitrun-desktop/GitRun.AppImage"
-           install -m 0755 "$appimage" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH.AppImage"
-          cat > "$stage/usr/share/applications/gitrun-desktop.desktop" <<'DESKTOP'
-          [Desktop Entry]
-          Type=Application
-          Name=GitRun Desktop
-          Comment=GitRun desktop management interface
-          Exec=/opt/gitrun-desktop/GitRun.AppImage
-          Terminal=false
-          Categories=Development;System;
-          DESKTOP
+        run: python3 scripts/ci/ci-packaging.py dashboard-stage
       - name: Install package inspection tools
         run: python3 scripts/ci/ci-workflow.py package-inspection-tools
       - name: Set up pinned Go toolchain for nFPM
@@ -1008,57 +988,7 @@ jobs:
           cache: false
       - name: Create independent Dashboard DEB, RPM and Arch packages
         shell: bash
-        run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/dashboard-stage"
-          out="$RUNNER_TEMP/dashboard-package"
-          GOBIN="$RUNNER_TEMP/bin" go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
-          export PATH="$RUNNER_TEMP/bin:$PATH"
-          cat > "$RUNNER_TEMP/dashboard-nfpm.yaml" <<NFPM
-          name: gitrun-desktop
-          arch: $PACKAGE_ARCH
-          platform: linux
-          version: $VERSION_NUMBER
-          maintainer: Vider06
-          description: GitRun Tauri Dashboard, independently installable from the server
-          license: Apache-2.0
-          depends: [libwebkit2gtk-4.1-0, policykit-1]
-          overrides:
-            rpm:
-              depends: ["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)", polkit]
-            archlinux:
-              depends: [webkit2gtk-4.1, polkit]
-          contents:
-            - src: $stage/opt/gitrun-desktop/GitRun.AppImage
-              dst: /opt/gitrun-desktop/GitRun.AppImage
-              file_info:
-                mode: 0755
-            - src: $stage/usr/share/applications/gitrun-desktop.desktop
-              dst: /usr/share/applications/gitrun-desktop.desktop
-          NFPM
-          config="$RUNNER_TEMP/dashboard-nfpm.yaml"
-          nfpm package --config "$config" --packager deb --target "$out"
-          deb="$(find "$out" -maxdepth 1 -type f -name 'gitrun-desktop_*.deb' -print -quit)"
-          test -n "$deb"
-          mv "$deb" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-deb.deb"
-          test "$(dpkg-deb -f "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-deb.deb" Package)" = gitrun-desktop
-          test "$(dpkg-deb -f "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-deb.deb" Version)" = "$VERSION_NUMBER"
-          nfpm package --config "$config" --packager rpm --target "$out"
-          rpm_file="$(find "$out" -maxdepth 1 -type f -name 'gitrun-desktop-*.rpm' -print -quit)"
-          test -n "$rpm_file"
-          mv "$rpm_file" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-rpm.rpm"
-          test "$(rpm -qp --queryformat '%{NAME}' "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-rpm.rpm")" = gitrun-desktop
-          rpm_requires="$(rpm -qp --requires "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-rpm.rpm")"
-          grep -Fq webkit2gtk4.1 <<< "$rpm_requires"
-          grep -Fq libwebkit2gtk-4_1-0 <<< "$rpm_requires"
-          nfpm package --config "$config" --packager archlinux --target "$out"
-          arch="$(find "$out" -maxdepth 1 -type f -name 'gitrun-desktop-*.pkg.tar.zst' -print -quit)"
-          test -n "$arch"
-          mv "$arch" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-archlinux.pkg.tar.zst"
-          arch_info="$(tar --zstd -xOf "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-archlinux.pkg.tar.zst" .PKGINFO)"
-          grep -Fq 'pkgname = gitrun-desktop' <<< "$arch_info"
-          grep -Fq 'depend = webkit2gtk-4.1' <<< "$arch_info"
-          sha256sum "$out"/* > "$out/SHA256SUMS"
+        run: python3 scripts/ci/ci-packaging.py dashboard-gnu-packages
       - name: Upload certified GNU Desktop packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

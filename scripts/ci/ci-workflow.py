@@ -147,6 +147,40 @@ def cache_size(path):
     try:total+=item.stat().st_size
     except OSError:pass
  return total
+def shell_quality():
+ files=run(["git","ls-files","-z","*.sh"],capture=True).stdout.split("\0");files=[x for x in files if x]
+ if not files:print("No tracked shell scripts.");return
+ bad=False
+ for f in files:
+  p=subprocess.run(["bash","-n",f],text=True,capture_output=True,check=False)
+  if p.returncode:
+   bad=True;print(p.stderr);print(f"::error file={f},title=bash syntax::{p.stderr.strip().splitlines()[-1] if p.stderr.strip() else 'syntax error'}")
+ if shutil.which("shellcheck") is None:raise RuntimeError("ShellCheck is required but missing from the runner")
+ run(["shellcheck","--version"])
+ p=subprocess.run(["shellcheck","-f","gcc",*files],text=True,capture_output=True,check=False)
+ print(p.stdout,end="");print(p.stderr,end="")
+ for line in (p.stdout+p.stderr).splitlines():
+  m=re.match(r"^(.+?):(\d+):(\d+): (error|warning|note): (.*?)(?: \[(SC\d+)\])?$",line)
+  if m:
+   f,ln,col,level,msg,code=m.groups();ann="notice" if level=="note" else level
+   print(f"::{ann} file={f},line={ln},col={col},title={code or 'shellcheck'}::{msg}")
+   if ann=="error" and os.getenv("CI_ANNOT"):
+    with open(os.environ["CI_ANNOT"],"a",encoding="utf-8") as out:out.write(f"• {f}:{ln} [{code or 'shellcheck'}] {msg}\n")
+ if p.returncode:bad=True
+ if os.getenv("CI_STEPS"):
+  with open(os.environ["CI_STEPS"],"a",encoding="utf-8") as f:f.write(f"bash -n ({len(files)} files)\t{'fail' if bad else 'ok'}\t0\nShellCheck ({len(files)} files)\t{'fail' if p.returncode else 'ok'}\t0\n")
+ if bad:raise SystemExit(1)
+def powershell_quality():
+ files=run(["git","ls-files","*.ps1","*.psm1","*.psd1"],capture=True).stdout.splitlines()
+ if not files:print("No tracked PowerShell files.");return
+ pwsh=shutil.which("pwsh")
+ if not pwsh:raise RuntimeError("PowerShell runtime is required to parse tracked PowerShell files")
+ script=r"""$ErrorActionPreference='Stop'; $bad=0; foreach($f in $args){$tokens=$null;$errs=$null;[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path,[ref]$tokens,[ref]$errs)|Out-Null;foreach($e in $errs){$bad++;$msg=$e.Message.Replace([string][char]13,' ').Replace([string][char]10,' ').Replace('%','%25');Write-Output ("::error file={0},line={1},col={2},title=PowerShell parse error::{3}" -f $f,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber,$msg);Write-Output ("• {0}:{1} [PowerShell parse error] {2}" -f $f,$e.Extent.StartLineNumber,$e.Message)}};Write-Output ("{0} PowerShell files checked, {1} parse errors" -f $args.Count,$bad);if($bad -gt 0){exit 1}"""
+ p=subprocess.run([pwsh,"-NoLogo","-NoProfile","-NonInteractive","-Command",script,*files],text=True,capture_output=True,check=False)
+ print(p.stdout,end="");print(p.stderr,end="")
+ if p.returncode:raise SystemExit(p.returncode)
+def zizmor_audit():
+ version="1.30.1";toolroot=Path(os.environ["RUNNER_TOOL_CACHE"])/"gitrun-tools"/"zizmor"/(version+"-"+os.getenv("RUNNER_ARCH","X64").lower())
 def rust_cache_note():
  cache_note("target",os.getenv("TGT_KEY",""),os.getenv("TGT_MATCH",""),os.getenv("CARGO_TARGET_DIR","target"))
 def rust_cache_prune():
@@ -675,7 +709,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

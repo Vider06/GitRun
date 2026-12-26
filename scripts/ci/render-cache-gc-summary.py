@@ -139,23 +139,37 @@ def main():
     (ROOT / "gc-plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     report = render_summary(caches, plan, used_before)
     print(report, end="")
+    transcript = [report]
 
     for item in plan:
         key = str(item.get("key", ""))
         size = int(item.get("size_in_bytes", 0))
         reason = str(item.get("reason", "unspecified"))
         if DRY_RUN:
-            print(f"[dry run] would delete {key} ({size // 1048576} MB): {reason}")
+            message = f"[dry run] would delete {key} ({size // 1048576} MB): {reason}"
+            print(message)
+            transcript.append(message)
             continue
         try:
             api("/caches/" + urllib.parse.quote(str(item["id"]), safe=""), method="DELETE")
-            print(f"deleted {key} ({size // 1048576} MB): {reason}")
+            message = f"deleted {key} ({size // 1048576} MB): {reason}"
+            print(message)
+            transcript.append(message)
         except (OSError, urllib.error.URLError, urllib.error.HTTPError) as exc:
-            print(f"warning: could not delete cache {key}: {exc}", file=sys.stderr)
+            message = f"warning: could not delete cache {key}: {exc}"
+            print(message, file=sys.stderr)
+            transcript.append(message)
 
     if not DRY_RUN:
         used_after = int((api("/cache/usage").get("active_caches_size_in_bytes") or 0))
-        print(f"cache usage: {used_before // 1048576} MB -> {used_after // 1048576} MB")
+        message = f"cache usage: {used_before // 1048576} MB -> {used_after // 1048576} MB"
+        print(message)
+        transcript.append(message)
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as summary:
+            summary.write("\\n".join(transcript) + "\\n")
 
 if __name__ == "__main__":
     status = 0

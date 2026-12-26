@@ -1229,20 +1229,7 @@ jobs:
         env:
           MIGRATION_RELEASE_ENABLED: ${{ vars.GITRUN_ENABLE_MIGRATION_RELEASE }}
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
-          if [ "$VERSION" = v1.9.1 ] && [ "$MIGRATION_RELEASE_ENABLED" = "true" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Migration package not applicable to $VERSION."
-          fi
+        run: python3 scripts/ci/ci-workflow.py detect-migration-release
       - name: Download new Server binary
         if: steps.migration.outputs.enabled == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -1810,53 +1797,10 @@ jobs:
           ci_apt jq zip
       - name: Synchronize and validate release version metadata
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          python3 scripts/sync-markdown-version.py --version "$VERSION_NUMBER"
-          python3 scripts/sync-markdown-version.py --check --version "$VERSION_NUMBER"
-          python3 scripts/check-version-consistency.py
+        run: python3 scripts/ci/ci-workflow.py release-version-metadata
       - name: Assemble the exact shared Release inputs
         shell: bash
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/common"
-          library="$RUNNER_TEMP/library"
-          rm -rf "$root" "$library"
-          mkdir -p "$root" "$library"
-          sources=(
-            "Core/Dockers/runners/linux-x86_64/profiles.json"
-            "crates/gitrun-cli/src/cat/cat_states.json"
-            "crates/gitrun-cli/src/cat/gitrun.json"
-            "crates/gitrun-dashboard-tauri/package.json"
-            "crates/gitrun-dashboard-tauri/package-lock.json"
-            "crates/gitrun-dashboard-tauri/src-tauri/capabilities/default.json"
-            "crates/gitrun-dashboard-tauri/src-tauri/tauri.conf.json"
-            "crates/gitrun-recovery/capabilities/default.json"
-            "crates/gitrun-recovery/tauri.conf.json"
-            "release/release-manifest.example.json"
-            "release/release-manifest.schema.json"
-          )
-          entries=()
-          for source in "${sources[@]}"; do
-            test -f "$source"
-            jq -e 'type == "object" or type == "array"' "$source" >/dev/null
-            mkdir -p "$library/$(dirname "$source")"
-            install -m 0644 "$source" "$library/$source.Back"
-            entries+=("$source.Back")
-          done
-          (cd "$library" && zip -q -9 "$root/library.zip" "${entries[@]}")
-          cargo metadata --locked --format-version 1 > "$root/cargo-metadata.json"
-          created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          jq --arg created "$created" --arg commit "$GITHUB_SHA" \
-            '{spdxVersion:"SPDX-2.3",dataLicense:"CC0-1.0",SPDXID:"SPDXRef-DOCUMENT",name:"GitRun",documentNamespace:("https://github.com/Vider06/GitRun/spdx/" + $commit),creationInfo:{created:$created,creators:["Tool: GitRun CI"]},packages:[.packages | to_entries[] | {SPDXID:("SPDXRef-Package-" + (.key|tostring)),name:.value.name,versionInfo:.value.version,downloadLocation:(.value.source // "NOASSERTION")}]}' \
-            "$root/cargo-metadata.json" > "$root/sbom.spdx.json"
-          jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
-            '{schema:"gitrun.provenance.v2",git_commit:$commit,run_id:$run,server_targets:["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","x86_64-unknown-linux-musl","aarch64-unknown-linux-musl"],updater_archive:"tar.gz",package_formats:["deb","rpm","apk","archlinux","xbps","tar.zst"],desktop:"GitRun-Desktop",desktop_targets:["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","x86_64-unknown-linux-musl","aarch64-unknown-linux-musl"],desktop_package_formats:["deb","rpm","archlinux","appimage","apk","xbps"],desktop_package_arches:{apk:["x86_64"],xbps:["x86_64","aarch64"]}}' \
-            > "$root/provenance.json"
-          for metadata in cargo-metadata.json sbom.spdx.json provenance.json; do jq -e . "$root/$metadata" >/dev/null; done
-          test "$(unzip -Z1 "$root/library.zip" | wc -l)" -eq 11
+        run: python3 scripts/ci/ci-workflow.py release-common-inputs
       - name: Upload certified shared Release inputs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

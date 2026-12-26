@@ -70,7 +70,7 @@ def write_kani_coverage(inventory,coverage,results):
 def kani():
  expected="0.68.0";tool=shutil.which("kani")
  if not tool:raise RuntimeError("Kani is not installed; refusing to report formal verification as successful")
- rc,version,log=run_stream([tool,"--version"],"kani-version",30)
+ rc,version,_=run_stream([tool,"--version"],"kani-version",30)
  if rc or expected not in version:raise RuntimeError(f"Unexpected Kani version: {version.strip()} (expected {expected})")
  results=TEMP/"gitrun-kani-proof-results.tsv";coverage=TEMP/"gitrun-kani-source-coverage.tsv";inventory=TEMP/"gitrun-rust-source-inventory.tsv"
  results.write_text("",encoding="utf-8");phase="preflight";failures=0
@@ -134,7 +134,7 @@ def verus():
   with manifest.open(encoding="utf-8",newline="") as f:
    for row in csv.DictReader(f,delimiter="\t"):
     if row.get("STATUS")=="IMPLEMENTED" and row.get("SOURCE_FILE") not in scheduled:raise RuntimeError("IMPLEMENTED Verus source is not scheduled: "+str(row.get("SOURCE_FILE")))
- version_rc,version,log=run_stream([verus,"--version"],"verus-version",30,env)
+ version_rc,version,_=run_stream([verus,"--version"],"verus-version",30,env)
  if version_rc:raise RuntimeError("Could not read Verus version")
  tools=TEMP/"gitrun-ci/tools.tsv";tools.parent.mkdir(parents=True,exist_ok=True)
  with tools.open("a",encoding="utf-8") as f:

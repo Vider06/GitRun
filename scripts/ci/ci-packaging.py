@@ -300,7 +300,13 @@ def dashboard_musl_build():
   dex(["node","--version"],extra);dex(["npm","--version"],extra)
   dex(["npm","ci"],extra)
   icons=sorted((ROOT/"crates/gitrun-dashboard-tauri/src-tauri/icons").glob("*.png"))
-  for icon in icons:dex(["convert",str(icon.relative_to(ROOT/"crates/gitrun-dashboard-tauri")),"-alpha","on","-define","png:color-type=6","PNG32:"+str(icon.relative_to(ROOT/"crates/gitrun-dashboard-tauri"))],extra)
+  for icon in icons:
+   rel=str(icon.relative_to(ROOT/"crates/gitrun-dashboard-tauri"));tmpname="/tmp/"+icon.name
+   dex(["convert",rel,"-alpha","on","-define","png:color-type=6","PNG32:"+tmpname],extra)
+   fd,tmp=tempfile.mkstemp(suffix=".png");os.close(fd);Path(tmp).unlink()
+   try:
+    run(["docker","cp",container+":"+tmpname,tmp]);Path(tmp).replace(icon);icon.chmod(0o644)
+   finally:Path(tmp).unlink(missing_ok=True)
   dex(["npm","run","tauri","build","--","--ci","--no-bundle"],extra)
   binary=ROOT/"target/release/gitrun-dashboard-tauri"
   if not binary.is_file() or binary.stat().st_size==0:raise RuntimeError("musl Dashboard binary was not produced")
@@ -313,7 +319,65 @@ def dashboard_musl_build():
  out=TEMP/"dashboard-musl-canonical";shutil.rmtree(out,ignore_errors=True);out.mkdir()
  install(ROOT/"target/release/gitrun-dashboard-tauri",out/f"GitRun-Desktop-{os.environ['VERSION']}-{target}.bin",0o755)
 
+
+def dashboard_musl_packages():
+ binary=ROOT/"canonical"/f"GitRun-Desktop-{os.environ['VERSION']}-{os.environ['TARGET']}.bin"
+ if not binary.is_file() or binary.stat().st_size==0:raise RuntimeError("Downloaded musl Dashboard executable missing or empty")
+ stage=TEMP/"dashboard-musl-stage";out=TEMP/"dashboard-package"
+ shutil.rmtree(stage,ignore_errors=True);shutil.rmtree(out,ignore_errors=True)
+ (stage/"usr/bin").mkdir(parents=True);(stage/"usr/share/applications").mkdir(parents=True);out.mkdir()
+ install(binary,stage/"usr/bin/gitrun-desktop",0o755)
+ desktop="""[Desktop Entry]
+Type=Application
+Name=GitRun Desktop
+Comment=GitRun desktop management interface
+Exec=/usr/bin/gitrun-desktop
+Terminal=false
+Categories=Development;System;
+"""
+ (stage/"usr/share/applications/gitrun-desktop.desktop").write_text(desktop)
+ gobin=TEMP/"bin";gobin.mkdir(exist_ok=True);env=os.environ.copy();env.update(GOBIN=str(gobin),GOPROXY="https://proxy.golang.org,direct")
+ installed=False
+ for attempt in range(1,5):
+  p=subprocess.run(["go","install","github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0"],env=env,check=False)
+  if p.returncode==0:installed=True;break
+  if attempt<4:time.sleep(5*attempt)
+ if not installed:raise RuntimeError("Could not install pinned nFPM after four attempts")
+ nfpm=gobin/"nfpm"
+ import yaml
+ number=os.environ["VERSION_NUMBER"];version=os.environ["VERSION"]
+ config={"name":"gitrun-desktop","arch":os.environ["PACKAGE_ARCH"],"platform":"linux","version":number,"maintainer":"Vider06","description":"GitRun Tauri Dashboard for musl Linux, independently installable from the server","license":"Apache-2.0","depends":["musl"],"overrides":{"apk":{"depends":["musl","webkit2gtk-4.1","polkit"]}},"contents":[{"src":str(stage/"usr/bin/gitrun-desktop"),"dst":"/usr/bin/gitrun-desktop","file_info":{"mode":"0755"}},{"src":str(stage/"usr/share/applications/gitrun-desktop.desktop"),"dst":"/usr/share/applications/gitrun-desktop.desktop"}]}
+ cfg=TEMP/"dashboard-musl-nfpm.yaml";cfg.write_text(yaml.safe_dump(config,sort_keys=False))
+ if os.environ["DESKTOP_ARCH"]=="x86_64":
+  run([str(nfpm),"package","--config",str(cfg),"--packager","apk","--target",str(out)])
+  matches=sorted(out.glob("gitrun-desktop*.apk"))
+  if not matches:raise RuntimeError("nFPM did not create musl Dashboard APK")
+  apk=out/f"GitRun-Desktop-{version}-linux-{os.environ['DESKTOP_ARCH']}-musl-apk.apk";matches[0].replace(apk)
+  if ".PKGINFO" not in run(["tar","-tzf",str(apk)],capture=True).stdout:raise RuntimeError("musl Dashboard APK missing .PKGINFO")
+ xstage=TEMP/"dashboard-xbps-stage";shutil.rmtree(xstage,ignore_errors=True);shutil.copytree(stage,xstage)
+ xroot=TEMP/"xbps-static";shutil.rmtree(xroot,ignore_errors=True);xroot.mkdir()
+ archive=TEMP/f"xbps-static-latest.{os.environ['XBPS_STATIC_ARCH']}-musl.tar.xz"
+ url=f"https://repo-default.voidlinux.org/static/xbps-static-latest.{os.environ['XBPS_STATIC_ARCH']}-musl.tar.xz"
+ with urllib.request.urlopen(url,timeout=120) as response:archive.write_bytes(response.read())
+ run(["tar","-xJf",str(archive),"-C",str(xroot)])
+ base=xroot/"usr/bin"
+ for name in ("xbps-create","xbps-rindex","xbps-query"):
+  if not (base/name).is_file():raise RuntimeError("Static XBPS archive missing "+name)
+ package_id=f"gitrun-desktop-{number}_1"
+ run([str(base/"xbps-create"),"-A",os.environ["XBPS_ARCH"],"-n",package_id,"-D","musl libwebkit2gtk41 polkit","-H","https://github.com/Vider06/GitRun","-l","Apache-2.0","-m","Vider06","-s","GitRun Desktop for musl Linux",str(xstage)],cwd=out)
+ matches=sorted(out.glob("gitrun-desktop*.xbps"))
+ if not matches:raise RuntimeError("xbps-create did not produce the musl Dashboard package")
+ xbps=out/f"GitRun-Desktop-{version}-linux-{os.environ['DESKTOP_ARCH']}-musl-xbps.xbps";matches[0].replace(xbps)
+ run([str(base/"xbps-rindex"),"-a",*map(str,sorted(out.glob("*.xbps")))],cwd=out)
+ deps=run([str(base/"xbps-query"),"-R",f"--repository={out}","-x",package_id],capture=True).stdout
+ for required in ("musl","libwebkit2gtk41","polkit"):
+  if required not in deps:raise RuntimeError("XBPS package dependency missing: "+required)
+ sums=out/"SHA256SUMS"
+ with sums.open("w") as stream:
+  for p in sorted(out.iterdir()):
+   if p.is_file() and p!=sums:stream.write(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")
+
 if __name__=="__main__":
- actions={"dashboard-musl-build":dashboard_musl_build,"server-build":server_build,"server-audit":server_audit,"migration-checkout":migration_checkout,"migration-build":migration_build,"dashboard-stage":dashboard_stage,"dashboard-gnu-packages":dashboard_gnu_packages}
+ actions={"dashboard-musl-packages":dashboard_musl_packages,"dashboard-musl-build":dashboard_musl_build,"server-build":server_build,"server-audit":server_audit,"migration-checkout":migration_checkout,"migration-build":migration_build,"dashboard-stage":dashboard_stage,"dashboard-gnu-packages":dashboard_gnu_packages}
  if len(sys.argv)!=2 or sys.argv[1] not in actions:raise SystemExit("usage: ci-packaging.py "+"|".join(actions))
  actions[sys.argv[1]]()

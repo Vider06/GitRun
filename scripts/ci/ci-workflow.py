@@ -72,6 +72,60 @@ def install_rust():
  run(args,env);run(["rustup","default",os.environ["RUST_VERSION"]],env)
  if (ROOT/"rust-toolchain").exists() or (ROOT/"rust-toolchain.toml").exists():print("::notice::CI RUSTUP_TOOLCHAIN overrides the repository toolchain file")
  run(["rustc","-vV"],env);run(["cargo","--version"],env)
+def job_report():
+ ci=Path(os.environ["CI_DIR"]);started=(ci/"t0").read_text().strip() if (ci/"t0").exists() else str(int(time.time()))
+ secs=max(0,int(time.time())-int(started));started_at=(ci/"started_at").read_text().strip() if (ci/"started_at").exists() else "unavailable"
+ generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+ status=os.getenv("GITRUN_JOB_STATUS","unknown");label={"success":"success","failure":"failure","cancelled":"cancelled"}.get(status,f"unavailable ({status})")
+ writer=ROOT/"scripts/ci/ci-job-report.py"
+ if writer.is_file():run([sys.executable,str(writer),"write"])
+ else:print("::error::canonical job-result writer is missing; report artifact was not generated")
+ def read_lines(path):return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+ steps=[line.split("\t") for line in read_lines(ci/"steps.tsv") if line]
+ caches=[line.split("\t") for line in read_lines(ci/"caches.tsv") if line]
+ details=read_lines(ci/"details.md");annotations=read_lines(ci/"annotations.txt");tails=read_lines(ci/"tails.txt")
+ out=["# GitRun CI job report","","| Field | Runtime value |","|---|---|",f"| Job | {os.getenv('GITHUB_JOB','job')} |",f"| Result | **{label}** |",f"| Execution duration | {secs//60}m{secs%60:02d}s |",f"| Measurement started (UTC) | {started_at} |",f"| Report generated (UTC) | {generated} |",f"| Runner | {os.getenv('RUNNER_NAME','unknown')} ({os.getenv('RUNNER_OS','unknown')}/{os.getenv('RUNNER_ARCH','unknown')}) |",f"| Commit | {os.getenv('GITHUB_SHA','')[:12]} |",f"| Run | [{os.getenv('GITHUB_RUN_ID','unknown')}]({os.getenv('GITHUB_SERVER_URL','https://github.com')}/{os.getenv('GITHUB_REPOSITORY','unknown')}/actions/runs/{os.getenv('GITHUB_RUN_ID','')}) |","","_Duration is measured from completion of the shared CI helper bootstrap and runner diagnostics. Runner queue time and checkout are excluded. Skipped jobs cannot write a job-local summary; their status is reported by the workflow-level verification summary._","","## Step results and timings",""]
+ if steps:
+  out += ["| Step / check | Result | Time |","|---|---|---:|"]
+  for row in steps:
+   name=row[0].replace("|","\\|");state=row[1] if len(row)>1 else "failure"
+   try:duration=int(row[2]) if len(row)>2 else 0
+   except ValueError:duration=0
+   result={"ok":"success","warn":"warning"}.get(state,"failure")
+   out.append(f"| {name} | {result} | {duration//60}m{duration%60:02d}s |")
+ else:out.append("_No instrumented command or check steps were recorded for this job. Setup/action step timing remains available in the Actions run view._")
+ out += ["","## Cache activity",""]
+ if caches:
+  out += ["| Cache | Restore result | Restored size | Matched key | Requested key |","|---|---|---:|---|---|"]
+  for row in caches:
+   row=(row+[""]*5)[:5];out.append("| "+" | ".join(x or "—" for x in row)+" |")
+ else:out.append("_No cache restore operation was recorded for this job._")
+ out += ["","## Job-specific details",""]
+ out += details if details else ["_This job did not produce additional detail sections._"]
+ out.append("")
+ if annotations:out += ["## Error annotations",""]+annotations[:40]+[""]
+ report=ci/"report.md";report.write_text("\n".join(out)+"\n",encoding="utf-8")
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:f.write(report.read_text(encoding="utf-8"))
+ cache_out=" ".join(f"{row[0]}={row[1]}" for row in caches if len(row)>1) or "not-used"
+ error_text="\n".join(annotations if annotations else tails)[:1800]
+ ghfile("GITHUB_OUTPUT",f"secs={secs}\ncache={cache_out}\nerrors<<GITRUN_EOF\n{error_text}\nGITRUN_EOF\n")
+def variables_report():
+ writer=ROOT/"scripts/ci/ci-job-report.py"
+ if writer.is_file():run([sys.executable,str(writer),"write"])
+ started=int(os.getenv("GITRUN_JOB_STARTED",str(int(time.time()))));secs=max(0,int(time.time())-started)
+ verify_secs=os.getenv("GITRUN_VERIFY_SECS","unavailable");status=os.getenv("GITRUN_JOB_STATUS","unknown")
+ generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+ details=Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-variables-details.md"
+ out=["# GitRun CI job report","","| Field | Runtime value |","|---|---|", "| Job | Repository CI variables |",f"| Result | **{status}** |",f"| Execution duration | {secs}s |",f"| Measurement started (UTC) | {os.getenv('GITRUN_JOB_STARTED_UTC','unavailable')} |",f"| Report generated (UTC) | {generated} |",f"| Runner | {os.getenv('RUNNER_NAME','unknown')} ({os.getenv('RUNNER_OS','unknown')}/{os.getenv('RUNNER_ARCH','unknown')}) |",f"| Commit | {os.getenv('GITHUB_SHA','')[:12]} |",f"| Run | {os.getenv('GITHUB_RUN_ID','unknown')} |","","_Skipped jobs do not execute a job-local report; their status is shown in the workflow-level verification summary._","","## Step results and timings","","| Step | Result | Time |","|---|---|---:|",f"| Verify repository variables | {os.getenv('VERIFY_OUTCOME','unavailable')} | {verify_secs}s |","","## Cache activity","","_No cache restore operation was recorded for this job._","","## Job-specific details",""]
+ out += details.read_text(encoding="utf-8").splitlines() if details.exists() else ["_No details were captured._"]
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:f.write("\n".join(out)+"\n")
+ errors="" if os.getenv("VERIFY_OUTCOME")=="success" else "Repository CI variable verification ended with: "+os.getenv("VERIFY_OUTCOME","unavailable")
+ ghfile("GITHUB_OUTPUT",f"secs={secs}\ncache=not-used\nerrors<<GITRUN_EOF\n{errors}\nGITRUN_EOF\n")
+
 def miri_setup():
  run(["cargo","+nightly-2026-11-06","miri","setup"])
 def miri_test():
@@ -236,7 +290,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

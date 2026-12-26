@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Python-owned Linux release packaging and package certification."""
-import os,sys,shutil,subprocess,tempfile,hashlib,tarfile,urllib.request,re
+import os,sys,shutil,subprocess,tempfile,hashlib,tarfile,urllib.request,re,time
 from pathlib import Path
 ROOT=Path(os.environ.get("GITHUB_WORKSPACE",Path.cwd())).resolve()
 TEMP=Path(os.environ.get("RUNNER_TEMP",tempfile.gettempdir()))
@@ -107,9 +107,9 @@ def server_audit():
   if not path.is_file() or path.stat().st_size==0:raise RuntimeError("Missing or empty package: "+str(path))
  gz=out/f"GitRun-Server-{version}-{target}-server.tar.gz";zst=out/f"GitRun-Server-{version}-{target}-server.tar.zst";require(gz);require(zst)
  listing=run(["tar","-tzf",str(gz)],capture=True).stdout
- if "usr/bin/gitrun" not in listing:raise RuntimeError("gzip server archive missing usr/bin/gitrun")
+ if not any(x.rstrip("/").endswith("usr/bin/gitrun") for x in listing.splitlines()):raise RuntimeError("gzip server archive missing usr/bin/gitrun")
  listing=run(["tar","--zstd","-tf",str(zst)],capture=True).stdout
- if "usr/bin/gitrun" not in listing:raise RuntimeError("zstd server archive missing usr/bin/gitrun")
+ if not any(x.rstrip("/").endswith("usr/bin/gitrun") for x in listing.splitlines()):raise RuntimeError("zstd server archive missing usr/bin/gitrun")
  xbps=out/f"GitRun-Server-{version}-linux-{cpu}-xbps.xbps";require(xbps)
  if target.endswith("-gnu"):
   deb=out/f"GitRun-Server-{version}-linux-{cpu}-deb.deb";rpmfile=out/f"GitRun-Server-{version}-linux-{cpu}-rpm.rpm";arch=out/f"GitRun-Server-{version}-linux-{cpu}-arch.pkg.tar.zst"

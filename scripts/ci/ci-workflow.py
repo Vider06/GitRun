@@ -384,7 +384,7 @@ def actionlint():
  if arch not in shell_assets:raise RuntimeError("unsupported ShellCheck architecture: "+arch)
  shell=ensure_pinned_tool("shellcheck","v0.11.0",*shell_assets[arch],"archive")
  run([str(action),"--version"]);run([str(shell),"--version"])
- env=os.environ.copy();env["SHELLCHECK_OPTS"]="-e SC2317 -e SC2329 -e SC2016"
+ env=os.environ.copy();env["SHELLCHECK_OPTS"]="-e SC2317 -e SC2329 -e SC2016";env["PATH"]=str(shell.parent)+os.pathsep+str(action.parent)+os.pathsep+env.get("PATH","")
  fmt='{{range $e := .}}{{$e.Filepath}}:{{$e.Line}}:{{$e.Column}}: {{$e.Message}} [{{$e.Kind}}]{{"\\n"}}::error file={{$e.Filepath}},line={{$e.Line}},col={{$e.Column}},title=actionlint ({{$e.Kind}})::{{$e.Message}}{{"\\n"}}{{end}}'
  if not run_logged("actionlint",[str(action),"-format",fmt],env=env):raise SystemExit(1)
 def ensure_powershell():
@@ -546,7 +546,7 @@ def rust_keys():
  values={"toolchain":f"{ns}-rustup-{os.environ['RUST_VERSION']}-{comps}","toolchain_prefix":f"{ns}-rustup-{os.environ['RUST_VERSION']}-","registry":f"{ns}-cargo-registry-{lock}","registry_prefix":f"{ns}-cargo-registry-","target":prefix+"shared","target_prefix":prefix}
  ghfile("GITHUB_OUTPUT","".join(f"{k}={v}\n" for k,v in values.items()))
  print(f"image fingerprint {fp}: target caches are isolated by job and restored only for identical inputs")
-def tauri_system_deps():ensure_apt_packages(["libwebkit2gtk-4.1-dev","libayatana-appindicator3-dev","librsvg2-dev","patchelf","xdg-utils"],["convert"])
+def tauri_system_deps():ensure_apt_packages(["libwebkit2gtk-4.1-dev","libayatana-appindicator3-dev","librsvg2-dev","patchelf","xdg-utils","imagemagick"],["convert"])
 def tauri_linux_deps():ensure_apt_packages(["build-essential","curl","wget","file","libxdo-dev","libssl-dev","libayatana-appindicator3-dev","librsvg2-dev","patchelf","xdg-utils","libwebkit2gtk-4.1-dev","imagemagick"],["convert"])
 def metadata_tools():ensure_apt_packages(["jq","zip"])
 def package_inspection_tools():ensure_apt_packages(["rpm","zstd"])
@@ -787,7 +787,7 @@ def rust_audit():
  if failed:raise SystemExit(1)
 
 def target_cache_note():
- cache_note("target-"+os.getenv("TARGET","unknown"),os.getenv("TARGET_CACHE_PRIMARY",""),os.getenv("TARGET_CACHE_MATCHED",""),[".gitrun-cargo","target"])
+ cache_note("target-"+os.getenv("TARGET","unknown"),os.getenv("TARGET_CACHE_PRIMARY",""),os.getenv("TARGET_CACHE_MATCHED",""),os.getenv("CARGO_TARGET_DIR","target"))
 def cross_runtime():
  checks=[("Docker CLI",["docker","--version"]),("Docker daemon",["docker","info"]),("file utility",["file","--version"]),("ELF reader",["readelf","--version"])]
  for label,args in checks:

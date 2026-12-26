@@ -249,6 +249,67 @@ def tauri_arm64_build():
  if not run_logged("Inspect native ARM64 AppImage",["file",str(matches[0])]):raise SystemExit(1)
  dest=Path(os.environ["RUNNER_TEMP"])/"GitRun-Desktop-linux-aarch64.AppImage"
  shutil.copy2(matches[0],dest);dest.chmod(0o755)
+def assemble_release_assets():
+ root=ROOT/"release-assets";shutil.rmtree(root,ignore_errors=True);root.mkdir(parents=True)
+ groups=("server","desktop-gnu","desktop-musl-build","desktop-musl-packages","migration")
+ for group in groups:
+  source=ROOT/"all-assets"/group
+  if source.is_dir():
+   for item in source.iterdir():
+    if item.is_file() and item.name.startswith("GitRun-"):shutil.copy2(item,root/item.name)
+ common=ROOT/"all-assets/common"
+ for name in ("library.zip","cargo-metadata.json","sbom.spdx.json","provenance.json"):
+  shutil.copy2(common/name,root/name)
+ for p in root.iterdir():
+  if p.is_file() and (p.name.startswith("GitRun-Desktop-") and (p.suffix==".AppImage" or "-unknown-linux-musl.bin" in p.name)):p.chmod(0o755)
+ version="v"+"".join((ROOT/"version.txt").read_text().split())
+ targets=("x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","x86_64-unknown-linux-musl","aarch64-unknown-linux-musl")
+ expected=[]
+ for target in targets:expected += [f"GitRun-Server-{version}-{target}-server.tar.gz",f"GitRun-Server-{version}-{target}-server.tar.zst"]
+ for arch in ("x86_64","aarch64"):
+  expected += [f"GitRun-Server-{version}-linux-{arch}-deb.deb",f"GitRun-Server-{version}-linux-{arch}-rpm.rpm",f"GitRun-Server-{version}-linux-{arch}-arch.pkg.tar.zst",f"GitRun-Server-{version}-linux-{arch}-xbps.xbps",f"GitRun-Server-{version}-linux-{arch}-musl-apk.apk",f"GitRun-Server-{version}-linux-{arch}-musl-xbps.xbps",f"GitRun-Desktop-{version}-linux-{arch}-deb.deb",f"GitRun-Desktop-{version}-linux-{arch}-rpm.rpm",f"GitRun-Desktop-{version}-linux-{arch}-archlinux.pkg.tar.zst",f"GitRun-Desktop-{version}-linux-{arch}.AppImage",f"GitRun-Desktop-{version}-linux-{arch}-musl-xbps.xbps",f"GitRun-Desktop-{version}-{arch}-unknown-linux-musl.bin"]
+ expected += [f"GitRun-Desktop-{version}-linux-x86_64-musl-apk.apk","library.zip","cargo-metadata.json","sbom.spdx.json","provenance.json"]
+ if os.getenv("MIGRATION_RELEASE")=="true":expected.append(f"GitRun-{version}-linux-x86_64-deb.deb")
+ for name in expected:
+  if not (root/name).is_file() or (root/name).stat().st_size==0:raise RuntimeError("Missing required Release asset: "+name)
+ actual=sorted(p.name for p in root.iterdir() if p.is_file())
+ if sorted(expected)!=actual:
+  raise RuntimeError("Release asset inventory mismatch; missing="+str(sorted(set(expected)-set(actual)))+" unexpected="+str(sorted(set(actual)-set(expected))))
+ for name in ("cargo-metadata.json","sbom.spdx.json","provenance.json"):json.loads((root/name).read_text())
+ import zipfile
+ with zipfile.ZipFile(root/"library.zip") as archive:
+  members=archive.namelist()
+  if len(members)!=11:raise RuntimeError("Release library archive must contain exactly 11 members")
+  for member in members:
+   if not member.endswith(".json.Back") or member.startswith("/") or ".." in member or "\\" in member:raise RuntimeError("Unsafe Release library member: "+member)
+   data=json.loads(archive.read(member))
+   if not isinstance(data,(dict,list)):raise RuntimeError("Release library member is not a JSON object or array: "+member)
+ for package in sorted(root.glob("GitRun-*")):
+  name=package.name
+  if not package.is_file() or package.stat().st_size==0:raise RuntimeError("Empty Release asset: "+name)
+  if name.endswith(".deb"):args=["dpkg-deb","--info",str(package)]
+  elif name.endswith(".rpm"):args=["rpm","-qp",str(package)]
+  elif name.endswith(".pkg.tar.zst"):args=["tar","--zstd","-tf",str(package)]
+  elif name.endswith(".apk"):args=["tar","-tzf",str(package)]
+  elif name.endswith(".xbps"):args=["tar","-tf",str(package)]
+  elif name.endswith("-server.tar.gz"):args=["tar","-tzf",str(package)]
+  elif name.endswith("-server.tar.zst"):args=["tar","--zstd","-tf",str(package)]
+  elif name.endswith(".AppImage") or name.endswith(".bin"):
+   if not os.access(package,os.X_OK):raise RuntimeError("Release executable is not executable: "+name)
+   args=["file",str(package)]
+  else:raise RuntimeError("Unknown Release asset type: "+name)
+  if not run_logged("Inspect Release asset "+name,args):raise SystemExit(1)
+ checksum=root/"SHA256SUMS"
+ with checksum.open("w",encoding="utf-8") as f:
+  for p in sorted(root.iterdir()):
+   if p.is_file() and p.name!="SHA256SUMS":
+    import hashlib
+    f.write(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")
+ for line in checksum.read_text().splitlines():
+  digest,name=line.split("  ",1)
+  import hashlib
+  if hashlib.sha256((root/name).read_bytes()).hexdigest()!=digest:raise RuntimeError("Checksum validation failed: "+name)
+ print(f"Validated {len(expected)} canonical Release assets for {version}")
 def detect_migration_release():
  version="".join((ROOT/"version.txt").read_text(encoding="utf-8").split())
  if not version:raise RuntimeError("version.txt is empty")
@@ -976,7 +1037,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"assemble-release-assets":assemble_release_assets,"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

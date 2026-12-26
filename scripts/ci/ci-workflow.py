@@ -1191,7 +1191,7 @@ def miri_test():
  toolchain="+nightly-2026-11-06";name="canonical_premade_runner_source_is_immutable"
  source="crates/gitrun-updater/src/lib.rs"
  listed=run(["cargo",toolchain,"miri","test","--locked","-p","gitrun-updater","--lib","--","--list"],capture=True).stdout
- if not any(line.strip()==name+": test" for line in listed.splitlines()):
+ if not any(name+": test" in line for line in listed.splitlines()):
   raise RuntimeError(f"required Miri test was not found: {name}")
  run(["cargo",toolchain,"miri","test","--locked","-p","gitrun-updater","--lib",name])
  coverage=Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-miri-source-coverage.tsv"

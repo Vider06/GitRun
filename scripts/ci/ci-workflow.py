@@ -251,6 +251,75 @@ def tauri_arm64_build():
  if not run_logged("Inspect native ARM64 AppImage",["file",str(matches[0])]):raise SystemExit(1)
  dest=Path(os.environ["RUNNER_TEMP"])/"GitRun-Desktop-linux-aarch64.AppImage"
  shutil.copy2(matches[0],dest);dest.chmod(0o755)
+def ensure_pinned_tool(name,version,url,sha,mode="bin",member=None):
+ member=member or name;arch=os.getenv("RUNNER_ARCH","X64").lower()
+ root=Path(os.environ["RUNNER_TOOL_CACHE"])/"gitrun-tools"/name/(version+"-"+arch)
+ executable=root/member
+ if executable.is_file() and os.access(executable,os.X_OK):return executable
+ shutil.rmtree(root,ignore_errors=True);root.mkdir(parents=True,exist_ok=True)
+ fd,tmp=tempfile.mkstemp(prefix="gitrun-tool-");os.close(fd);archive=Path(tmp)
+ try:
+  with urllib.request.urlopen(url,timeout=120) as response:
+   with archive.open("wb") as out:shutil.copyfileobj(response,out)
+  digest=__import__("hashlib").sha256(archive.read_bytes()).hexdigest()
+  if sha and digest!=sha:raise RuntimeError(f"{name} checksum mismatch: expected {sha}, got {digest}")
+  if mode=="bin":shutil.copy2(archive,executable)
+  elif mode=="dir":
+   with tarfile.open(archive,"r:*") as tar:tar.extractall(root,filter="data")
+  elif mode=="archive":
+   tempdir=root/".extract";tempdir.mkdir()
+   with tarfile.open(archive,"r:*") as tar:tar.extractall(tempdir,filter="data")
+   matches=list(tempdir.rglob(member))
+   if not matches:raise RuntimeError(f"{member} not found in {name} archive")
+   shutil.copy2(matches[0],executable);shutil.rmtree(tempdir)
+  else:raise RuntimeError("unknown tool installation mode: "+mode)
+  executable.chmod(0o755)
+  (root/".ok").write_text(sha or "unverified")
+ finally:archive.unlink(missing_ok=True)
+ ghfile("GITHUB_PATH",str(root)+"\n")
+ return executable
+def actionlint():
+ arch=os.getenv("RUNNER_ARCH","X64").lower()
+ assets={"x64":("https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz","8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),"arm64":("https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz","325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6")}
+ if arch not in assets:raise RuntimeError("unsupported actionlint architecture: "+arch)
+ action=ensure_pinned_tool("actionlint","1.7.12",*assets[arch],"archive")
+ shell_assets={"x64":("https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz","8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"),"arm64":("https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz","12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588")}
+ if arch not in shell_assets:raise RuntimeError("unsupported ShellCheck architecture: "+arch)
+ shell=ensure_pinned_tool("shellcheck","v0.11.0",*shell_assets[arch],"archive")
+ run([str(action),"--version"]);run([str(shell),"--version"])
+ p=subprocess.run([str(action),"-color"],cwd=ROOT,text=True,capture_output=True,check=False)
+ print(p.stdout,end="");print(p.stderr,end="")
+ if p.returncode:raise SystemExit(p.returncode)
+def ensure_powershell():
+ arch=os.getenv("RUNNER_ARCH","X64").lower()
+ assets={"x64":("https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/powershell-7.6.6-linux-x64.tar.gz","ddbc4a2d113bbd46d283cfedcbcd117a70caefd7673f41f2b4e0000badf103bc"),"arm64":("https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/powershell-7.6.6-linux-arm64.tar.gz","924829e54c983648f6f1419a2dc7f9433c861b2fb5bd57736ff096c24f133729")}
+ if arch not in assets:raise RuntimeError("unsupported PowerShell architecture: "+arch)
+ root=Path(os.environ["RUNNER_TOOL_CACHE"])/"gitrun-tools"/"pwsh"/("7.6.6-"+arch)
+ pwsh=shutil.which("pwsh")
+ if not pwsh:
+  ensure_pinned_tool("pwsh","7.6.6",*assets[arch],"dir")
+  pwsh=str(root/"pwsh")
+ if not Path(pwsh).is_file():raise RuntimeError("PowerShell executable was not installed")
+ home=Path(os.environ["RUNNER_TEMP"])/"powershell-home"
+ for p in (home/".cache",home/".config",home/".local/share"):p.mkdir(parents=True,exist_ok=True)
+ ghfile("GITHUB_ENV",f"HOME={home}\nXDG_CACHE_HOME={home/'.cache'}\nXDG_CONFIG_HOME={home/'.config'}\nXDG_DATA_HOME={home/'.local/share'}\n")
+ ghfile("GITHUB_PATH",str(Path(pwsh).parent)+"\n")
+ cache_note("pwsh",os.getenv("PRIMARY",""),os.getenv("MATCHED",""),root)
+ run([pwsh,"--version"])
+def rust_audit_cache_report():
+ def state(outcome,matched,primary):
+  if outcome=="success":return "saved"
+  if outcome=="failure":return "save failed (continue-on-error)"
+  if os.getenv("CACHE_WRITE_ALLOWED")!="true":return "not saved (fork pull-request cache-write policy)"
+  if matched and matched==primary:return "not saved (exact cache already restored)"
+  return "skipped (job did not reach cache save)"
+ rows=[("Toolchain",state(os.getenv("TC_OUTCOME","skipped"),os.getenv("TC_MATCH",""),os.getenv("TC_PRIMARY",""))),("Cargo registry",state(os.getenv("REG_OUTCOME","skipped"),os.getenv("REG_MATCH",""),os.getenv("REG_PRIMARY","")))]
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:
+   f.write("### Cache save activity\n\n| Cache | Save result |\n|---|---|\n")
+   for name,result in rows:f.write(f"| {name} | {result} |\n")
+   f.write("\n")
 def apt_install(packages):
  packages=list(dict.fromkeys(packages))
  if not packages:return
@@ -1128,7 +1197,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"rust-keys":rust_keys,"tauri-system-deps":tauri_system_deps,"tauri-linux-deps":tauri_linux_deps,"metadata-tools":metadata_tools,"package-inspection-tools":package_inspection_tools,"release-inspection-tools":release_inspection_tools,"assemble-release-assets":assemble_release_assets,"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"actionlint":actionlint,"ensure-powershell":ensure_powershell,"rust-audit-cache-report":rust_audit_cache_report,"rust-keys":rust_keys,"tauri-system-deps":tauri_system_deps,"tauri-linux-deps":tauri_linux_deps,"metadata-tools":metadata_tools,"package-inspection-tools":package_inspection_tools,"release-inspection-tools":release_inspection_tools,"assemble-release-assets":assemble_release_assets,"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

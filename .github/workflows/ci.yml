@@ -352,18 +352,7 @@ jobs:
         if: ${{ always() && !cancelled() }}
         run: python3 scripts/ci/check-secret-patterns.py --sarif-file "$GITHUB_WORKSPACE/gitrun-secret-patterns.sarif" --fail-on-findings
       - name: actionlint (syntax, expressions, shell in run blocks)
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_ensure_actionlint
-          ci_ensure_shellcheck
-          # Helper functions are passed by name to ci_run, quotes in node/awk/jq snippets are intentional.
-          export SHELLCHECK_OPTS="-e SC2317 -e SC2329 -e SC2016"
-          NL=$'\n'
-          fmt='{{range $e := .}}{{$e.Filepath}}:{{$e.Line}}:{{$e.Column}}: {{$e.Message}} [{{$e.Kind}}]'"$NL"'::error file={{$e.Filepath}},line={{$e.Line}},col={{$e.Column}},title=actionlint ({{$e.Kind}})::{{$e.Message}}'"$NL"'{{end}}'
-          run_actionlint() { actionlint -format "$fmt" 2>&1 | ci_tap; }
-          actionlint -version | head -n 1
-          ci_run "actionlint" run_actionlint
-
+        run: python3 scripts/ci/ci-workflow.py actionlint
       - name: zizmor (security audit)
         run: python3 scripts/ci/ci-workflow.py zizmor-audit
       - *report
@@ -408,18 +397,7 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_pwsh.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_pwsh.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ph="$RUNNER_TEMP/powershell-home"
-          mkdir -p "$ph/.cache" "$ph/.config" "$ph/.local/share"
-          {
-            echo "HOME=$ph"; echo "XDG_CACHE_HOME=$ph/.cache"
-            echo "XDG_CONFIG_HOME=$ph/.config"; echo "XDG_DATA_HOME=$ph/.local/share"
-          } >> "$GITHUB_ENV"
-          export HOME="$ph" XDG_CACHE_HOME="$ph/.cache" XDG_CONFIG_HOME="$ph/.config" XDG_DATA_HOME="$ph/.local/share"
-          ci_cache_note pwsh "$PRIMARY" "$MATCHED" "$RUNNER_TOOL_CACHE/gitrun-tools/pwsh"
-          ci_ensure_pwsh
-          pwsh --version
+        run: python3 scripts/ci/ci-workflow.py ensure-powershell
       - name: Save PowerShell cache
         if: success() && steps.c_pwsh.outputs.cache-matched-key != steps.c_pwsh.outputs.cache-primary-key && env.CI_CACHE_WRITE_ALLOWED == 'true'
         continue-on-error: true
@@ -2236,29 +2214,7 @@ jobs:
           TC_PRIMARY: ${{ steps.c_tc.outputs.cache-primary-key }}
           REG_MATCH: ${{ steps.c_reg.outputs.cache-matched-key }}
           REG_PRIMARY: ${{ steps.c_reg.outputs.cache-primary-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          save_state() {
-            local outcome="$1" matched="$2" primary="$3"
-            case "$outcome" in
-              success) echo "saved" ;;
-              failure) echo "save failed (continue-on-error)" ;;
-              *)
-                if [ "$CACHE_WRITE_ALLOWED" != true ]; then echo "not saved (fork pull-request cache-write policy)"
-                elif [ -n "$matched" ] && [ "$matched" = "$primary" ]; then echo "not saved (exact cache already restored)"
-                else echo "skipped (job did not reach cache save)"; fi
-                ;;
-            esac
-          }
-          {
-            echo "### Cache save activity"
-            echo
-            echo "| Cache | Save result |"
-            echo "|---|---|"
-            printf '| Toolchain | %s |\n' "$(save_state "$TC_OUTCOME" "$TC_MATCH" "$TC_PRIMARY")"
-            printf '| Cargo registry | %s |\n' "$(save_state "$REG_OUTCOME" "$REG_MATCH" "$REG_PRIMARY")"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py rust-audit-cache-report
       - *report
       - *job_result
       - *logs

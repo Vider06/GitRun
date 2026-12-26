@@ -190,6 +190,62 @@ def zizmor_audit():
  ghfile("GITHUB_PATH",str(executable.parent)+"\n")
  if not run_logged("zizmor version",[str(executable),"--version"]):raise SystemExit(1)
  if not run_logged("zizmor audit",[str(executable),"--min-severity=high","--strict-collection","--collect=workflows",".github/workflows"]):raise SystemExit(1)
+def privileged_mount_test():
+ if not shutil.which("docker") or not Path("/var/run/docker.sock").is_socket() or subprocess.run(["docker","info"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
+  raise RuntimeError("GitDockRun privileged mount integration test requires a usable local Docker daemon; refusing to skip")
+ if subprocess.run(["sudo","-n","true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
+  raise RuntimeError("GitDockRun privileged mount integration test requires passwordless sudo on the configured self-hosted runner")
+ if not run_logged("Build scheduler mount integration test",["cargo","test","--locked","-p","gitrun-scheduler","--lib","--no-run"]):raise SystemExit(1)
+ target=Path(os.getenv("CARGO_TARGET_DIR","target"))/"debug"/"deps"
+ candidates=sorted(p for p in target.glob("gitrun_scheduler-*") if p.is_file() and os.access(p,os.X_OK))
+ if not candidates:raise RuntimeError("Could not locate gitrun-scheduler unit test binary")
+ args=["sudo","env","GITRUN_ENABLE_PRIVILEGED_MOUNT_TESTS=1",str(candidates[0]),"--exact","api_service::mount_runtime_tests::privileged_mount_namespace_bind_unmount_smoke_test","--nocapture"]
+ if not run_logged("Bind, read-only enforcement, and unmount in a live container namespace",args):raise SystemExit(1)
+def target_cache_save_report():
+ target=os.getenv("TARGET","unknown");outcome=os.getenv("CACHE_SAVE_OUTCOME","skipped")
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:f.write(f"### Target cache save\n\n- Target: {target}\n- Save action result: {outcome}\n\n")
+def platform_contracts():
+ commands=[
+  ("Linux ABI, distro, package manager and init-system detection",["cargo","test","--locked","-p","gitrun-platform"]),
+  ("Android guard coverage at every executable entry point",[sys.executable,"scripts/ci/check-android-entrypoint-guards.py"]),
+  ("Minimal runner bootstrap carries the platform crate",["cargo","test","--locked","-p","gitrun-setup","bootstrap_lock_matches_the_minimal_workspace"]),
+  ("Minimal runner Dockerfile includes all bootstrap crates",["cargo","test","--locked","-p","gitrun-setup","bootstrap_dockerfile_uses_minimal_gsr_build_context_and_original_bash"]),
+  ("Headless management backend compiles without desktop features",["cargo","test","--locked","-p","gitrun-management"]),
+  ("CLI and Control Manager are dashboard-independent",[sys.executable,"scripts/ci/check-cli-boundaries.py"]),
+  ("Updater release-manifest target selection and signature contracts",["cargo","test","--locked","-p","gitrun-updater"])
+ ]
+ if not run_cargo_group(commands):raise SystemExit(1)
+ tree=run(["cargo","tree","--locked","-p","gitrun-cli","-e","normal"],capture=True).stdout
+ if re.search(r"(^| )(?:tauri v|webkit2gtk)",tree,re.I):raise RuntimeError("CLI dependency graph unexpectedly includes Tauri or WebKitGTK")
+def multidistro_contracts():
+ commands=[
+  ("Test platform detection contracts",["cargo","test","--locked","-p","gitrun-platform"]),
+  ("Test native recovery service-manager routing",["cargo","test","--locked","-p","gitrun-recovery","main_library_restore_routes_by_the_active_service_manager"]),
+  ("Probe Tauri dependencies on Debian, Fedora, Arch and Alpine",[sys.executable,"scripts/ci/check-dashboard-distro-dependencies.py"]),
+  ("Audit repository-wide multi-distro boundaries",[sys.executable,"scripts/ci/check-multidistro-contracts.py"])
+ ]
+ if not run_cargo_group(commands):raise SystemExit(1)
+def rust_audit():
+ cargo_home=Path(os.environ["CARGO_HOME"]);bin_dir=cargo_home/"bin";bin_dir.mkdir(parents=True,exist_ok=True)
+ env=os.environ.copy();env["PATH"]=str(bin_dir)+os.pathsep+env.get("PATH","")
+ for name,version in (("cargo-audit","0.22.2"),("cargo-deny","0.20.2")):
+  executable=bin_dir/name
+  current=subprocess.run([str(executable),"--version"],env=env,text=True,capture_output=True,check=False) if executable.exists() else None
+  if current is None or current.returncode or version not in current.stdout+current.stderr:
+   if not run_logged("Install "+name+" "+version,["cargo","install","--locked","--version",version,name]):raise SystemExit(1)
+  ghfile("GITHUB_PATH",str(bin_dir)+"\n")
+ failed=False
+ failed|=not run_logged("cargo audit",[str(bin_dir/"cargo-audit"),"audit"])
+ failed|=not run_logged("cargo deny check advisories bans",[str(bin_dir/"cargo-deny"),"check","advisories","bans"])
+ if (ROOT/"deny.toml").is_file():run_logged("cargo deny check licenses sources (advisory)",[str(bin_dir/"cargo-deny"),"check","licenses","sources"],advisory=True)
+ tree=subprocess.run(["cargo","tree","--workspace","--duplicates","--locked"],text=True,capture_output=True,check=False)
+ duplicates="\n".join(tree.stdout.splitlines()[:120]) if tree.returncode==0 else ""
+ if duplicates and os.getenv("GITHUB_STEP_SUMMARY"):
+  with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:f.write("### Duplicate dependency versions (informational)\n\n"+duplicates+"\n\n")
+ print(duplicates or "no duplicate versions")
+ if failed:raise SystemExit(1)
 def target_cache_note():
  cache_note("target-"+os.getenv("TARGET","unknown"),os.getenv("TARGET_CACHE_PRIMARY",""),os.getenv("TARGET_CACHE_MATCHED",""),[".gitrun-cargo","target"])
 def cross_runtime():
@@ -752,7 +808,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

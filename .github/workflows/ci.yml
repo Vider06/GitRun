@@ -789,26 +789,7 @@ jobs:
       - name: Run runtime and configuration contract tests
         run: python3 scripts/ci/ci-workflow.py runtime-contracts
       - name: Verify live GitDockRun mount namespace behavior
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          if ! command -v docker >/dev/null 2>&1 || [ ! -S /var/run/docker.sock ] || ! docker info >/dev/null 2>&1; then
-            ci_err "GitDockRun privileged mount integration test requires a usable local Docker daemon; refusing to report a skipped security gate as green."
-            exit 1
-          fi
-          if ! sudo -n true >/dev/null 2>&1; then
-            ci_err "GitDockRun privileged mount integration test requires passwordless sudo on the configured self-hosted runner; refusing to skip."
-            exit 1
-          fi
-          ci_run "Build scheduler mount integration test" cargo test --locked -p gitrun-scheduler --lib --no-run
-          test_bin="$(find "${CARGO_TARGET_DIR:-target}/debug/deps" -maxdepth 1 -type f -executable -name 'gitrun_scheduler-*' -print -quit)"
-          if [ -z "$test_bin" ]; then
-            ci_err "Could not locate the gitrun-scheduler unit test binary"
-            exit 1
-          fi
-          ci_run "Bind, read-only enforcement, and unmount in a live container namespace" \
-            sudo env GITRUN_ENABLE_PRIVILEGED_MOUNT_TESTS=1 "$test_bin" \
-              --exact api_service::mount_runtime_tests::privileged_mount_namespace_bind_unmount_smoke_test --nocapture
+        run: python3 scripts/ci/ci-workflow.py privileged-mount-test
       - *rust_prune
       - *s_tc
       - *s_reg
@@ -912,15 +893,7 @@ jobs:
         env:
           CACHE_SAVE_OUTCOME: ${{ steps.target-cache-save.outcome || 'skipped' }}
           TARGET: ${{ matrix.target }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          {
-            echo "### Target cache save"
-            echo
-            printf -- '- Target: `%s`\n' "$TARGET"
-            printf -- '- Save action result: `%s`\n' "$CACHE_SAVE_OUTCOME"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py target-cache-save-report
       - *report
       - *job_result
       - *logs
@@ -2048,17 +2021,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Verify platform detection and updater target selection
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "Linux ABI, distro, package manager and init-system detection" cargo test --locked -p gitrun-platform || rc=1
-          ci_run "Android guard coverage at every executable entry point" python3 scripts/ci/check-android-entrypoint-guards.py || rc=1
-          ci_run "Minimal runner bootstrap carries the platform crate" cargo test --locked -p gitrun-setup bootstrap_lock_matches_the_minimal_workspace || rc=1
-          ci_run "Minimal runner Dockerfile includes all bootstrap crates" cargo test --locked -p gitrun-setup bootstrap_dockerfile_uses_minimal_gsr_build_context_and_original_bash || rc=1
-          ci_run "Headless management backend compiles without desktop features" cargo test --locked -p gitrun-management || rc=1
-          ci_run "CLI dependency graph excludes Tauri and WebKit" bash -c '! cargo tree --locked -p gitrun-cli -e normal | grep -Eiq "(^| )tauri v|webkit2gtk" ' || rc=1
-          ci_run "Updater release-manifest target selection and signature contracts" cargo test --locked -p gitrun-updater || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py platform-contracts
       - *rust_prune
       - *s_tc
       - *s_reg
@@ -2104,14 +2067,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
       - name: Test multi-distro portability contracts
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "Test platform detection contracts" cargo test --locked -p gitrun-platform || rc=1
-          ci_run "Test native recovery service-manager routing" cargo test --locked -p gitrun-recovery main_library_restore_routes_by_the_active_service_manager || rc=1
-          ci_run "Probe Tauri dependencies on Debian, Fedora, Arch and Alpine" python3 scripts/ci/check-dashboard-distro-dependencies.py || rc=1
-          ci_run "Audit repository-wide multi-distro boundaries" python3 scripts/ci/check-multidistro-contracts.py || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py multidistro-contracts
       - *report
       - *job_result
       - *logs
@@ -2446,27 +2402,7 @@ jobs:
       - *c_reg
       - *rust_install
       - name: Audit
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_ensure_cargo_audit
-          ci_ensure_cargo_deny
-          cargo audit --version
-          cargo deny --version
-          mkdir -p "$CARGO_HOME/advisory-dbs"
-          audit_run() { ci_cargo_audit 2>&1 | ci_awk_audit; }
-          deny_run() { ci_cargo_deny check advisories bans 2>&1; }
-          dup_run() {
-            local out
-            out="$(cargo tree --workspace --duplicates --locked 2>/dev/null | head -n 120 || true)"
-            if [ -n "$out" ]; then { echo "### 📦 Duplicate dependency versions (info)"; echo; echo '```'; echo "$out"; echo '```'; } | ci_sum; fi
-            echo "${out:-no duplicate versions}"
-          }
-          rc=0
-          ci_run "cargo audit" audit_run || rc=1
-          ci_run "cargo deny check advisories bans" deny_run || rc=1
-          if [ -f deny.toml ]; then ci_adv "cargo deny check licenses sources (advisory)" ci_cargo_deny check licenses sources; fi
-          ci_adv "duplicate dependencies (info)" dup_run
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py rust-audit
       - *s_tc
       - *s_reg
       - name: Report Rust audit cache saves

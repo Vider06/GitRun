@@ -96,7 +96,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Start report clock
-        run: python3 scripts/ci/ci-workflow.py start-clock      - name: Verify repository variables
+        run: python3 scripts/ci/ci-workflow.py start-clock
+      - name: Verify repository variables
         id: verify
         env:
           GITRUN_CI_CACHE_SAVE_PR: ${{ vars.GITRUN_CI_CACHE_SAVE_PR }}
@@ -107,7 +108,8 @@ jobs:
           GITRUN_RUNNER_MODE: ${{ vars.GITRUN_RUNNER_MODE }}
           GITRUN_CI_FULL_RUN: ${{ vars.GITRUN_CI_FULL_RUN }}
           GITRUN_CI_GC_DRY_RUN: ${{ vars.GITRUN_CI_GC_DRY_RUN }}
-        run: python3 scripts/ci/ci-workflow.py verify-variables      - name: Report job status
+        run: python3 scripts/ci/ci-workflow.py verify-variables
+      - name: Report job status
         id: report
         if: always()
         env:
@@ -260,7 +262,8 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           FULL_RUN: ${{ env.CI_FULL_RUN }}
-        run: python3 scripts/ci/ci-workflow.py detect      - *report
+        run: python3 scripts/ci/ci-workflow.py detect
+      - *report
       - *job_result
       - *logs
 
@@ -291,11 +294,14 @@ jobs:
       - *boot
       - name: Configure Rust environment
         if: needs.detect.outputs.rust == 'true'
-        run: python3 scripts/ci/ci-workflow.py configure-rust      - name: Install Rust toolchain
+        run: python3 scripts/ci/ci-workflow.py configure-rust
+      - name: Install Rust toolchain
         if: needs.detect.outputs.rust == 'true'
-        run: python3 scripts/ci/ci-workflow.py install-rust      - name: Validate all Cargo lockfiles
+        run: python3 scripts/ci/ci-workflow.py install-rust
+      - name: Validate all Cargo lockfiles
         if: needs.detect.outputs.rust == 'true'
-        run: python3 scripts/ci/ci-workflow.py validate-cargo-lockfiles      - *report
+        run: python3 scripts/ci/ci-workflow.py validate-cargo-lockfiles
+      - *report
       - *job_result
       - *logs
 
@@ -341,7 +347,8 @@ jobs:
       - name: Validate Cargo crate version consistency
         run: python3 scripts/check-version-consistency.py --cargo-only
       - name: Install YAML parser
-        run: python3 scripts/ci/ci-workflow.py install-yaml-parser      - name: Hygiene and syntax checks
+        run: python3 scripts/ci/ci-workflow.py install-yaml-parser
+      - name: Hygiene and syntax checks
         env:
           EVENT: ${{ github.event_name }}
           MAX_FILE_MB: "5"
@@ -1297,14 +1304,20 @@ jobs:
       - *boot
       - name: Set package version
         shell: bash
-        run: python3 scripts/ci/ci-workflow.py set-version      - name: Download target executable built by CI
+        run: python3 scripts/ci/ci-workflow.py set-version
+      - name: Download target executable built by CI
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: server-build-${{ matrix.target }}
           path: canonical
       - name: Restore canonical binary permissions and target name
         shell: bash
-        run: python3 scripts/ci/ci-workflow.py restore-canonical        run: |
+        run: python3 scripts/ci/ci-workflow.py restore-canonical
+      - name: Synchronize Markdown source-version markers
+        run: |
+          set -euo pipefail
+          python3 scripts/sync-markdown-version.py --version "$VERSION_NUMBER"
+          python3 scripts/sync-markdown-version.py --check --version "$VERSION_NUMBER"
           set -euo pipefail
           python3 scripts/sync-markdown-version.py --version "$VERSION_NUMBER"
           python3 scripts/sync-markdown-version.py --check --version "$VERSION_NUMBER"
@@ -1619,7 +1632,8 @@ jobs:
           path: canonical
       - name: Restore canonical binary permissions
         if: steps.migration.outputs.enabled == 'true'
-        run: python3 scripts/ci/ci-workflow.py restore-canonical      - name: Checkout exact 1.8.23 packaging contract
+        run: python3 scripts/ci/ci-workflow.py restore-canonical
+      - name: Checkout exact 1.8.23 packaging contract
         if: steps.migration.outputs.enabled == 'true'
         run: git clone --quiet --depth 1 --branch v1.8.23 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/gitrun-v1.8.23-packaging"
       - name: Assemble legacy-layout migration package
@@ -1733,7 +1747,8 @@ jobs:
       - *boot
       - name: Set package version
         shell: bash
-        run: python3 scripts/ci/ci-workflow.py set-version      - name: Download x86_64 Dashboard build
+        run: python3 scripts/ci/ci-workflow.py set-version
+      - name: Download x86_64 Dashboard build
         if: matrix.arch == 'x86_64'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -1889,7 +1904,8 @@ jobs:
       - *boot
       - name: Set Dashboard package version
         shell: bash
-        run: python3 scripts/ci/ci-workflow.py set-version      - name: Restore musl Dashboard Cargo and npm caches
+        run: python3 scripts/ci/ci-workflow.py set-version
+      - name: Restore musl Dashboard Cargo and npm caches
         if: matrix.kind == 'musl'
         id: dashboard-cache-musl
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -2046,7 +2062,8 @@ jobs:
       - *boot
       - name: Set Dashboard package version
         shell: bash
-        run: python3 scripts/ci/ci-workflow.py set-version      - name: Download musl Dashboard executable
+        run: python3 scripts/ci/ci-workflow.py set-version
+      - name: Download musl Dashboard executable
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ci-dashboard-musl-build-${{ matrix.target }}

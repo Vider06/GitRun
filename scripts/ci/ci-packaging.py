@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Python-owned Linux release packaging and package certification."""
+import os,sys,shutil,subprocess,tempfile,hashlib,tarfile,urllib.request,re
+from pathlib import Path
+ROOT=Path(os.environ.get("GITHUB_WORKSPACE",Path.cwd())).resolve()
+TEMP=Path(os.environ.get("RUNNER_TEMP",tempfile.gettempdir()))
+def run(args,cwd=ROOT,env=None,capture=False):
+ print("+"," ".join(map(str,args)),flush=True)
+ p=subprocess.run(list(map(str,args)),cwd=cwd,env=env,text=True,capture_output=capture,check=False)
+ if capture:return p
+ if p.returncode:raise subprocess.CalledProcessError(p.returncode,args)
+ return p
+def ci_module():
+ import importlib.util
+ path=ROOT/"scripts/ci/ci-workflow.py"
+ spec=importlib.util.spec_from_file_location("gitrun_ci_workflow",path)
+ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+def install(src,dst,mode):
+ dst=Path(dst);dst.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(src,dst);dst.chmod(mode)
+def target_info():
+ target=os.environ["TARGET"]
+ values={
+ "x86_64-unknown-linux-gnu":("amd64","deb rpm archlinux","x86_64","glibc","libc6","x86_64"),
+ "aarch64-unknown-linux-gnu":("arm64","deb rpm archlinux","aarch64","glibc","libc6","aarch64"),
+ "x86_64-unknown-linux-musl":("amd64","apk","x86_64-musl","musl","musl","x86_64-musl"),
+ "aarch64-unknown-linux-musl":("arm64","apk","aarch64-musl","musl","musl","aarch64-musl")}
+ if target not in values:raise RuntimeError("Unsupported package target: "+target)
+ return values[target]
+def server_build():
+ ci_module().apt_install(["rpm","zstd"])
+ version=os.environ["VERSION"];number=os.environ["VERSION_NUMBER"];target=os.environ["TARGET"]
+ arch,formats,xbps_arch,xbps_dep,base_dep,cpu=target_info()
+ out=TEMP/"server-packages";stage=TEMP/"server-stage";pkgstage=TEMP/"package-stage"
+ for p in (out,stage,pkgstage):shutil.rmtree(p,ignore_errors=True)
+ out.mkdir(parents=True);(stage/"usr/bin").mkdir(parents=True);(stage/"usr/share/gitrun").mkdir(parents=True);(stage/"usr/share/doc/gitrun").mkdir(parents=True)
+ binary=ROOT/"canonical"/("gitrun-"+target)
+ if not binary.is_file() or not os.access(binary,os.X_OK):raise RuntimeError("Canonical server binary missing or not executable: "+str(binary))
+ install(binary,stage/"usr/bin/gitrun",0o755)
+ install(ROOT/"version.txt",stage/"usr/share/gitrun/version.txt",0o644)
+ for item in ("LICENSE","README.md","config/config.example.env"):install(ROOT/item,stage/"usr/share/doc/gitrun"/Path(item).name,0o644)
+ run(["tar","-C",str(stage),"-czf",str(out/f"GitRun-Server-{version}-{target}-server.tar.gz"),"."])
+ run(["tar","--zstd","-C",str(stage),"-cf",str(out/f"GitRun-Server-{version}-{target}-server.tar.zst"),"."])
+ shutil.copytree(stage,pkgstage)
+ unit_contents=[];init_contents=[]
+ if target.endswith("-gnu"):
+  unitdir=pkgstage/"usr/lib/systemd/system";unitdir.mkdir(parents=True)
+  for unit,command in (("gitrun.service","scheduler"),("gitrun-gsr.service","gsr-watchdog"),("gitrun-control.service","control-manager")):
+   text=(ROOT/"systemd"/unit).read_text().replace("/usr/local/bin/gitrun","/usr/bin/gitrun")
+   if f"ExecStart=/usr/bin/gitrun {command}" not in text:raise RuntimeError("systemd unit command mismatch: "+unit)
+   dest=unitdir/unit;dest.write_text(text)
+   unit_contents.append({"src":str(dest),"dst":"/usr/lib/systemd/system/"+unit})
+ else:
+  service=pkgstage/"usr/libexec/gitrun/gitrun-service";service.parent.mkdir(parents=True)
+  install(ROOT/"packaging/gitrun-service",service,0o755)
+  for name in ("gitrun","gitrun-gsr"):
+   dest=pkgstage/"etc/init.d"/name;install(ROOT/"packaging/openrc"/name,dest,0o755)
+  init_contents=[{"src":str(service),"dst":"/usr/libexec/gitrun/gitrun-service","file_info":{"mode":"0755"}}]
+  for name in ("gitrun","gitrun-gsr"):init_contents.append({"src":str(pkgstage/"etc/init.d"/name),"dst":"/etc/init.d/"+name,"file_info":{"mode":"0755"}})
+ import yaml
+ config={
+ "name":"gitrun-server","arch":arch,"platform":"linux","version":number,"maintainer":"Vider06",
+ "description":"GitRun headless server, scheduler, runner manager and recovery CLI","license":"Apache-2.0",
+ "contents":[
+  {"src":str(pkgstage/"usr/bin/gitrun"),"dst":"/usr/bin/gitrun"},
+  {"src":str(pkgstage/"usr/share/gitrun/version.txt"),"dst":"/usr/share/gitrun/version.txt"},
+  {"src":str(pkgstage/"usr/share/doc/gitrun/LICENSE"),"dst":"/usr/share/doc/gitrun/LICENSE"},
+  {"src":str(pkgstage/"usr/share/doc/gitrun/README.md"),"dst":"/usr/share/doc/gitrun/README.md"},
+  {"src":str(pkgstage/"usr/share/doc/gitrun/config.example.env"),"dst":"/usr/share/doc/gitrun/config.example.env"}]+unit_contents+init_contents,
+ "depends":[base_dep],"scripts":{"preremove":"packaging/apk-pre-remove"},
+ "apk":{"scripts":{"postupgrade":"packaging/apk-post-upgrade"}},
+ "overrides":{"deb":{"depends":["libc6","policykit-1"],"conflicts":["gitrun"],"replaces":["gitrun"],"scripts":{"postinstall":"packaging/gitrun-postinst","preremove":"packaging/gitrun-prerm"}},"rpm":{"depends":["glibc","polkit"]},"apk":{"depends":["musl"]},"archlinux":{"depends":["glibc","polkit"]}}}
+ config_path=TEMP/"nfpm.yaml";config_path.write_text(yaml.safe_dump(config,sort_keys=False))
+ gobin=TEMP/"bin";gobin.mkdir(exist_ok=True);env=os.environ.copy();env["GOBIN"]=str(gobin)
+ run(["go","install","github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0"],env=env)
+ nfpm=gobin/"nfpm"
+ for fmt in formats.split():
+  run([str(nfpm),"package","--config",str(config_path),"--packager",fmt,"--target",str(out)])
+  ext={"deb":"deb","rpm":"rpm","apk":"apk","archlinux":"pkg.tar.zst"}[fmt]
+  found=next(out.glob("gitrun*."+ext),None)
+  if not found:raise RuntimeError("nFPM did not produce "+fmt+" package")
+  if fmt=="apk":
+   listing=run(["tar","-tzf",str(found)],capture=True).stdout.splitlines()
+   for required in ("usr/libexec/gitrun/gitrun-service","etc/init.d/gitrun","etc/init.d/gitrun-gsr"):
+    if required not in listing:raise RuntimeError("APK package missing OpenRC resource: "+required)
+   if not any(x.endswith("/.pre-deinstall") for x in listing):raise RuntimeError("APK package missing pre-deinstall hook")
+   if not any(x.endswith("/.post-upgrade") for x in listing):raise RuntimeError("APK package missing post-upgrade hook")
+   if any(re.search(r"(^|/)(etc|usr/lib)/systemd/",x) for x in listing):raise RuntimeError("APK must contain OpenRC resources, not systemd units")
+  suffix={"deb":"deb","rpm":"rpm","apk":"apk","archlinux":"arch"}[fmt]
+  found.rename(out/f"GitRun-Server-{version}-linux-{cpu}-{suffix}.{ext}")
+ # Void Linux uses runit; build from the neutral stage, not systemd package stage.
+ xbps_stage=TEMP/"xbps-stage";shutil.rmtree(xbps_stage,ignore_errors=True);shutil.copytree(stage,xbps_stage)
+ for d in ("usr/libexec/gitrun","etc/sv/gitrun/log","etc/sv/gitrun-gsr/log"):(xbps_stage/d).mkdir(parents=True,exist_ok=True)
+ for source,dest in (("packaging/gitrun-service","usr/libexec/gitrun/gitrun-service"),("packaging/xbps/INSTALL","INSTALL"),("packaging/xbps/REMOVE","REMOVE"),("packaging/runit/gitrun/run","etc/sv/gitrun/run"),("packaging/runit/gitrun/log/run","etc/sv/gitrun/log/run"),("packaging/runit/gitrun-gsr/run","etc/sv/gitrun-gsr/run"),("packaging/runit/gitrun-gsr/log/run","etc/sv/gitrun-gsr/log/run")):install(ROOT/source,xbps_stage/dest,0o755)
+ xroot=TEMP/"xbps";shutil.rmtree(xroot,ignore_errors=True);xroot.mkdir()
+ archive=TEMP/f"xbps-static-latest.{os.environ['XBPS_STATIC_ARCH']}-musl.tar.xz"
+ url=f"https://repo-default.voidlinux.org/static/xbps-static-latest.{os.environ['XBPS_STATIC_ARCH']}-musl.tar.xz"
+ with urllib.request.urlopen(url,timeout=120) as response:archive.write_bytes(response.read())
+ run(["tar","-xJf",str(archive),"-C",str(xroot)])
+ base=xroot/"usr/bin"
+ for name in ("xbps-create","xbps-rindex","xbps-query"):
+  if not (base/name).is_file():raise RuntimeError("Static XBPS archive missing "+name)
+ run([sys.executable,"scripts/ci/build-xbps-server-package.py","--output",str(out),"--stage",str(xbps_stage),"--repository",str(TEMP/"xbps-repository"),"--create",str(base/"xbps-create"),"--rindex",str(base/"xbps-rindex"),"--query",str(base/"xbps-query"),"--architecture",xbps_arch,"--dependency",xbps_dep,"--package-id",f"gitrun-server-{number}_1","--version",version,"--cpu",cpu,"--install-hook","packaging/xbps/INSTALL","--remove-hook","packaging/xbps/REMOVE"])
+def server_audit():
+ version=os.environ["VERSION"];number=os.environ["VERSION_NUMBER"];target=os.environ["TARGET"]
+ _,_,_,_,_,cpu=target_info();out=TEMP/"server-packages"
+ def require(path):
+  if not path.is_file() or path.stat().st_size==0:raise RuntimeError("Missing or empty package: "+str(path))
+ gz=out/f"GitRun-Server-{version}-{target}-server.tar.gz";zst=out/f"GitRun-Server-{version}-{target}-server.tar.zst";require(gz);require(zst)
+ listing=run(["tar","-tzf",str(gz)],capture=True).stdout
+ if "usr/bin/gitrun" not in listing:raise RuntimeError("gzip server archive missing usr/bin/gitrun")
+ listing=run(["tar","--zstd","-tf",str(zst)],capture=True).stdout
+ if "usr/bin/gitrun" not in listing:raise RuntimeError("zstd server archive missing usr/bin/gitrun")
+ xbps=out/f"GitRun-Server-{version}-linux-{cpu}-xbps.xbps";require(xbps)
+ if target.endswith("-gnu"):
+  deb=out/f"GitRun-Server-{version}-linux-{cpu}-deb.deb";rpmfile=out/f"GitRun-Server-{version}-linux-{cpu}-rpm.rpm";arch=out/f"GitRun-Server-{version}-linux-{cpu}-arch.pkg.tar.zst"
+  require(deb);require(rpmfile);require(arch)
+  for field,expected in (("Package","gitrun-server"),("Version",number),("Conflicts","gitrun"),("Replaces","gitrun")):
+   got=run(["dpkg-deb","-f",str(deb),field],capture=True).stdout.strip()
+   if got!=expected:raise RuntimeError(f"DEB {field} mismatch: {got}")
+  got=run(["rpm","-qp","--queryformat","%{NAME} %{VERSION}",str(rpmfile)],capture=True).stdout.strip()
+  if got!=f"gitrun-server {number}":raise RuntimeError("RPM package name/version mismatch: "+got)
+  rpmfiles=run(["rpm","-qpl",str(rpmfile)],capture=True).stdout.splitlines()
+  if "/usr/bin/gitrun" not in rpmfiles:raise RuntimeError("RPM package missing /usr/bin/gitrun")
+  pkginfo=run(["tar","--zstd","-xOf",str(arch),".PKGINFO"],capture=True).stdout
+  if "pkgname = gitrun-server" not in pkginfo or f"pkgver = {number}-1" not in pkginfo:raise RuntimeError("Arch package metadata mismatch")
+  archfiles=run(["tar","--zstd","-tf",str(arch)],capture=True).stdout
+  if "usr/bin/gitrun" not in archfiles or "usr/lib/systemd/system/gitrun.service" not in archfiles:raise RuntimeError("Arch package missing required executable or systemd unit")
+ else:
+  apk=out/f"GitRun-Server-{version}-linux-{cpu}-apk.apk";require(apk)
+  contents=run(["tar","-tzf",str(apk)],capture=True).stdout
+  if ".PKGINFO" not in contents or "etc/init.d/gitrun" not in contents or "etc/init.d/gitrun-gsr" not in contents:raise RuntimeError("APK package missing metadata or OpenRC resources")
+  info=run(["tar","-xOzf",str(apk),".PKGINFO"],capture=True).stdout
+  if "pkgname = gitrun-server" not in info or not re.search(rf"(?m)^pkgver = {re.escape(number)}([.-]|$)",info):raise RuntimeError("APK metadata mismatch")
+ listing=run(["tar","-tf",str(xbps)],capture=True).stdout.splitlines()
+ if "./usr/bin/gitrun" not in listing:raise RuntimeError("XBPS package missing ./usr/bin/gitrun")
+ sums=out/"SHA256SUMS"
+ with sums.open("w") as stream:
+  for p in sorted(out.iterdir()):
+   if p.is_file() and p!=sums:stream.write(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")
+ print(f"Audited every generated Server package for {target}.")
+if __name__=="__main__":
+ actions={"server-build":server_build,"server-audit":server_audit}
+ if len(sys.argv)!=2 or sys.argv[1] not in actions:raise SystemExit("usage: ci-packaging.py "+"|".join(actions))
+ actions[sys.argv[1]]()

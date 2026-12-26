@@ -686,40 +686,14 @@ jobs:
         env:
           TGT_KEY: ${{ steps.keys.outputs.target }}
           TGT_MATCH: ${{ steps.c_tgt.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_cache_note target "$TGT_KEY" "$TGT_MATCH" target
+        run: python3 scripts/ci/ci-workflow.py rust-cache-note
       - name: Lint
         run: python3 scripts/ci/ci-workflow.py rust-lint
       - &rust_prune
         name: Prune target cache
         id: prune
         if: success()
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          t="${CARGO_TARGET_DIR:-target}"
-          if [ ! -d "$t" ]; then echo "save=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          before="$(du -sm "$t" | cut -f1)"
-          find "$t" -maxdepth 3 -type d -name incremental -prune -exec rm -rf {} + 2>/dev/null || true
-          rm -rf "$t/doc" "$t/tmp" "$t"/*/bundle
-          # Preserve workspace artifacts and Cargo fingerprints across commits.
-          # Cargo validates source/dependency fingerprints and rebuilds anything stale;
-          # deleting every local crate forces all GitRun crates to recompile each job.
-          after="$(du -sm "$t" | cut -f1)"
-          echo "target cache pruned: ${before} MB → ${after} MB (limit ${TARGET_CACHE_MAX_MB} MB)"
-          echo "largest target cache directories after pruning:"
-          for dir in "$t"/*; do
-            [ -d "$dir" ] || continue
-            printf '  %s\n' "${dir#"$t"/}"
-            du -sm "$dir"/* 2>/dev/null | sort -nr | head -n 5 | awk '{ printf "    %s MB  %s\n", $1, $2 }'
-          done
-          { echo "- 🧹 target cache pruned: **${before} MB → ${after} MB**"; } | ci_sum
-          if [ "$after" -gt "$TARGET_CACHE_MAX_MB" ]; then
-            ci_warn "target cache is ${after} MB, above the ${TARGET_CACHE_MAX_MB} MB limit: it is NOT saved (raise TARGET_CACHE_MAX_MB or reduce build outputs)"
-            echo "save=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "save=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 scripts/ci/ci-workflow.py rust-cache-prune
       - &s_tc
         id: save_tc
         name: Save toolchain cache
@@ -767,43 +741,7 @@ jobs:
           TGT_MATCH: ${{ steps.c_tgt.outputs.cache-matched-key }}
           TGT_PRIMARY: ${{ steps.c_tgt.outputs.cache-primary-key }}
           PRUNE_SAVE: ${{ steps.prune.outputs.save || 'unknown' }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          save_state() {
-            local outcome="$1" matched="$2" primary="$3" reason="$4"
-            case "$outcome" in
-              success) echo "saved" ;;
-              failure) echo "save failed (continue-on-error)" ;;
-              *)
-                if [ "$CACHE_WRITE_ALLOWED" != true ]; then
-                  echo "not saved (fork pull-request cache-write policy)"
-                elif [ -n "$matched" ] && [ "$matched" = "$primary" ]; then
-                  echo "not saved (exact cache already restored)"
-                elif [ "$reason" = over-budget ]; then
-                  echo "not saved (target cache exceeded size limit)"
-                elif [ "$reason" = prune-unavailable ]; then
-                  echo "not determined (target cache pruning did not complete)"
-                else
-                  echo "skipped (job did not reach cache save)"
-                fi
-                ;;
-            esac
-          }
-          {
-            echo "### Cache save activity"
-            echo
-            echo "| Cache | Save result |"
-            echo "|---|---|"
-            printf '| Toolchain | %s |\n' "$(save_state "$TC_OUTCOME" "$TC_MATCH" "$TC_PRIMARY" "")"
-            printf '| Cargo registry | %s |\n' "$(save_state "$REG_OUTCOME" "$REG_MATCH" "$REG_PRIMARY" "")"
-            case "$PRUNE_SAVE" in
-              false) prune_reason=over-budget ;;
-              true) prune_reason="" ;;
-              *) prune_reason=prune-unavailable ;;
-            esac
-            printf '| Target artifacts | %s |\n' "$(save_state "$TGT_OUTCOME" "$TGT_MATCH" "$TGT_PRIMARY" "$prune_reason")"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py rust-cache-save-report
       - *report
       - *job_result
       - *logs

@@ -138,6 +138,68 @@ def runtime_contracts():
   ("Validate systemd unit syntax and service command alignment",[sys.executable,"scripts/ci/check-systemd-units.py"])
  ]
  if not run_cargo_group(tests):raise SystemExit(1)
+def cache_size(path):
+ p=Path(path);total=0
+ if p.is_file():return p.stat().st_size
+ if p.is_dir():
+  for item in p.rglob("*"):
+   if item.is_file():
+    try:total+=item.stat().st_size
+    except OSError:pass
+ return total
+def rust_cache_note():
+ cache_note("target",os.getenv("TGT_KEY",""),os.getenv("TGT_MATCH",""),os.getenv("CARGO_TARGET_DIR","target"))
+def rust_cache_prune():
+ target=Path(os.getenv("CARGO_TARGET_DIR","target"))
+ if not target.is_dir():ghfile("GITHUB_OUTPUT","save=false\n");return
+ before=cache_size(target)//1048576
+ for p in list(target.rglob("incremental")):
+  try:
+   if len(p.relative_to(target).parts)<=3:shutil.rmtree(p,ignore_errors=True)
+  except ValueError:pass
+ for p in (target/"doc",target/"tmp"):shutil.rmtree(p,ignore_errors=True)
+ for p in target.glob("*/bundle"):shutil.rmtree(p,ignore_errors=True)
+ after=cache_size(target)//1048576;limit=int(os.getenv("TARGET_CACHE_MAX_MB","6000"))
+ print(f"target cache pruned: {before} MB -> {after} MB (limit {limit} MB)")
+ dirs=[]
+ for p in target.iterdir():
+  if p.is_dir():
+   dirs.append((cache_size(p),p))
+ print("largest target cache directories after pruning:")
+ for _,p in sorted(dirs,reverse=True)[:5]:
+  children=sorted(((cache_size(c),c) for c in p.iterdir()),reverse=True)[:5]
+  print("  "+p.name)
+  for size,child in children:print(f"    {size//1048576} MB  {child.name}")
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:f.write(f"- Target cache pruned: **{before} MB -> {after} MB**\n\n")
+ if after>limit:
+  print(f"::warning::target cache is {after} MB, above the {limit} MB limit: it is NOT saved")
+  ghfile("GITHUB_OUTPUT","save=false\n")
+ else:ghfile("GITHUB_OUTPUT","save=true\n")
+def rust_cache_save_report():
+ allowed=os.getenv("CACHE_WRITE_ALLOWED")=="true"
+ def state(outcome,matched,primary,reason=""):
+  if outcome=="success":return "saved"
+  if outcome=="failure":return "save failed (continue-on-error)"
+  if not allowed:return "not saved (fork pull-request cache-write policy)"
+  if matched and matched==primary:return "not saved (exact cache already restored)"
+  if reason=="over-budget":return "not saved (target cache exceeded size limit)"
+  if reason=="prune-unavailable":return "not determined (target cache pruning did not complete)"
+  return "skipped (job did not reach cache save)"
+ prune=os.getenv("PRUNE_SAVE","unknown")
+ reason="over-budget" if prune=="false" else ("" if prune=="true" else "prune-unavailable")
+ rows=[
+  ("Toolchain",state(os.getenv("TC_OUTCOME","skipped"),os.getenv("TC_MATCH",""),os.getenv("TC_PRIMARY",""))),
+  ("Cargo registry",state(os.getenv("REG_OUTCOME","skipped"),os.getenv("REG_MATCH",""),os.getenv("REG_PRIMARY",""))),
+  ("Target artifacts",state(os.getenv("TGT_OUTCOME","skipped"),os.getenv("TGT_MATCH",""),os.getenv("TGT_PRIMARY",""),reason))
+ ]
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:
+   f.write("### Cache save activity\n\n| Cache | Save result |\n|---|---|\n")
+   for name,result in rows:f.write(f"| {name} | {result} |\n")
+   f.write("\n")
 def cargo_json_annotations(output):
  seen=set();count=0;limit=int(os.getenv("CI_MAX_ANNOT","40"));target=os.getenv("CI_ANNOT")
  for line in output.splitlines():
@@ -613,7 +675,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

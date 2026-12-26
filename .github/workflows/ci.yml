@@ -1170,13 +1170,7 @@ jobs:
         shell: bash
         run: python3 scripts/ci/ci-workflow.py restore-canonical
       - name: Synchronize Markdown source-version markers
-        run: |
-          set -euo pipefail
-          python3 scripts/sync-markdown-version.py --version "$VERSION_NUMBER"
-          python3 scripts/sync-markdown-version.py --check --version "$VERSION_NUMBER"
-          set -euo pipefail
-          python3 scripts/sync-markdown-version.py --version "$VERSION_NUMBER"
-          python3 scripts/sync-markdown-version.py --check --version "$VERSION_NUMBER"
+        run: python3 scripts/ci/ci-workflow.py sync-markdown
       - name: Set up pinned Go toolchain for nFPM
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -2292,9 +2286,7 @@ jobs:
       - *checkout
       - *boot
       - name: Validate OpenRC, runit and native package lifecycle resources
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/check-native-service-managers.py
+        run: python3 scripts/ci/ci-workflow.py native-service-contracts
       - *report
       - *job_result
       - *logs
@@ -2339,21 +2331,7 @@ jobs:
       - *checkout
       - *boot
       - name: Compile, lint and test tracked Python files
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mapfile -d '' python_files < <(git ls-files -z '*.py')
-          if [ "${#python_files[@]}" -eq 0 ]; then
-            ci_err "Python files were detected but none are tracked."
-            exit 1
-          fi
-          python3 -m venv "$RUNNER_TEMP/python-quality-venv"
-          py="$RUNNER_TEMP/python-quality-venv/bin/python"
-          ci_run "Install pinned Ruff 0.17.3" "$py" -m pip install --disable-pip-version-check "ruff==0.17.3"
-          rc=0
-          ci_run "Compile all tracked Python files" "$py" -m compileall -q "${python_files[@]}" || rc=1
-          ci_run "Check Python correctness with Ruff" "$RUNNER_TEMP/python-quality-venv/bin/ruff" check --select E9,F --target-version py311 --output-format=github "${python_files[@]}" || rc=1
-          ci_run "Run Python unit tests" "$py" -m unittest discover -s scripts/tests -p 'test_*.py' || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py python-quality
       - *report
       - *job_result
       - *logs
@@ -2439,10 +2417,7 @@ jobs:
           path: ${{ runner.temp }}
       - name: Install pinned Kani verifier
         shell: bash
-        run: |
-          set -euo pipefail
-          cargo install --locked kani-verifier --version 0.68.0
-          cargo kani setup
+        run: python3 scripts/ci/ci-workflow.py install-kani
       - name: Prove required Rust invariants
         shell: bash
         run: bash scripts/ci/verify-rust-formal.sh
@@ -2489,10 +2464,7 @@ jobs:
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
-        run: |
-          rustc -vV
-          cargo --version
-          bash scripts/ci/verify-verus-formal.sh
+        run: python3 scripts/ci/ci-workflow.py verify-verus
       - name: Upload Verus per-source proof results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2570,11 +2542,7 @@ jobs:
       - *boot
       - name: Verify Server, Desktop and updater release contracts
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/check-updater-release-policy.py
-          python3 scripts/ci/check-desktop-appimage-contracts.py
-          python3 scripts/ci/check-release-workflow-contracts.py
+        run: python3 scripts/ci/ci-workflow.py release-contracts
       - *report
       - *job_result
       - *logs

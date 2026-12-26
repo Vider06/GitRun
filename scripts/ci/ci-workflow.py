@@ -82,6 +82,63 @@ def tracked_hash(pathspecs):
   content=__import__("hashlib").sha256(path.read_bytes()).hexdigest()
   digest.update(os.fsencode(name)+b"\0"+content.encode("ascii")+b"\0");count+=1
  return digest.hexdigest() if count else ""
+def run_logged(label,args,cwd=ROOT,advisory=False):
+ started=time.monotonic();slug=re.sub(r"[^A-Za-z0-9._-]","_",label)
+ logdir=Path(os.getenv("CI_LOGS",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"/"logs"));logdir.mkdir(parents=True,exist_ok=True)
+ print(f"::group::▶ {label}")
+ print("+"," ".join(map(str,args)))
+ p=subprocess.run(list(map(str,args)),cwd=cwd,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,check=False)
+ output=p.stdout or "";print(output,end="" if output.endswith("\n") or not output else "\n")
+ (logdir/(slug+".log")).write_text(output,encoding="utf-8")
+ elapsed=int(time.monotonic()-started);print("::endgroup::")
+ steps=os.getenv("CI_STEPS")
+ if steps:
+  with open(steps,"a",encoding="utf-8") as f:f.write(f"{label}\t{'ok' if p.returncode==0 else ('warn' if advisory else 'fail')}\t{elapsed}\n")
+ if p.returncode:
+  tail=output.splitlines()[-40:]
+  print("\n".join(tail))
+  print(f"::{('warning' if advisory else 'error')} title={label}::exit code {p.returncode}")
+  target=os.getenv("CI_TAILS")
+  if target and not advisory:
+   with open(target,"a",encoding="utf-8") as f:f.write(f"### {label} (exit {p.returncode})\n"+"\n".join(output.splitlines()[-25:])+"\n")
+ return p.returncode==0
+def python_quality():
+ files=run(["git","ls-files","-z","*.py"],capture=True).stdout.split("\0")
+ files=[x for x in files if x]
+ if not files:raise RuntimeError("Python files were detected but none are tracked.")
+ venv=Path(os.environ["RUNNER_TEMP"])/"python-quality-venv"
+ if not run_logged("Create Python quality environment",[sys.executable,"-m","venv",str(venv)]):raise SystemExit(1)
+ py=venv/"bin/python";ruff=venv/"bin/ruff";bad=False
+ bad|=not run_logged("Install pinned Ruff 0.17.3",[str(py),"-m","pip","install","--disable-pip-version-check","ruff==0.17.3"])
+ if not bad:
+  bad|=not run_logged("Compile all tracked Python files",[str(py),"-m","compileall","-q",*files])
+  bad|=not run_logged("Check Python correctness with Ruff",[str(ruff),"check","--select","E9,F","--target-version","py311","--output-format=github",*files])
+  bad|=not run_logged("Run Python unit tests",[str(py),"-m","unittest","discover","-s","scripts/tests","-p","test_*.py"])
+ if bad:raise SystemExit(1)
+def sync_markdown():
+ version="".join((ROOT/"version.txt").read_text(encoding="utf-8").split())
+ if not version:raise RuntimeError("version.txt is empty")
+ script=ROOT/"scripts/sync-markdown-version.py"
+ if not run_logged("Synchronize Markdown source-version markers",[sys.executable,str(script),"--version",version]):raise SystemExit(1)
+ if not run_logged("Check Markdown source-version markers",[sys.executable,str(script),"--check","--version",version]):raise SystemExit(1)
+def native_service_contracts():
+ if not run_logged("Validate OpenRC, runit and native package lifecycle resources",[sys.executable,"scripts/ci/check-native-service-managers.py"]):raise SystemExit(1)
+def release_contracts():
+ checks=["scripts/ci/check-updater-release-policy.py","scripts/ci/check-desktop-appimage-contracts.py","scripts/ci/check-release-workflow-contracts.py"]
+ failed=False
+ for script in checks:failed|=not run_logged(Path(script).stem,[sys.executable,script])
+ if failed:raise SystemExit(1)
+def install_kani():
+ if not run_logged("Install pinned Kani verifier",["cargo","install","--locked","kani-verifier","--version","0.68.0"]):raise SystemExit(1)
+ if not run_logged("Prepare Kani CBMC toolchain",["cargo","kani","setup"]):raise SystemExit(1)
+def verify_verus():
+ if not run_logged("Rust compiler version",["rustc","-vV"]):raise SystemExit(1)
+ if not run_logged("Cargo version",["cargo","--version"]):raise SystemExit(1)
+ if not run_logged("Verus smoke and production proofs",[sys.executable,"scripts/ci/verify-verus-formal.py"]):
+  if not (ROOT/"scripts/ci/verify-verus-formal.py").is_file():
+   raise RuntimeError("Verus proof runner has not yet been migrated to Python; refusing to invoke the legacy shell script")
+  raise SystemExit(1)
+
 def npm_hash():
  value=tracked_hash(["**/package-lock.json","!**/node_modules/**"])
  ghfile("GITHUB_OUTPUT",f"hash={value}\n")
@@ -424,7 +481,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

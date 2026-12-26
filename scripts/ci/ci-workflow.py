@@ -525,10 +525,17 @@ def rust_keys():
  for p in (cargo,rustup,tmp,target):p.mkdir(parents=True,exist_ok=True)
  ghfile("GITHUB_ENV",f"CARGO_HOME={cargo}\nRUSTUP_HOME={rustup}\nCARGO_TARGET_DIR={target}\nTMPDIR={tmp}\nRUSTUP_TOOLCHAIN={os.environ['RUST_VERSION']}\n")
  ghfile("GITHUB_PATH",str(cargo/"bin")+"\n")
- fp_data=[Path("/etc/os-release").read_text(errors="replace") if Path("/etc/os-release").exists() else "?"]
+ os_data={}
+ if Path("/etc/os-release").is_file():
+  for line in Path("/etc/os-release").read_text(errors="replace").splitlines():
+   if "=" in line:
+    key,value=line.split("=",1);os_data[key]=value.strip().strip('"')
+ fp_data=[f"{os_data.get('ID','?')}-{os_data.get('VERSION_ID','?')}"]
  for args in (["getconf","GNU_LIBC_VERSION"],["cc","--version"],["uname","-m"]):
   p=subprocess.run(args,text=True,capture_output=True,check=False);fp_data.append(p.stdout.splitlines()[0] if p.stdout else "?")
  fp=__import__("hashlib").sha256("\n".join(fp_data).encode()).hexdigest()[:8]
+ if os.getenv("GITHUB_JOB")!="audit-rust" and not shutil.which("pkg-config"):
+  print("::warning::pkg-config not found: crates linking system libraries (openssl-sys, glib, ...) will fail to build")
  ns=f"gitrun-{os.getenv('CACHE_EPOCH','')}-{os.getenv('RUNNER_OS','Linux')}-{os.getenv('RUNNER_ARCH','X64')}"
  comps=os.getenv("RUST_COMPONENTS","none").replace(",","+");lock=lock_hash or "nolock"
  profile=__import__("hashlib").sha256(f"dev={os.getenv('CARGO_PROFILE_DEV_DEBUG','default')};test={os.getenv('CARGO_PROFILE_TEST_DEBUG','default')}".encode()).hexdigest()[:8]
@@ -1107,6 +1114,15 @@ def npm_audit():
   high=int(vulnerabilities.get("high",0));critical=int(vulnerabilities.get("critical",0))
   if high or critical:
    print(f"::error file={pj},title=npm audit high::high={high}, critical={critical}")
+   for name,detail in (data.get("vulnerabilities") or {}).items():
+    if detail.get("severity") not in ("high","critical"):continue
+    via=detail.get("via") or []
+    source=next((x for x in via if isinstance(x,dict)),{})
+    title=(source.get("title") or name).replace("%","%25").replace("\n","%0A")
+    url=source.get("url","")
+    print(f"::error file={pj},title={title}::{detail.get('severity')} vulnerability in {name}; range {detail.get('range','unknown')}; {url}")
+    if os.getenv("CI_ANNOT"):
+     with open(os.environ["CI_ANNOT"],"a",encoding="utf-8") as f:f.write(f"• {pj} [{detail.get('severity')}] {name}: {title} {url}\n")
   if p.returncode:
    print(output);failed=True
  if failed:raise SystemExit(1)

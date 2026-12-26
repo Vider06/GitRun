@@ -756,24 +756,33 @@ def multidistro_contracts():
  ]
  if not run_cargo_group(commands):raise SystemExit(1)
 def rust_audit():
- cargo_home=Path(os.environ["CARGO_HOME"]);bin_dir=cargo_home/"bin";bin_dir.mkdir(parents=True,exist_ok=True)
- env=os.environ.copy();env["PATH"]=str(bin_dir)+os.pathsep+env.get("PATH","")
- for name,version in (("cargo-audit","0.22.2"),("cargo-deny","0.20.2")):
-  executable=bin_dir/name
-  current=subprocess.run([str(executable),"--version"],env=env,text=True,capture_output=True,check=False) if executable.exists() else None
-  if current is None or current.returncode or version not in current.stdout+current.stderr:
-   if not run_logged("Install "+name+" "+version,["cargo","install","--locked","--version",version,name]):raise SystemExit(1)
-  ghfile("GITHUB_PATH",str(bin_dir)+"\n")
+ arch=os.getenv("RUNNER_ARCH","X64").lower()
+ if arch=="x64":
+  audit=ensure_pinned_tool("cargo-audit","0.22.2","https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.22.2/cargo-audit-x86_64-unknown-linux-musl-v0.22.2.tgz","7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428","archive","cargo-audit")
+ else:
+  root=Path(os.environ["RUNNER_TOOL_CACHE"])/"gitrun-tools"/"cargo-audit"/("0.22.2-source-"+arch);audit=root/"bin/cargo-audit"
+  if not audit.is_file():
+   shutil.rmtree(root,ignore_errors=True);(root/"bin").mkdir(parents=True,exist_ok=True)
+   if not run_logged("Build pinned cargo-audit 0.22.2",["cargo","install","--locked","--version","0.22.2","--root",str(root),"cargo-audit"]):raise SystemExit(1)
+ deny_url="https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/"
+ if arch=="x64":deny=ensure_pinned_tool("cargo-deny","0.20.2",deny_url+"cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz","9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f","archive","cargo-deny")
+ elif arch=="arm64":deny=ensure_pinned_tool("cargo-deny","0.20.2",deny_url+"cargo-deny-0.20.2-aarch64-unknown-linux-musl.tar.gz","995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d","archive","cargo-deny")
+ else:raise RuntimeError("unsupported cargo audit architecture: "+arch)
+ for executable in (audit,deny):ghfile("GITHUB_PATH",str(executable.parent)+"\n")
+ if not run_logged("cargo audit version",[str(audit),"--version"]):raise SystemExit(1)
+ if not run_logged("cargo deny version",[str(deny),"--version"]):raise SystemExit(1)
+ (Path(os.environ["CARGO_HOME"])/"advisory-dbs").mkdir(parents=True,exist_ok=True)
  failed=False
- failed|=not run_logged("cargo audit",[str(bin_dir/"cargo-audit"),"audit"])
- failed|=not run_logged("cargo deny check advisories bans",[str(bin_dir/"cargo-deny"),"check","advisories","bans"])
- if (ROOT/"deny.toml").is_file():run_logged("cargo deny check licenses sources (advisory)",[str(bin_dir/"cargo-deny"),"check","licenses","sources"],advisory=True)
+ failed|=not run_logged("cargo audit",[str(audit),"audit"])
+ failed|=not run_logged("cargo deny check advisories bans",[str(deny),"check","advisories","bans"])
+ if (ROOT/"deny.toml").is_file():run_logged("cargo deny check licenses sources (advisory)",[str(deny),"check","licenses","sources"],advisory=True)
  tree=subprocess.run(["cargo","tree","--workspace","--duplicates","--locked"],text=True,capture_output=True,check=False)
  duplicates="\n".join(tree.stdout.splitlines()[:120]) if tree.returncode==0 else ""
  if duplicates and os.getenv("GITHUB_STEP_SUMMARY"):
   with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:f.write("### Duplicate dependency versions (informational)\n\n"+duplicates+"\n\n")
  print(duplicates or "no duplicate versions")
  if failed:raise SystemExit(1)
+
 def target_cache_note():
  cache_note("target-"+os.getenv("TARGET","unknown"),os.getenv("TARGET_CACHE_PRIMARY",""),os.getenv("TARGET_CACHE_MATCHED",""),[".gitrun-cargo","target"])
 def cross_runtime():

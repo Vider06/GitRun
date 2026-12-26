@@ -2,6 +2,9 @@ from pathlib import Path
 
 release = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
 ci = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+ci_workflow = Path("scripts/ci/ci-workflow.py").read_text(encoding="utf-8")
+ci_formal = Path("scripts/ci/ci-formal.py").read_text(encoding="utf-8")
+ci_packaging = Path("scripts/ci/ci-packaging.py").read_text(encoding="utf-8")
 cli = Path("crates/gitrun-cli/src/main.rs").read_text(encoding="utf-8")
 release_job = release.rsplit("  release:", 1)[1]
 release_steps = [
@@ -32,12 +35,12 @@ checks = {
     "new releases are initially prereleases": "<!-- GITRUN_RELEASE_TYPE: pre -->" in release and 'gh release edit "$VERSION"' in release and 'gh release create "$VERSION"' in release and release.count("--prerelease") >= 2,
     "new Server package identity": "name: gitrun-server" in release and "GitRun-Server-$VERSION-" in release,
     "CI formal verification waits for successful Rust lint": "needs: [cargo-lock, rust-lint]" in ci and "needs.rust-lint.result == 'success'" in ci,
-    "CI inventories every tracked Rust source file": "verify-rust-source-coverage.bash" in ci and "git ls-files -z -- '*.rs'" in Path("scripts/ci/verify-rust-source-coverage.bash").read_text(encoding="utf-8"),
+    "CI inventories every tracked Rust source file in Python": "rust-source-inventory" in ci and "git ls-files" in ci_workflow and "INVENTORIED" in ci_workflow,
     "Release consumes the exact CI attestation instead of repeating Rust source inventory": "verify-ci-attestation:" in release and "needs: verify-ci-attestation" in release and "verify-rust-source-coverage.bash" not in release,
-    "CI builds and packages all four Server target variants independently of Release": "release-package-certification:" in ci and all(target in ci for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]) and "server-build-${{ matrix.target }}" in ci and "nfpm package" in ci,
-    "CI packages independent GNU Desktop DEB, RPM and Arch artifacts for x86_64 and ARM64": "release-dashboard-package-certification:" in ci and all(token in ci for token in ["GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-deb.deb", "GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-rpm.rpm", "GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-archlinux.pkg.tar.zst"]),
-    "CI builds and packages the Desktop musl matrix with Alpine APK and both-architecture XBPS": "release-dashboard-musl-build-certification:" in ci and "release-dashboard-musl-package-certification:" in ci and all(token in ci for token in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "-musl-apk.apk", "-musl-xbps.xbps"]),
-    "CI conditionally builds and tests the one-time 1.9.1 legacy migration DEB": "migration-package-certification:" in ci and "if [ \"$VERSION\" = v1.9.1 ]" in ci and "gitrun-v1.8.23-packaging" in ci and "dpkg-deb --build --root-owner-group" in ci,
+    "CI builds and packages all four Server target variants independently of Release": "release-package-certification:" in ci and all(target in ci for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]) and "server-build" in ci and "nfpm package" in ci_packaging,
+    "CI packages independent GNU Desktop DEB, RPM and Arch artifacts for x86_64 and ARM64": "release-dashboard-package-certification:" in ci and "dashboard-gnu-packages" in ci and all(token in ci_packaging for token in ["GitRun-Desktop-{version}-linux-{arch}-deb.deb", "GitRun-Desktop-{version}-linux-{arch}-rpm.rpm", "GitRun-Desktop-{version}-linux-{arch}-archlinux.pkg.tar.zst"]),
+    "CI builds and packages the Desktop musl matrix with Alpine APK and both-architecture XBPS": "release-dashboard-musl-build-certification:" in ci and "release-dashboard-musl-package-certification:" in ci and all(token in ci_packaging for token in ["dashboard_musl_build", "dashboard_musl_packages", "-musl-apk.apk", "-musl-xbps.xbps"]),
+    "CI conditionally builds and tests the one-time 1.9.1 legacy migration DEB": "migration-package-certification:" in ci and "migration-build" in ci and "v1.9.1" in ci_workflow and "v1.8.23" in ci_packaging and "dpkg-deb" in ci_packaging,
     "CI does not invoke the standalone release workflow": ("uses: ./.github/workflows/" + "release.yml") not in ci and ("release-" + "certification:") not in ci,
     "Release remains an independent tag/manual workflow": "workflow_call:" not in release and "server_packages_only:" not in release,
     "Release signing waits for completed package certification": "needs: [prepare, collect, package-server, package-dashboard, migration-package]" in release and "needs: [prepare, package-certification]" in release,

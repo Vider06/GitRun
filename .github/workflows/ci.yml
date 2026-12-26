@@ -271,7 +271,7 @@ jobs:
       - name: Test tracked-file cache fingerprints
         run: python3 scripts/ci/selftest-hash-tracked-files.py
       - name: Test log parsers and helpers
-        run: bash scripts/ci/selftest.sh
+        run: python3 scripts/ci/ci-workflow.py selftest
       - *report
       - *job_result
       - *logs
@@ -1397,7 +1397,7 @@ jobs:
           components: rustfmt
       - name: Verify every tracked Rust source file
         shell: bash
-        run: bash scripts/ci/verify-rust-source-coverage.bash
+        run: python3 scripts/ci/ci-workflow.py rust-source-inventory
       - name: Upload Rust source inventory
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -1473,7 +1473,7 @@ jobs:
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
-        run: bash scripts/ci/install-verus.sh
+        run: python3 scripts/ci/ci-workflow.py install-verus
       - name: Verify Verus smoke and production proofs
         shell: bash
         env:
@@ -1840,11 +1840,7 @@ jobs:
       - *checkout
       - *boot
       - name: Verify Tauri system dependencies
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_need_pkg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
-          if ! command -v magick >/dev/null 2>&1; then ci_need convert imagemagick; fi
-          ci_need_report
+        run: python3 scripts/ci/ci-workflow.py tauri-system-deps
       - *rust_keys
       - *c_tc
       - *c_reg

@@ -140,6 +140,100 @@ def runtime_contracts():
   ("Validate systemd unit syntax and service command alignment",[sys.executable,"scripts/ci/check-systemd-units.py"])
  ]
  if not run_cargo_group(tests):raise SystemExit(1)
+def cache_key_family(key):
+ key=re.sub(r"-run[0-9]+-attempt[0-9]+$","",key)
+ if "-target-img" in key:return re.sub(r"-man[^-]+-[^-]+-prof","-prof",key)
+ return re.sub(r"-[^-]+$","",key)
+def selftest():
+ keys=[
+ "gitrun-e1-Linux-X64-target-imgdeadbeef-rustc1.99.0-cfg12345678-man11111111-lock11111111-profaaaaaaaa-rust-lint",
+ "gitrun-e1-Linux-X64-target-imgdeadbeef-rustc1.99.0-cfg12345678-man22222222-lock22222222-profaaaaaaaa-rust-lint",
+ "gitrun-e1-Linux-X64-target-imgdeadbeef-rustc1.99.0-cfg12345678-man22222222-lock22222222-profaaaaaaaa-rust-test",
+ "gitrun-e1-Linux-X64-target-imgfeedbeef-rustc1.99.0-cfg12345678-man22222222-lock22222222-profaaaaaaaa-rust-lint"]
+ if cache_key_family(keys[0])!=cache_key_family(keys[1]) or cache_key_family(keys[0])==cache_key_family(keys[2]) or cache_key_family(keys[0])==cache_key_family(keys[3]):raise RuntimeError("target cache GC family normalization is unsafe")
+ print("PASS target cache GC family normalization")
+ with tempfile.TemporaryDirectory(prefix="gitrun-ci-selftest-") as tmp:
+  source=Path(tmp)/"source.bin";source.write_bytes(b"fixture")
+  try:ensure_pinned_tool("selftest","1",source.as_uri(),"0"*64,"bin")
+  except RuntimeError as exc:
+   if "checksum mismatch" not in str(exc):raise
+  else:raise RuntimeError("tool installer accepted an invalid SHA-256")
+  print("PASS pinned tool checksum mismatch is rejected")
+  if cache_size(source)!=7:raise RuntimeError("cache size helper returned an incorrect result")
+ print("all Python CI helper self-tests passed")
+def rust_source_inventory():
+ inventory=Path(os.environ["RUNNER_TEMP"])/"gitrun-rust-source-inventory.tsv"
+ if not (ROOT/"Cargo.toml").is_file():raise RuntimeError("Cargo.toml is missing")
+ metadata=json.loads(run(["cargo","metadata","--locked","--no-deps","--format-version","1"],capture=True).stdout)
+ packages={str(Path(p["manifest_path"]).resolve()):p["name"] for p in metadata.get("packages",[])}
+ rust_files=sorted(x for x in run(["git","ls-files","-z","--","*.rs"],capture=True).stdout.split("\0") if x)
+ if not rust_files:raise RuntimeError("No tracked Rust source files were discovered; refusing an empty pass")
+ rows=[];failures=0
+ for file in rust_files:
+  path=ROOT/file;directory=path.parent;manifest=None
+  while directory!=ROOT and directory!=directory.parent:
+   candidate=directory/"Cargo.toml"
+   if candidate.is_file():manifest=candidate;break
+   directory=directory.parent
+  standalone=manifest is None and file.startswith("verification/") and file.endswith(".rs")
+  if manifest and re.search(r"(?m)^\[package\]\s*$",manifest.read_text(encoding="utf-8")):
+   package=packages.get(str(manifest.resolve()))
+   if package is None:manifest=None
+  else:manifest=None
+  if manifest is None and not standalone:
+   rows.append(f"UNOWNED\t{file}\n");failures+=1;print(f"UNOWNED {file}");continue
+  edition="2021"
+  if manifest:
+   match=re.search(r'(?m)^edition\s*=\s*"([^"]+)"',manifest.read_text(encoding="utf-8"))
+   if match:edition=match.group(1)
+  if standalone:
+   if not shutil.which("rustfmt"):raise RuntimeError("rustfmt is required to validate standalone Kani entrypoint")
+   p=subprocess.run(["rustfmt","--check","--edition",edition,file],cwd=ROOT,text=True,capture_output=True,check=False)
+   if p.returncode:
+    rows.append(f"FORMAT_FAILED\t{file}\tCargo.toml (verification entrypoint)\n");failures+=1;print(p.stdout+p.stderr);continue
+   manifest_label="Cargo.toml (verification entrypoint)"
+  else:manifest_label=str(manifest.relative_to(ROOT))
+  parts=Path(file).parts
+  if "tests" in parts:role="test"
+  elif "benches" in parts:role="benchmark"
+  elif "examples" in parts:role="example"
+  elif path.name=="build.rs":role="build-script"
+  elif ("bin" in parts and "src" in parts) or path.name in ("main.rs","lib.rs"):role="target-root"
+  elif file.startswith("verification/"):role="verification-harness"
+  else:role="module"
+  rows.append(f"INVENTORIED\t{file}\t{manifest_label}\t{role}\n")
+ inventory.write_text("".join(rows),encoding="utf-8")
+ inventoried=sum(row.startswith("INVENTORIED") for row in rows)
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:
+   f.write("### Per-file Rust source assurance\n\n| Metric | Result |\n|---|---:|\n")
+   f.write(f"| Tracked Rust files discovered | {len(rust_files)} |\n| Files mapped to Cargo package / standalone verification entrypoint | {inventoried} |\n| Unowned or formatting failures | {failures} |\n\n")
+   f.write("Every tracked Rust source file is mapped to a real Cargo workspace package or the explicit Kani verification entrypoint. Workspace formatting is checked by rust-lint; the standalone Kani entrypoint is checked individually. Cargo type-checking, Clippy and tests run at package/target level.\n\n")
+ print(f"Discovered {len(rust_files)} tracked Rust source files; {inventoried} inventoried; {failures} failures")
+ if failures:raise SystemExit(1)
+def install_verus():
+ version="0.2026.11.22.1ce6a59";archive_name=f"verus-{version}-x86-linux.zip"
+ url=f"https://github.com/verus-lang/verus/releases/download/release/{version}/{archive_name}"
+ run(["rustup","toolchain","install","1.100.0","--profile","minimal","--component","rustc-dev","--component","llvm-tools"])
+ base=Path(os.environ["RUNNER_TEMP"]);root=base/"verus";download=base/archive_name
+ shutil.rmtree(root,ignore_errors=True);download.unlink(missing_ok=True)
+ with urllib.request.urlopen(url,timeout=180) as response:
+  with download.open("wb") as stream:shutil.copyfileobj(response,stream)
+ got=__import__("hashlib").sha256(download.read_bytes()).hexdigest()
+ if got!="c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db":raise RuntimeError(f"Verus release checksum mismatch: {got}")
+ root.mkdir(parents=True)
+ import zipfile
+ with zipfile.ZipFile(download) as z:z.extractall(root)
+ extracted=root/"verus-x86-linux"
+ if not extracted.is_dir():raise RuntimeError("Unexpected Verus archive layout")
+ installed=root/"installed";extracted.rename(installed)
+ verus=installed/"verus";cargo_verus=installed/"cargo-verus"
+ if not cargo_verus.is_file():raise RuntimeError("Verus archive is missing cargo-verus integration binary")
+ verus.chmod(0o755);cargo_verus.chmod(0o755)
+ if not run_logged("Validate cargo-verus integration",[str(cargo_verus),"--help"]):raise SystemExit(1)
+ ghfile("GITHUB_PATH",str(installed)+"\n");ghfile("GITHUB_ENV",f"VERUS_PATH={verus}\n")
+ run([str(verus),"--version"])
 def cache_size(path):
  p=Path(path);total=0
  if p.is_file():return p.stat().st_size

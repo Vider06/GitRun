@@ -2464,7 +2464,7 @@ jobs:
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
-        run: python3 scripts/ci/ci-workflow.py verify-verus
+        run: bash scripts/ci/verify-verus-formal.sh
       - name: Upload Verus per-source proof results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2565,18 +2565,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Test
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          test_run() { cargo test --workspace --exclude gitrun-dashboard-tauri --exclude gitrun-recovery --exclude gitrun-management --all-features --locked --no-fail-fast 2>&1 | ci_awk_tests; }
-          rc=0
-          ci_run "cargo test" test_run || rc=1
-          ci_run "Shared management backend tests (headless)" cargo test --locked -p gitrun-management --no-default-features --all-targets || rc=1
-          ci_run "CLI and Control Manager are dashboard-independent" python3 scripts/ci/check-cli-boundaries.py
-          if [ -s "$CI_DIR/test-totals.txt" ]; then
-            read -r totals < "$CI_DIR/test-totals.txt"
-            { echo "### 🧪 Tests"; echo; echo "\`$totals\`"; echo; } | ci_sum
-          fi
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py rust-test
       - *rust_prune
       - *s_tc
       - *s_reg
@@ -2604,23 +2593,9 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Build (release)
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          build_run() { cargo build --workspace --exclude gitrun-dashboard-tauri --exclude gitrun-recovery --exclude gitrun-management --all-features --release --locked --timings --message-format=json-diagnostic-rendered-ansi | ci_cargo_json; }
-          ci_run "cargo build --release" build_run
-          {
-            echo "### 📦 Release binaries"; echo; echo "| Binary | Size |"; echo "|---|---|"
-            find "$CARGO_TARGET_DIR/release" -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -printf '%f %s\n' | sort | awk '{ printf "| %s | %.1f MB |\n", $1, $2 / 1048576 }'
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py rust-build
       - name: Verify complete headless workspace build
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          headless_workspace_check() {
-            cargo check --locked --workspace --exclude gitrun-dashboard-tauri --all-targets
-          }
-          ci_run "Compile every workspace crate and target without the Dashboard GUI" headless_workspace_check
-          ci_run "Headless workspace dependency graph excludes Tauri and WebKitGTK" python3 scripts/ci/check-headless-dependencies.py
+        run: python3 scripts/ci/ci-workflow.py rust-headless
       - name: Upload cargo build timings
         if: always() && env.CI_UPLOAD_ARTIFACTS == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

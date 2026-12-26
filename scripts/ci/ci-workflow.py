@@ -82,6 +82,82 @@ def tracked_hash(pathspecs):
   content=__import__("hashlib").sha256(path.read_bytes()).hexdigest()
   digest.update(os.fsencode(name)+b"\0"+content.encode("ascii")+b"\0");count+=1
  return digest.hexdigest() if count else ""
+def cargo_json_annotations(output):
+ seen=set();count=0;limit=int(os.getenv("CI_MAX_ANNOT","40"));target=os.getenv("CI_ANNOT")
+ for line in output.splitlines():
+  try:item=json.loads(line)
+  except ValueError:continue
+  if item.get("reason")!="compiler-message":continue
+  msg=item.get("message") or {};rendered=(msg.get("rendered") or "").rstrip()
+  if rendered:print(rendered)
+  prim=next((x for x in msg.get("spans",[]) if x.get("is_primary")),None)
+  if not prim or msg.get("level") not in ("error","warning"):continue
+  file=prim.get("file_name","");file=file.removeprefix(str(ROOT)+os.sep)
+  level=msg["level"];code=(msg.get("code") or {}).get("code") or level
+  message=(msg.get("message") or "").replace("%","%25").replace("\n","%0A")
+  key=(level,file,prim.get("line_start"),prim.get("column_start"),code,message)
+  if key in seen:continue
+  seen.add(key)
+  if count>=limit:continue
+  count+=1
+  print(f"::{level} file={file},line={prim.get('line_start')},col={prim.get('column_start')},endLine={prim.get('line_end')},title={code}::{message}")
+  if target and level=="error":
+   with open(target,"a",encoding="utf-8") as f:f.write(f"• {file}:{prim.get('line_start')} {msg.get('message','')}\n")
+def rust_test():
+ commands=[
+  ("cargo test",["cargo","test","--workspace","--exclude","gitrun-dashboard-tauri","--exclude","gitrun-recovery","--exclude","gitrun-management","--all-features","--locked","--no-fail-fast"]),
+  ("Shared management backend tests (headless)",["cargo","test","--locked","-p","gitrun-management","--no-default-features","--all-targets"]),
+  ("CLI and Control Manager are dashboard-independent",[sys.executable,"scripts/ci/check-cli-boundaries.py"])
+ ]
+ failed=False;totals={"passed":0,"failed":0,"ignored":0}
+ for label,args in commands:
+  started=time.monotonic();slug=re.sub(r"[^A-Za-z0-9._-]","_",label)
+  logdir=Path(os.getenv("CI_LOGS",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"/"logs"));logdir.mkdir(parents=True,exist_ok=True)
+  p=subprocess.Popen(args,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
+  output=[];assert p.stdout is not None
+  for line in p.stdout:
+   print(line,end="");output.append(line)
+   if label=="cargo test" and line.startswith("test result: "):
+    m=re.search(r"(\d+) passed; (\d+) failed; (\d+) ignored",line)
+    if m:
+     for k,v in zip(totals,m.groups()):totals[k]+=int(v)
+  rc=p.wait();data="".join(output);(logdir/(slug+".log")).write_text(data,encoding="utf-8")
+  if label=="cargo test":cargo_json_annotations(data)
+  elapsed=int(time.monotonic()-started);ok=rc==0;failed|=not ok
+  print(f"::{ 'notice' if ok else 'error'} title={label}::{ 'passed' if ok else f'exit code {rc}'}")
+  if os.getenv("CI_STEPS"):
+   with open(os.environ["CI_STEPS"],"a",encoding="utf-8") as f:f.write(f"{label}\t{'ok' if ok else 'fail'}\t{elapsed}\n")
+  if not ok and os.getenv("CI_TAILS"):
+   with open(os.environ["CI_TAILS"],"a",encoding="utf-8") as f:f.write(f"### {label} (exit {rc})\n"+"\n".join(data.splitlines()[-25:])+"\n")
+ if os.getenv("CI_DIR"):Path(os.environ["CI_DIR"],"test-totals.txt").write_text(" ".join(f"{v} {k}" for k,v in totals.items())+"\n",encoding="utf-8")
+ if os.getenv("GITHUB_STEP_SUMMARY"):
+  with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:f.write("### Tests\n\n"+", ".join(f"{v} {k}" for k,v in totals.items())+"\n\n")
+ if failed:raise SystemExit(1)
+def rust_build():
+ args=["cargo","build","--workspace","--exclude","gitrun-dashboard-tauri","--exclude","gitrun-recovery","--exclude","gitrun-management","--all-features","--release","--locked","--timings","--message-format=json-diagnostic-rendered-ansi"]
+ if os.getenv("CI_VERBOSE")=="1":args.insert(2,"--verbose")
+ started=time.monotonic();logdir=Path(os.getenv("CI_LOGS",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"/"logs"));logdir.mkdir(parents=True,exist_ok=True)
+ p=subprocess.Popen(args,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1);out=[];assert p.stdout
+ for line in p.stdout:print(line,end="");out.append(line)
+ rc=p.wait();data="".join(out);(logdir/"cargo_build_release.log").write_text(data,encoding="utf-8");cargo_json_annotations(data)
+ elapsed=int(time.monotonic()-started)
+ if os.getenv("CI_STEPS"):
+  with open(os.environ["CI_STEPS"],"a",encoding="utf-8") as f:f.write(f"cargo build --release\t{'ok' if rc==0 else 'fail'}\t{elapsed}\n")
+ if rc:raise SystemExit(rc)
+ target=Path(os.getenv("CARGO_TARGET_DIR",ROOT/"target"))/"release";rows=[]
+ if target.is_dir():
+  for pth in sorted(target.iterdir()):
+   if pth.is_file() and os.access(pth,os.X_OK) and pth.suffix not in (".so",".d"):rows.append((pth.name,pth.stat().st_size))
+ if os.getenv("GITHUB_STEP_SUMMARY"):
+  with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:
+   f.write("### Release binaries\n\n| Binary | Size |\n|---|---:|\n")
+   for name,size in rows:f.write(f"| {name} | {size/1048576:.1f} MB |\n")
+   f.write("\n")
+def rust_headless():
+ failed=False
+ failed|=not run_logged("Compile every workspace crate and target without the Dashboard GUI",["cargo","check","--locked","--workspace","--exclude","gitrun-dashboard-tauri","--all-targets"])
+ failed|=not run_logged("Headless workspace dependency graph excludes Tauri and WebKitGTK",[sys.executable,"scripts/ci/check-headless-dependencies.py"])
+ if failed:raise SystemExit(1)
 def run_logged(label,args,cwd=ROOT,advisory=False):
  started=time.monotonic();slug=re.sub(r"[^A-Za-z0-9._-]","_",label)
  logdir=Path(os.getenv("CI_LOGS",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"/"logs"));logdir.mkdir(parents=True,exist_ok=True)
@@ -481,7 +557,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

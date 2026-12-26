@@ -246,7 +246,74 @@ def dashboard_gnu_packages():
   for p in sorted(out.iterdir()):
    if p.is_file() and p!=sums:stream.write(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")
 
+
+def dashboard_musl_build():
+ target=os.environ["TARGET"];distro=os.environ["MUSL_DISTRO"];image=os.environ["CONTAINER_IMAGE"];platform=os.environ["DOCKER_PLATFORM"]
+ workspace=str(ROOT);cargo=ROOT/".gitrun-cargo";targetdir=ROOT/"target";npmcache=ROOT/".gitrun-npm-cache"
+ for p in (cargo,targetdir,npmcache):p.mkdir(parents=True,exist_ok=True)
+ number=os.environ["VERSION_NUMBER"]
+ # Version metadata is prepared on the host checkout before the isolated build starts.
+ for rel in ("crates/gitrun-dashboard-tauri/package.json","crates/gitrun-dashboard-tauri/src-tauri/tauri.conf.json","crates/gitrun-dashboard-tauri/package-lock.json"):
+  path=ROOT/rel;data=json.loads(path.read_text())
+  data["version"]=number
+  if rel.endswith("package-lock.json"):data.setdefault("packages",{}).setdefault("",{})["version"]=number
+  path.write_text(json.dumps(data,indent=2)+"\n")
+ name="gitrun-musl-dashboard-"+re.sub(r"[^a-zA-Z0-9_.-]","-",target)
+ envs={"VERSION_NUMBER":number,"TARGET":target,"RUST_VERSION":os.environ["RUST_VERSION"],"MUSL_DISTRO":distro,"RUSTFLAGS":"-C target-feature=-crt-static","CARGO_HOME":"/workspace/.gitrun-cargo","CARGO_TARGET_DIR":"/workspace/target","CARGO_INCREMENTAL":"0","NPM_CONFIG_CACHE":"/workspace/.gitrun-npm-cache"}
+ args=["docker","create","--name",name,"--pull=always","--platform",platform]
+ for key,value in envs.items():args += ["--env",f"{key}={value}"]
+ args += ["--volume",f"{workspace}:/workspace","--workdir","/workspace/crates/gitrun-dashboard-tauri",image,"sleep","2147483647"]
+ container=run(args,capture=True).stdout.strip()
+ if not container:raise RuntimeError("Docker did not return the musl build container ID")
+ def dex(command,extra_env=None,capture=False):
+  command_env=dict(envs)
+  if extra_env:command_env.update(extra_env)
+  call=["docker","exec"]
+  for key,value in command_env.items():call += ["--env",f"{key}={value}"]
+  call += ["--workdir","/workspace/crates/gitrun-dashboard-tauri",container,*command]
+  return run(call,capture=capture)
+ try:
+  run(["docker","start",container])
+  if distro=="alpine":
+   dex(["apk","add","--no-cache","build-base","pkgconf","nodejs","npm","curl","wget","file","openssl-dev","webkit2gtk-4.1-dev","libayatana-appindicator-dev","librsvg","font-dejavu","imagemagick","openssl-libs-static","cairo-static","harfbuzz-static","glib-static","wayland-static","zlib-static"])
+   rustup_home="/usr/local/rustup"
+  elif distro=="void":
+   dex(["xbps-install","-Suy"])
+   dex(["xbps-install","-y","base-devel","pkg-config","nodejs","curl","ca-certificates","file","ImageMagick","libwebkit2gtk41-devel","libayatana-appindicator-devel","librsvg-devel","gtk+3-devel","openssl-devel","cairo-devel","harfbuzz-devel","glib-devel","wayland-devel","zlib-devel"])
+   rustup_home="/workspace/.gitrun-cargo/rustup"
+   url=f"https://static.rust-lang.org/rustup/dist/{target}/rustup-init"
+   fd,path=tempfile.mkstemp(prefix="rustup-init-");os.close(fd);local=Path(path)
+   try:
+    with urllib.request.urlopen(url,timeout=120) as response:local.write_bytes(response.read())
+    run(["docker","cp",str(local),container+":/tmp/rustup-init"])
+   finally:local.unlink(missing_ok=True)
+   dex(["chmod","0755","/tmp/rustup-init"],{"RUSTUP_HOME":rustup_home})
+   dex(["/tmp/rustup-init","-y","--no-modify-path","--profile","minimal","--default-toolchain",os.environ["RUST_VERSION"],"--default-host",target],{"RUSTUP_HOME":rustup_home})
+  else:raise RuntimeError("Unsupported MUSL_DISTRO: "+distro)
+  extra={"RUSTUP_HOME":rustup_home,"PATH":"/workspace/.gitrun-cargo/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+  host=dex(["rustc","-vV"],extra,capture=True).stdout
+  host_match=re.search(r"(?m)^host: (.+)$",host)
+  if not host_match or host_match.group(1)!=target:raise RuntimeError("Container Rust host triple mismatch: "+host)
+  rustver=dex(["rustc","--version"],extra,capture=True).stdout
+  if "rustc "+os.environ["RUST_VERSION"]+" " not in rustver:raise RuntimeError("Container Rust version mismatch: "+rustver)
+  dex(["pkg-config","--exists","gtk+-3.0","webkit2gtk-4.1","ayatana-appindicator3-0.1"],extra)
+  dex(["node","--version"],extra);dex(["npm","--version"],extra)
+  dex(["npm","ci"],extra)
+  icons=sorted((ROOT/"crates/gitrun-dashboard-tauri/src-tauri/icons").glob("*.png"))
+  for icon in icons:dex(["convert",str(icon.relative_to(ROOT/"crates/gitrun-dashboard-tauri")),"-alpha","on","-define","png:color-type=6","PNG32:"+str(icon.relative_to(ROOT/"crates/gitrun-dashboard-tauri"))],extra)
+  dex(["npm","run","tauri","build","--","--ci","--no-bundle"],extra)
+  binary=ROOT/"target/release/gitrun-dashboard-tauri"
+  if not binary.is_file() or binary.stat().st_size==0:raise RuntimeError("musl Dashboard binary was not produced")
+  ldd=dex(["ldd","/workspace/target/release/gitrun-dashboard-tauri"],extra,capture=True).stdout
+  if "not found" in ldd:raise RuntimeError("musl Dashboard binary has unresolved shared libraries:\n"+ldd)
+ finally:
+  subprocess.run(["docker","rm","-f",container],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)
+ uid=os.getuid();gid=os.getgid()
+ run(["sudo","chown","-R",f"{uid}:{gid}",str(cargo),str(targetdir),str(npmcache)])
+ out=TEMP/"dashboard-musl-canonical";shutil.rmtree(out,ignore_errors=True);out.mkdir()
+ install(ROOT/"target/release/gitrun-dashboard-tauri",out/f"GitRun-Desktop-{os.environ['VERSION']}-{target}.bin",0o755)
+
 if __name__=="__main__":
- actions={"server-build":server_build,"server-audit":server_audit,"migration-checkout":migration_checkout,"migration-build":migration_build,"dashboard-stage":dashboard_stage,"dashboard-gnu-packages":dashboard_gnu_packages}
+ actions={"dashboard-musl-build":dashboard_musl_build,"server-build":server_build,"server-audit":server_audit,"migration-checkout":migration_checkout,"migration-build":migration_build,"dashboard-stage":dashboard_stage,"dashboard-gnu-packages":dashboard_gnu_packages}
  if len(sys.argv)!=2 or sys.argv[1] not in actions:raise SystemExit("usage: ci-packaging.py "+"|".join(actions))
  actions[sys.argv[1]]()

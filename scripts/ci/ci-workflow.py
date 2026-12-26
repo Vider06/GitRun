@@ -276,7 +276,11 @@ def apt_install(packages):
    if not source.is_file():continue
    original=source.read_text(errors="replace");updated=pattern.sub(mirror,original)
    if forbidden.search(updated):raise RuntimeError("Ubuntu archive endpoint bypasses selected mirror in "+str(source))
-   if updated!=original:source.write_text(updated)
+   if updated!=original:
+    fd,tmp=tempfile.mkstemp(prefix="gitrun-apt-source-");os.close(fd);Path(tmp).write_text(updated)
+    try:
+     if subprocess.run(sudo+["install","-m","0644",tmp,str(source)]).returncode:raise RuntimeError("Could not update APT mirror source "+str(source))
+    finally:Path(tmp).unlink(missing_ok=True)
   (ci/"apt-mirror-forced").touch()
  parts=ci/"apt-sourceparts";sourcelist=ci/"apt-sources.list"
  if not (ci/"apt-sources-prepared").exists():

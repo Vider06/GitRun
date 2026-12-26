@@ -56,6 +56,8 @@ def configure_rust():
  ghfile("GITHUB_ENV","".join(f"{k}={v}\n" for k,v in vals.items()));ghfile("GITHUB_PATH",str(root/"cargo"/"bin")+"\n")
 def install_rust():
  bindir=Path(os.environ["CARGO_HOME"])/"bin";bindir.mkdir(parents=True,exist_ok=True)
+ cache_note("toolchain",os.getenv("TC_KEY",""),os.getenv("TC_MATCH",""),os.environ["RUSTUP_HOME"])
+ cache_note("cargo-registry",os.getenv("REG_KEY",""),os.getenv("REG_MATCH",""),Path(os.environ["CARGO_HOME"])/"registry")
  env=os.environ.copy();env["PATH"]=str(bindir)+os.pathsep+env.get("PATH","")
  if shutil.which("rustup",path=env["PATH"]) is None:
   target_map={("Linux","X64"):"x86_64-unknown-linux-gnu",("Linux","ARM64"):"aarch64-unknown-linux-gnu"}
@@ -249,6 +251,91 @@ def tauri_arm64_build():
  if not run_logged("Inspect native ARM64 AppImage",["file",str(matches[0])]):raise SystemExit(1)
  dest=Path(os.environ["RUNNER_TEMP"])/"GitRun-Desktop-linux-aarch64.AppImage"
  shutil.copy2(matches[0],dest);dest.chmod(0o755)
+def apt_install(packages):
+ packages=list(dict.fromkeys(packages))
+ if not packages:return
+ if shutil.which("apt-get") is None:raise RuntimeError("apt-get is unavailable; required packages: "+", ".join(packages))
+ sudo=[] if os.geteuid()==0 else ["sudo","-n"]
+ if sudo and subprocess.run(sudo+["true"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:raise RuntimeError("APT prerequisites are missing and passwordless sudo is unavailable")
+ def privileged(args,logname):
+  logdir=Path(os.getenv("CI_LOGS",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"/"logs"));logdir.mkdir(parents=True,exist_ok=True)
+  with (logdir/logname).open("w",encoding="utf-8") as log:
+   p=subprocess.Popen(sudo+args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
+   assert p.stdout
+   for line in p.stdout:print(line,end="");log.write(line)
+   return p.wait()
+ ci=Path(os.getenv("CI_DIR",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"));ci.mkdir(parents=True,exist_ok=True)
+ if not (ci/"apt-mirror-forced").exists():
+  mirror=os.getenv("GITRUN_APT_MIRROR","https://archive.ubuntu.com/ubuntu/")
+  if mirror.rstrip("/") not in ("https://archive.ubuntu.com/ubuntu","https://ubuntu.mirror.garr.it/ubuntu-archive"):raise RuntimeError("Unsupported GITRUN_APT_MIRROR: "+mirror)
+  mirror=mirror.rstrip("/")+"/"
+  source_paths=[Path("/etc/apt/apt-mirrors.txt"),Path("/etc/apt/sources.list"),*Path("/etc/apt/sources.list.d").glob("*.list"),*Path("/etc/apt/sources.list.d").glob("*.sources")]
+  pattern=re.compile(r"https?://(?:[A-Za-z0-9-]+[.]?)*archive[.]ubuntu[.]com/ubuntu/?")
+  forbidden=re.compile(r"https?://(?:azure|[A-Za-z0-9-]+[.]ec2)[.]archive[.]ubuntu[.]com/ubuntu" if "garr.it" not in mirror else r"https?://(?:[A-Za-z0-9-]+[.]?)*archive[.]ubuntu[.]com/ubuntu")
+  for source in source_paths:
+   if not source.is_file():continue
+   original=source.read_text(errors="replace");updated=pattern.sub(mirror,original)
+   if forbidden.search(updated):raise RuntimeError("Ubuntu archive endpoint bypasses selected mirror in "+str(source))
+   if updated!=original:source.write_text(updated)
+  (ci/"apt-mirror-forced").touch()
+ parts=ci/"apt-sourceparts";sourcelist=ci/"apt-sources.list"
+ if not (ci/"apt-sources-prepared").exists():
+  parts.mkdir(parents=True,exist_ok=True);base=Path("/etc/apt/sources.list")
+  lines=[line for line in base.read_text(errors="replace").splitlines() if "packages.microsoft.com" not in line] if base.exists() else []
+  sourcelist.write_text("\n".join(lines)+"\n")
+  for source in [*Path("/etc/apt/sources.list.d").glob("*.list"),*Path("/etc/apt/sources.list.d").glob("*.sources")]:
+   data=source.read_text(errors="replace")
+   if "packages.microsoft.com" in data:print(f"Excluding optional Microsoft APT source: {source}")
+   else:shutil.copy2(source,parts/source.name)
+  (ci/"apt-sources-prepared").touch()
+ if not (ci/"apt-updated").exists():
+  args=["apt-get","-o",f"Dir::Etc::sourcelist={sourcelist}","-o",f"Dir::Etc::sourceparts={parts}/","-o","Acquire::http::Timeout=30","-o","Acquire::https::Timeout=30","-o","Acquire::Retries=2","update"]
+  if privileged(args,"apt-update.log"):raise RuntimeError("apt-get update failed")
+  (ci/"apt-updated").touch()
+ args=["env","DEBIAN_FRONTEND=noninteractive","apt-get","-o","Acquire::http::Timeout=30","-o","Acquire::https::Timeout=30","-o","Acquire::Retries=2","install","-y","--no-install-recommends",*packages]
+ if privileged(args,"apt.log"):raise RuntimeError("apt-get install failed for: "+", ".join(packages))
+def ensure_apt_packages(packages,commands=()):
+ missing=[]
+ for package in packages:
+  p=subprocess.run(["dpkg-query","-W","-f=$"+"{Status}",package],text=True,capture_output=True,check=False)
+  if p.returncode or "install ok installed" not in p.stdout:missing.append(package)
+ if missing:apt_install(missing)
+ missing_commands=[x for x in commands if shutil.which(x) is None]
+ if missing_commands:raise RuntimeError("required commands still missing after package setup: "+", ".join(missing_commands))
+def rust_keys():
+ lock_hash=tracked_hash(["Cargo.lock"]);cfg_hash=tracked_hash(["rust-toolchain","rust-toolchain.toml",".cargo/config",".cargo/config.toml"])
+ manifest_hash=tracked_hash(["Cargo.lock","Cargo.toml","**/Cargo.toml"])
+ if os.getenv("GITHUB_JOB")!="audit-rust":
+  ensure_apt_packages(["build-essential","libglib2.0-dev","libwebkit2gtk-4.1-dev","libayatana-appindicator3-dev","librsvg2-dev","patchelf","xdg-utils","imagemagick"],["cc","convert"])
+  icons=sorted((ROOT/"crates/gitrun-dashboard-tauri/src-tauri/icons").glob("*.png"))
+  if not icons:raise RuntimeError("No Tauri PNG icons found")
+  for icon in icons:
+   fd,tmp=tempfile.mkstemp(suffix=".png");os.close(fd);Path(tmp).unlink()
+   try:
+    if not run_logged("Normalize Tauri icon "+icon.name,[shutil.which("convert"),str(icon),"-alpha","on","-define","png:color-type=6","PNG32:"+tmp]):raise SystemExit(1)
+    os.chmod(tmp,0o644);Path(tmp).replace(icon)
+   finally:Path(tmp).unlink(missing_ok=True)
+  print(f"{len(icons)} Tauri PNG icons normalized")
+ root=ROOT/".gitrun-ci";cargo=root/"cargo";rustup=root/"rustup";tmp=Path(os.environ["RUNNER_TEMP"])/"tmp";target=ROOT/"target"
+ for p in (cargo,rustup,tmp,target):p.mkdir(parents=True,exist_ok=True)
+ ghfile("GITHUB_ENV",f"CARGO_HOME={cargo}\nRUSTUP_HOME={rustup}\nCARGO_TARGET_DIR={target}\nTMPDIR={tmp}\nRUSTUP_TOOLCHAIN={os.environ['RUST_VERSION']}\n")
+ ghfile("GITHUB_PATH",str(cargo/"bin")+"\n")
+ fp_data=[Path("/etc/os-release").read_text(errors="replace") if Path("/etc/os-release").exists() else "?"]
+ for args in (["getconf","GNU_LIBC_VERSION"],["cc","--version"],["uname","-m"]):
+  p=subprocess.run(args,text=True,capture_output=True,check=False);fp_data.append(p.stdout.splitlines()[0] if p.stdout else "?")
+ fp=__import__("hashlib").sha256("\n".join(fp_data).encode()).hexdigest()[:8]
+ ns=f"gitrun-{os.getenv('CACHE_EPOCH','')}-{os.getenv('RUNNER_OS','Linux')}-{os.getenv('RUNNER_ARCH','X64')}"
+ comps=os.getenv("RUST_COMPONENTS","none").replace(",","+");lock=lock_hash or "nolock"
+ profile=__import__("hashlib").sha256(f"dev={os.getenv('CARGO_PROFILE_DEV_DEBUG','default')};test={os.getenv('CARGO_PROFILE_TEST_DEBUG','default')}".encode()).hexdigest()[:8]
+ prefix=f"{ns}-target-img{fp}-rustc{os.environ['RUST_VERSION']}-cfg{cfg_hash[:8]}-man{manifest_hash[:8]}-{lock}-prof{profile}-{os.environ['GITHUB_JOB']}-"
+ values={"toolchain":f"{ns}-rustup-{os.environ['RUST_VERSION']}-{comps}","toolchain_prefix":f"{ns}-rustup-{os.environ['RUST_VERSION']}-","registry":f"{ns}-cargo-registry-{lock}","registry_prefix":f"{ns}-cargo-registry-","target":prefix+"shared","target_prefix":prefix}
+ ghfile("GITHUB_OUTPUT","".join(f"{k}={v}\n" for k,v in values.items()))
+ print(f"image fingerprint {fp}: target caches are isolated by job and restored only for identical inputs")
+def tauri_system_deps():ensure_apt_packages(["libwebkit2gtk-4.1-dev","libayatana-appindicator3-dev","librsvg2-dev","patchelf","xdg-utils"],["convert"])
+def tauri_linux_deps():ensure_apt_packages(["build-essential","curl","wget","file","libxdo-dev","libssl-dev","libayatana-appindicator3-dev","librsvg2-dev","patchelf","xdg-utils","libwebkit2gtk-4.1-dev","imagemagick"],["convert"])
+def metadata_tools():ensure_apt_packages(["jq","zip"])
+def package_inspection_tools():ensure_apt_packages(["rpm","zstd"])
+def release_inspection_tools():ensure_apt_packages(["jq","zstd","unzip","rpm","file"])
 def assemble_release_assets():
  root=ROOT/"release-assets";shutil.rmtree(root,ignore_errors=True);root.mkdir(parents=True)
  groups=("server","desktop-gnu","desktop-musl-build","desktop-musl-packages","migration")
@@ -1037,7 +1124,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"assemble-release-assets":assemble_release_assets,"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"rust-keys":rust_keys,"tauri-system-deps":tauri_system_deps,"tauri-linux-deps":tauri_linux_deps,"metadata-tools":metadata_tools,"package-inspection-tools":package_inspection_tools,"release-inspection-tools":release_inspection_tools,"assemble-release-assets":assemble_release_assets,"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

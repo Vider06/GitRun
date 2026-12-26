@@ -539,47 +539,7 @@ jobs:
       - &rust_keys
         name: Rust paths and cache keys
         id: keys
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          lock_hash="$(bash scripts/ci/hash-tracked-files.sh Cargo.lock)"
-          cfg_hash="$(bash scripts/ci/hash-tracked-files.sh rust-toolchain rust-toolchain.toml .cargo/config .cargo/config.toml)"
-          manifest_hash="$(bash scripts/ci/hash-tracked-files.sh Cargo.lock Cargo.toml '**/Cargo.toml')"
-          if [ "$GITHUB_JOB" != audit-rust ]; then
-            bash scripts/ci/prepare-rust-system-deps.sh
-          fi
-          ci_need_report
-          if [ "$GITHUB_JOB" != audit-rust ] && ! command -v pkg-config >/dev/null 2>&1; then
-            ci_warn "pkg-config not found: crates linking system libraries (openssl-sys, glib, ...) will fail to build"
-          fi
-          root="$GITHUB_WORKSPACE/.gitrun-ci"
-          mkdir -p "$root/cargo" "$root/rustup" "$RUNNER_TEMP/tmp" "$GITHUB_WORKSPACE/target"
-          {
-            echo "CARGO_HOME=$root/cargo"
-            echo "RUSTUP_HOME=$root/rustup"
-            echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target"
-            echo "TMPDIR=$RUNNER_TEMP/tmp"
-            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
-          } >> "$GITHUB_ENV"
-          echo "$root/cargo/bin" >> "$GITHUB_PATH"
-          ns="gitrun-${CACHE_EPOCH}-${RUNNER_OS}-${RUNNER_ARCH}"
-          comps="$(printf '%s' "${RUST_COMPONENTS:-none}" | tr ',' '+')"
-          fp="$(ci_image_fp)"
-          lock="${lock_hash:-nolock}"
-          profile="$(printf 'dev=%s;test=%s' "${CARGO_PROFILE_DEV_DEBUG:-default}" "${CARGO_PROFILE_TEST_DEBUG:-default}" | sha256sum | cut -c1-8)"
-          target_prefix="$ns-target-img${fp}-rustc${RUST_VERSION}-cfg${cfg_hash:0:8}-man${manifest_hash:0:8}-${lock}-prof${profile}-${GITHUB_JOB}-"
-          target="${target_prefix}shared"
-          # Target artifacts are isolated by job, toolchain, configuration, manifest
-          # and lockfile. A stable per-input key reuses the same target cache;
-          # concurrent writers may race, and the later save safely tolerates 409.
-          {
-            echo "toolchain=$ns-rustup-${RUST_VERSION}-${comps}"
-            echo "toolchain_prefix=$ns-rustup-${RUST_VERSION}-"
-            echo "registry=$ns-cargo-registry-${lock}"
-            echo "registry_prefix=$ns-cargo-registry-"
-            echo "target=$target"
-            echo "target_prefix=$target_prefix"
-          } >> "$GITHUB_OUTPUT"
-          echo "image fingerprint $fp: target caches are isolated by job and restored only for identical inputs"
+        run: python3 scripts/ci/ci-workflow.py rust-keys
       - &c_tc
         name: Restore toolchain cache
         id: c_tc
@@ -616,24 +576,7 @@ jobs:
           REG_MATCH: ${{ steps.c_reg.outputs.cache-matched-key }}
           TC_KEY: ${{ steps.keys.outputs.toolchain }}
           REG_KEY: ${{ steps.keys.outputs.registry }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_cache_note toolchain "$TC_KEY" "$TC_MATCH" .gitrun-ci/rustup
-          ci_cache_note cargo-registry "$REG_KEY" "$REG_MATCH" .gitrun-ci/cargo/registry
-          export PATH="$CARGO_HOME/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            ci_run "download rustup-init" ci_download https://sh.rustup.rs "$RUNNER_TEMP/rustup-init.sh"
-            export RUSTUP_INIT_SKIP_PATH_CHECK=yes
-            ci_run "install rustup" sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
-          fi
-          args=(--profile minimal --no-self-update)
-          IFS=',' read -ra comps <<<"${RUST_COMPONENTS:-}"
-          for c in "${comps[@]}"; do if [ -n "$c" ]; then args+=(-c "$c"); fi; done
-          ci_run "rustup toolchain install $RUST_VERSION" rustup toolchain install "$RUST_VERSION" "${args[@]}"
-          rustup default "$RUST_VERSION" > /dev/null
-          if ls rust-toolchain rust-toolchain.toml >/dev/null 2>&1; then ci_note "rust-toolchain file found: RUSTUP_TOOLCHAIN=$RUST_VERSION overrides it in CI"; fi
-          rustc -vV
-          cargo --version
+        run: python3 scripts/ci/ci-workflow.py install-rust
       - &rust_tnote
         name: Report target cache
         env:
@@ -1390,10 +1333,7 @@ jobs:
           Categories=Development;System;
           DESKTOP
       - name: Install package inspection tools
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt rpm zstd
+        run: python3 scripts/ci/ci-workflow.py package-inspection-tools
       - name: Set up pinned Go toolchain for nFPM
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -1791,10 +1731,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
       - name: Install metadata tools
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt jq zip
+        run: python3 scripts/ci/ci-workflow.py metadata-tools
       - name: Synchronize and validate release version metadata
         shell: bash
         run: python3 scripts/ci/ci-workflow.py release-version-metadata
@@ -1870,10 +1807,7 @@ jobs:
           name: ci-migration-deb-linux-x86_64
           path: all-assets/migration
       - name: Install release asset inspection tools
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt jq zstd unzip rpm file
+        run: python3 scripts/ci/ci-workflow.py release-inspection-tools
       - name: Assemble canonical Release asset set
         shell: bash
         run: python3 scripts/ci/ci-workflow.py assemble-release-assets
@@ -2381,11 +2315,7 @@ jobs:
             echo
           } | ci_sum
       - name: Verify Tauri system dependencies
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_need_pkg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
-          if ! command -v magick >/dev/null 2>&1; then ci_need convert imagemagick; fi
-          ci_need_report
+        run: python3 scripts/ci/ci-workflow.py tauri-system-deps
       - *rust_keys
       - *c_tc
       - *c_reg
@@ -2454,11 +2384,7 @@ jobs:
           persist-credentials: false
       - *boot
       - name: Install Tauri Linux dependencies
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf xdg-utils libwebkit2gtk-4.1-dev imagemagick
+        run: python3 scripts/ci/ci-workflow.py tauri-linux-deps
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with:

@@ -2740,24 +2740,11 @@ jobs:
             ${{ runner.tool_cache }}/gitrun-tools/hadolint
           key: ${{ steps.c_dtools.outputs.cache-primary-key }}
       - name: Create BuildKit builder
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_run "create docker-container builder" docker buildx create --name gitrun-ci --driver docker-container --use --bootstrap
-          docker buildx inspect --bootstrap
+        run: python3 scripts/ci/ci-workflow.py docker-builder
       - name: Compute Docker cache fingerprints
         id: docker_hashes
         shell: bash
-        run: |
-          set -euo pipefail
-          common=(Cargo.lock Cargo.toml '**/Cargo.toml' rust-toolchain rust-toolchain.toml .cargo/config .cargo/config.toml)
-          mounts="$(bash scripts/ci/hash-tracked-files.sh "${common[@]}" docker/manager-rs/Dockerfile docker/runner/Dockerfile)"
-          manager="$(bash scripts/ci/hash-tracked-files.sh docker/manager-rs/Dockerfile docker/manager-rs/entrypoint.sh "${common[@]}")"
-          runner="$(bash scripts/ci/hash-tracked-files.sh docker/runner/Dockerfile docker/runner/entrypoint.sh crates/gitrun-updater/src/lib.rs crates/gitrun-setup/src/resources.rs crates/gitrun-setup/src/runner-bootstrap.lock "${common[@]}")"
-          {
-            echo "mounts=$mounts"
-            echo "manager=$manager"
-            echo "runner=$runner"
-          } >> "$GITHUB_OUTPUT"
+        run: python3 scripts/ci/ci-workflow.py docker-hashes
       - name: Cache Docker BuildKit mounts (write-enabled)
         id: c_dmounts_write
         if: env.CI_CACHE_WRITE_ALLOWED == 'true'
@@ -2797,83 +2784,15 @@ jobs:
       - name: Verify installer-pinned Premade runner Dockerfile
         run: python3 scripts/ci/prepare-premade-runner-context.py
       - name: Validate Compose and lint Dockerfiles
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          work="$RUNNER_TEMP/gitrun-docker"
-          mkdir -p "$work/state" "$work/logs"
-          cp config/config.example.env "$work/gitrun.env"
-          sed -i 's|^GITHUB_TOKEN=.*|GITHUB_TOKEN=ci-placeholder|' "$work/gitrun.env"
-          sed -i 's|^GITRUN_REPOSITORIES=.*|GITRUN_REPOSITORIES=Vider06/GitRun|' "$work/gitrun.env"
-          export GITRUN_CONFIG_FILE="$work/gitrun.env" GITRUN_DOCKER_SOCKET=/var/run/docker.sock GITRUN_STATE_DIR="$work/state" GITRUN_LOG_DIR="$work/logs"
-          mapfile -d '' dfs < <(git ls-files -z | grep -zE '(^|/)Dockerfile[^/]*$' || true)
-          lint_run() { hadolint --no-color "${dfs[@]}" 2>&1 | ci_awk_hadolint; }
-          rc=0
-          ci_run "docker-compose config" docker-compose config -q || rc=1
-          if [ "${#dfs[@]}" -gt 0 ]; then ci_adv "hadolint (${#dfs[@]} Dockerfiles, advisory)" lint_run; fi
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py docker-compose-lint
       - name: Build images
         env:
           MANAGER_CACHE_SCOPE: gitrun-${{ env.CACHE_EPOCH }}-${{ runner.os }}-${{ runner.arch }}-docker-manager-rs-v11-${{ steps.docker_hashes.outputs.manager }}
           RUNNER_CACHE_SCOPE: gitrun-${{ env.CACHE_EPOCH }}-${{ runner.os }}-${{ runner.arch }}-docker-runner-v11-${{ steps.docker_hashes.outputs.runner }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          test -S /var/run/docker.sock
-          docker info > /dev/null
-          docker buildx inspect gitrun-ci >/dev/null
-          manager() {
-            local cache_args=(--cache-from "type=gha,scope=${MANAGER_CACHE_SCOPE},version=2,timeout=20m")
-            if [ "$CI_CACHE_WRITE_ALLOWED" = true ]; then
-              cache_args+=(--cache-to "type=gha,scope=${MANAGER_CACHE_SCOPE},mode=min,version=2,timeout=20m,ignore-error=true")
-            fi
-            docker buildx build \
-              --progress=plain \
-              --network=host \
-              "${cache_args[@]}" \
-              -f docker/manager-rs/Dockerfile \
-              -t gitrun-manager-rs:ci .
-          }
-          runner_img() {
-            test -f "$RUNNER_TEMP/premade-runner-context/Dockerfile"
-            local cache_args=(--cache-from "type=gha,scope=${RUNNER_CACHE_SCOPE},version=2,timeout=20m")
-            if [ "$CI_CACHE_WRITE_ALLOWED" = true ]; then
-              cache_args+=(--cache-to "type=gha,scope=${RUNNER_CACHE_SCOPE},mode=min,version=2,timeout=20m,ignore-error=true")
-            fi
-            docker buildx build \
-              --progress=plain \
-              --network=host \
-              "${cache_args[@]}" \
-              -f "$RUNNER_TEMP/premade-runner-context/Dockerfile" \
-              -t gitrun-runner:ci "$RUNNER_TEMP/premade-runner-context"
-          }
-          manager_rc=0
-          runner_rc=0
-          ci_run "build gitrun-manager-rs:ci" manager || manager_rc=$?
-
-          # Keep BuildKit cache mounts alive until buildkit-cache-dance post
-          # steps extract them. The images are validated and exported to the
-          # remote GHA BuildKit cache, not loaded into the local image store.
-          ci_run "build gitrun-runner:ci" runner_img || runner_rc=$?
-
-          rc=0
-          [ "$manager_rc" -eq 0 ] || rc=1
-          [ "$runner_rc" -eq 0 ] || rc=1
-          {
-            echo "### 🐳 Image build validation"
-            echo
-            if [ "$manager_rc" -eq 0 ]; then echo "- Manager image: build succeeded"; else echo "- Manager image: build failed (exit $manager_rc)"; fi
-            if [ "$runner_rc" -eq 0 ]; then echo "- Runner image: build succeeded"; else echo "- Runner image: build failed (exit $runner_rc)"; fi
-            echo
-            echo "This job validates Dockerfile/Compose configuration and image builds. It does not start containers or test runtime health."
-            echo
-          } | ci_sum
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py docker-build-images
       - name: Clean up images and build cache
         if: always()
-        run: |
-          docker image rm -f gitrun-manager-rs:ci gitrun-runner:ci >/dev/null 2>&1 || true
-          docker builder prune -f --filter until=72h >/dev/null 2>&1 || true
-          # Keep gitrun-ci alive until buildkit-cache-dance post steps finish.
-          echo "removed CI images and build cache older than 72h"
+        run: python3 scripts/ci/ci-workflow.py docker-cleanup
       - *report
       - *job_result
       - *logs

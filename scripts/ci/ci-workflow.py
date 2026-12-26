@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Python-owned implementations of core GitRun CI workflow operations."""
-import os,re,shutil,subprocess,sys,tempfile,time,urllib.request
+import os,re,shutil,subprocess,sys,tempfile,time,urllib.request,urllib.error,email.utils,json
 from datetime import datetime,timezone
 from pathlib import Path
 ROOT=Path(os.environ.get("GITHUB_WORKSPACE",Path.cwd())).resolve()
@@ -72,6 +72,104 @@ def install_rust():
  run(args,env);run(["rustup","default",os.environ["RUST_VERSION"]],env)
  if (ROOT/"rust-toolchain").exists() or (ROOT/"rust-toolchain.toml").exists():print("::notice::CI RUSTUP_TOOLCHAIN overrides the repository toolchain file")
  run(["rustc","-vV"],env);run(["cargo","--version"],env)
+def verify_runner():
+ checks=[];steps=[]
+ def check(level,name,fn):
+  start=time.monotonic()
+  try:
+   detail=fn() or "ok";status="ok"
+   print(f"OK {name}"+(f" — {detail.splitlines()[0]}" if detail!="ok" else ""))
+  except Exception as exc:
+   detail=str(exc).splitlines()[0] or type(exc).__name__;status="fail"
+   if level=="error":print(f"::error title={name}::{detail}")
+   else:print(f"::warning title={name}::{detail}")
+   print(f"FAIL {name} — {detail}")
+  elapsed=int(time.monotonic()-start);checks.append((level,status,name,detail));steps.append((name,"ok" if status=="ok" else ("warn" if level=="warn" else "fail"),elapsed))
+ def require_platform():
+  if os.getenv("RUNNER_OS")!="Linux":raise RuntimeError(f"RUNNER_OS={os.getenv('RUNNER_OS')} (Linux required)")
+  if os.getenv("RUNNER_ARCH") not in ("X64","ARM64"):raise RuntimeError(f"unsupported architecture {os.getenv('RUNNER_ARCH')}")
+  return f"{os.getenv('RUNNER_OS')}/{os.getenv('RUNNER_ARCH')} on {os.getenv('RUNNER_NAME','unknown')}"
+ def writable_dirs():
+  for key in ("GITHUB_WORKSPACE","RUNNER_TEMP","RUNNER_TOOL_CACHE"):
+   p=Path(os.environ[key])
+   if not p.is_dir() or not os.access(p,os.W_OK):raise RuntimeError(f"{p} is missing or not writable")
+  return "workspace, temp and tool cache are writable"
+ def executable_temp():
+  path=Path(os.environ["RUNNER_TEMP"])/"exec-probe.py"
+  path.write_text("#!/usr/bin/env python3\nraise SystemExit(0)\n",encoding="utf-8");path.chmod(0o755)
+  try:
+   p=subprocess.run([str(path)],capture_output=True,check=False)
+   if p.returncode:raise RuntimeError("RUNNER_TEMP does not allow executable files")
+  finally:path.unlink(missing_ok=True)
+  return "RUNNER_TEMP allows execution"
+ def commands(names):
+  missing=[x for x in names if shutil.which(x) is None]
+  if missing:raise RuntimeError("missing: "+", ".join(missing))
+  return "all present"
+ def host(name):
+  req=urllib.request.Request("https://"+name+"/",method="HEAD")
+  try:
+   with urllib.request.urlopen(req,timeout=10) as response:code=response.status
+  except urllib.error.HTTPError as exc:code=exc.code
+  if not code:raise RuntimeError("unreachable: "+name)
+  return f"HTTP {code}"
+ def repo_api():
+  req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"],headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"})
+  with urllib.request.urlopen(req,timeout=20) as response:response.read(1)
+  return "repository readable with the job token"
+ def rate_limit():
+  req=urllib.request.Request("https://api.github.com/rate_limit",headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
+  with urllib.request.urlopen(req,timeout=20) as response:data=json.load(response)
+  core=data["resources"]["core"];return f"API quota {core['remaining']}/{core['limit']} left"
+ def clock():
+  req=urllib.request.Request("https://api.github.com",method="HEAD")
+  with urllib.request.urlopen(req,timeout=10) as response:date=response.headers.get("Date")
+  if not date:raise RuntimeError("no Date header received")
+  remote=email.utils.parsedate_to_datetime(date).timestamp();skew=int(time.time()-remote)
+  if abs(skew)>120:raise RuntimeError(f"clock skew {skew}s (TLS and cache signatures may fail)")
+  return f"clock skew {skew}s"
+ def docker_check():
+  if not shutil.which("docker"):raise RuntimeError("Docker CLI not installed: docker job will be skipped")
+  if not Path("/var/run/docker.sock").is_socket():raise RuntimeError("Docker socket unavailable")
+  if subprocess.run(["docker","info"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False).returncode:raise RuntimeError("Docker daemon not accessible to this user")
+  p=subprocess.run(["docker","--version"],text=True,capture_output=True,check=True);return p.stdout.strip()
+ def actions_env():
+  required=("GITHUB_REPOSITORY","GITHUB_SHA","GITHUB_WORKSPACE","RUNNER_NAME","RUNNER_TEMP","RUNNER_TOOL_CACHE")
+  missing=[x for x in required if not os.getenv(x)]
+  if missing:raise RuntimeError("empty environment values: "+", ".join(missing))
+  return "GitHub Actions environment is usable"
+ check("error","platform",require_platform)
+ check("error","writable directories",writable_dirs)
+ check("error","RUNNER_TEMP executable",executable_temp)
+ check("error","required commands",lambda:commands(("bash","git","curl","tar","gzip","xz","sha256sum","awk","sed","grep","find")))
+ check("warn","build tools (Rust/Tauri jobs)",lambda:commands(("cc","pkg-config","make")))
+ check("warn","optional tools",lambda:commands(("docker",)))
+ check("error","GitHub Actions environment",actions_env)
+ check("error","network: github.com",lambda:host("github.com"))
+ check("error","network: api.github.com",lambda:host("api.github.com"))
+ check("error","repository access",repo_api)
+ check("warn","API rate limit",rate_limit)
+ check("warn","clock",clock)
+ for domain in ("codeload.github.com","release-assets.githubusercontent.com","index.crates.io","static.crates.io","static.rust-lang.org","sh.rustup.rs","registry.npmjs.org","download.docker.com","pypi.org"):
+  check("warn","network: "+domain,lambda domain=domain:host(domain))
+ check("warn","docker",docker_check)
+ summary=["### Runner environment — "+os.getenv("RUNNER_NAME","unknown")+" ("+os.getenv("RUNNER_ARCH","unknown")+")","","| Check | Result | Detail |","|---|---|---|"]
+ bad=False
+ for level,status,name,detail in checks:
+  mark="yes" if status=="ok" else ("warning" if level=="warn" else "failed")
+  summary.append(f"| {name} | {mark} | {detail.replace('|','\\\\|')} |")
+  if status=="fail" and level=="error":bad=True
+ target=os.getenv("CI_DETAILS") or os.getenv("GITHUB_STEP_SUMMARY")
+ if target:
+  with open(target,"a",encoding="utf-8") as stream:stream.write("\n".join(summary)+"\n\n")
+ if os.getenv("CI_CHECKS"):
+  with open(os.environ["CI_CHECKS"],"a",encoding="utf-8") as stream:
+   for level,status,name,detail in checks:stream.write(f"{level}\t{status}\t{name}\t{detail.splitlines()[0]}\n")
+ if os.getenv("CI_STEPS"):
+  with open(os.environ["CI_STEPS"],"a",encoding="utf-8") as stream:
+   for name,status,elapsed in steps:stream.write(f"{name}\t{status}\t{elapsed}\n")
+ if bad:raise SystemExit(1)
+
 def install_yaml_parser():
  try:
   import yaml  # noqa: F401
@@ -119,7 +217,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

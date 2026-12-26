@@ -1,160 +1,242 @@
 #!/usr/bin/env python3
-"""Render the GitRun CI verdict and update the pull-request summary."""
+"""Discover the workflow graph and retrieve this run's real job results."""
+from __future__ import annotations
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
-started = time.monotonic()
-tmp = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
-steps = Path(os.environ.get("CI_STEPS", tmp / "ci-steps.tsv"))
-jobs = [
-("variables-verification","Repository CI variables","always",""),
-("environment","Runner environment","always","variables-verification"),
-("detect","Detect components","always","variables-verification"),
-("cargo-lock","Cargo.lock validation","rust","detect environment"),
-("python-quality","Python quality checks","python","cargo-lock"),
-("ci-selftest","CI self-test","workflows","cargo-lock"),
-("repository","Hygiene and syntax","always","cargo-lock"),
-("workflows","Workflow lint and security","workflows","cargo-lock"),
-("shell","Shell","shell","cargo-lock"),("powershell","PowerShell","powershell","cargo-lock"),
-("frontend","JS, TS and CSS","node","cargo-lock"),("audit-node","npm audit","node","cargo-lock"),
-("rust-lint","Rust lint","rust","cargo-lock"),("rust-test","Rust tests","rust","cargo-lock rust-lint"),
-("rust-build","Rust release build","rust","cargo-lock rust-test"),("audit-rust","Cargo audit and deny","rust","cargo-lock"),
-("security-hardening","Security hardening regression gate","rust","cargo-lock rust-lint"),
-("gsr-watchdog","GSR watchdog lifecycle and failure detection","rust","cargo-lock rust-lint"),
-("runtime-contracts","Runtime contracts and configuration integration","rust","cargo-lock rust-lint"),
-("systemd-verify","systemd-analyze unit verification","rust","cargo-lock"),
-("native-service-manager-contracts","OpenRC and runit service-manager contracts","native","cargo-lock"),
-("platform-target-check","Server and updater Linux target matrix","rust","cargo-lock rust-build"),
-("release-package-certification","Release Server package matrix","rust","cargo-lock rust-lint platform-target-check"),
-("migration-package-certification","One-time legacy migration package","rust","cargo-lock rust-lint platform-target-check"),
-("release-inputs-certification","Release metadata and shared inputs","rust","cargo-lock"),
-("release-asset-assembly-certification","Final Release asset assembly and exact inventory","rust","release-inputs-certification release-package-certification migration-package-certification release-dashboard-package-certification release-dashboard-musl-build-certification release-dashboard-musl-package-certification formal-verification miri"),
-("platform-compatibility","Linux platform and updater target contracts","rust","cargo-lock rust-lint"),
-("multi-distro-contracts","Multi-distro portability contracts","rust","cargo-lock rust-lint"),
-("release-contracts","Server, Desktop and migration release contracts","workflows","cargo-lock"),
-("rust-source-inventory","Rust source inventory","rust","cargo-lock rust-lint"),
-("kani-formal-verification","Kani production proofs","rust","rust-source-inventory"),
-("verus-formal-verification","Verus production proofs","rust","rust-source-inventory"),
-("formal-verification","Dual-verifier source assurance gate","rust","rust-source-inventory kani-formal-verification verus-formal-verification"),
-("miri","Miri interpreter and pure updater regression","rust","cargo-lock rust-lint"),
-("tauri","Tauri GUI","tauri","cargo-lock rust-lint frontend"),
-("tauri-arm64","Tauri GUI native ARM64 build","tauri","cargo-lock rust-lint frontend"),
-("release-dashboard-package-certification","Release Desktop GNU package matrix","tauri","tauri tauri-arm64"),
-("release-dashboard-musl-build-certification","Release Desktop musl build matrix","tauri","cargo-lock rust-lint frontend"),
-("release-dashboard-musl-package-certification","Release Desktop musl package matrix","tauri","release-dashboard-musl-build-certification"),
-("tauri-recovery","Tauri GitRun Recovery GUI","tauri","cargo-lock rust-lint frontend"),
-("docker","Docker","docker","cargo-lock")]
-def output(job,key):
-    return str((job.get("outputs") or {}).get(key) or "")
-def fmt(value):
+STARTED = time.monotonic()
+REPO = os.environ["GITHUB_REPOSITORY"]
+RUN_ID = os.environ["GITHUB_RUN_ID"]
+TOKEN = os.environ["GH_TOKEN"]
+API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+HEADERS = {"Authorization": "Bearer " + TOKEN, "Accept": "application/vnd.github+json",
+           "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "GitRun-CI-summary"}
+MARKER = "<!-- gitrun-ci-summary -->"
+
+def api(url):
+    request = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+def workflow_jobs():
+    lines = Path(".github/workflows/ci.yml").read_text(encoding="utf-8").splitlines()
+    start = lines.index("jobs:") + 1
+    jobs, current, reading = {}, None, False
+    for line in lines[start:]:
+        match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if match:
+            current = match.group(1)
+            jobs[current] = {"name": current, "needs": []}
+            reading = False
+            continue
+        if current is None:
+            continue
+        if line and not line.startswith(" "):
+            break
+        match = re.match(r"^    name:\s*(.*?)\s*$", line)
+        if match:
+            value = match.group(1).strip().strip('"').strip("'")
+            jobs[current]["name"] = re.sub(r"^&[A-Za-z0-9_-]+\s+", "", value)
+        match = re.match(r"^    needs:\s*(.*?)\s*$", line)
+        if match:
+            value = match.group(1).strip()
+            reading = not value
+            if value.startswith("[") and value.endswith("]"):
+                jobs[current]["needs"] = [v.strip().strip("'").strip('"') for v in value[1:-1].split(",") if v.strip()]
+            elif value:
+                jobs[current]["needs"] = [value.lstrip("*")]
+            continue
+        if reading:
+            match = re.match(r"^      -\s+([A-Za-z0-9_-]+)\s*$", line)
+            if match:
+                jobs[current]["needs"].append(match.group(1))
+            elif line.strip():
+                reading = False
+    if not jobs:
+        raise RuntimeError("No jobs discovered in ci.yml")
+    return jobs
+
+def all_run_jobs():
+    result, page = [], 1
+    while True:
+        payload = api(f"{API}/repos/{REPO}/actions/runs/{RUN_ID}/jobs?per_page=100&page={page}")
+        batch = payload.get("jobs", [])
+        result.extend(batch)
+        if len(batch) < 100:
+            return result
+        page += 1
+
+def map_job(name, definitions):
+    matches = []
+    for job_id, definition in definitions.items():
+        configured = re.sub(r"\$\{\{.*?\}\}", "", definition["name"]).strip(" -·:()")
+        for candidate in (configured, job_id):
+            if candidate and (name == candidate or name.startswith(candidate + " ") or name.startswith(candidate + " (") or name.startswith(candidate + " /")):
+                matches.append((len(candidate), job_id))
+    return max(matches)[1] if matches else "unmapped-" + re.sub(r"[^A-Za-z0-9_-]+", "-", name)[:60]
+
+def elapsed(job):
+    if not job.get("started_at") or not job.get("completed_at"):
+        return None
     try:
-        n=max(0,int(float(value)))
-        return str(n//60)+"m "+str(n%60).zfill(2)+"s" if n>=60 else str(n)+"s"
-    except (ValueError,TypeError): return "—"
-def make_report():
-    needs=json.loads(os.environ.get("NEEDS","{}"))
-    detected=needs.get("detect",{}).get("result")=="success"
-    states={}; times={}; caches={}; reasons={}
-    counts={"success":0,"failure":0,"cancelled":0,"blocked":0,"na":0}
-    for jid,label,flag,deptext in jobs:
-        item=needs.get(jid,{})
-        result=item.get("result","skipped")
-        times[jid]=output(item,"secs"); caches[jid]=output(item,"cache")
-        active=flag=="always" or (detected and output(needs.get("cargo-lock",{}),flag)=="true") or (jid=="cargo-lock" and not detected)
-        if jid=="native-service-manager-contracts":
-            active=output(needs.get("cargo-lock",{}),"rust")=="true" or output(needs.get("cargo-lock",{}),"workflows")=="true"
-        if result=="success": state="success"
-        elif result=="failure": state="failure"
-        elif result=="cancelled": state="cancelled"
-        elif not active: state="na"
+        delta = datetime.fromisoformat(job["completed_at"].replace("Z", "+00:00")) - datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+        return max(0, int(delta.total_seconds()))
+    except ValueError:
+        return None
+
+def fmt(seconds):
+    if seconds is None:
+        return "—"
+    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+def collect(definitions, executions):
+    grouped = {}
+    for execution in executions:
+        job_id = map_job(execution.get("name", ""), definitions)
+        grouped.setdefault(job_id, []).append(execution)
+    states = {}
+    for job_id, definition in definitions.items():
+        if job_id == "summary":
+            continue
+        items = grouped.pop(job_id, [])
+        conclusions = [item.get("conclusion") or item.get("status") or "unknown" for item in items]
+        if not items:
+            state = "skipped"
+        elif any(value in ("failure", "timed_out", "action_required") for value in conclusions):
+            state = "failure"
+        elif any(value == "cancelled" for value in conclusions):
+            state = "cancelled"
+        elif all(value == "success" for value in conclusions):
+            state = "success"
+        elif any(value in ("queued", "in_progress", "waiting", "pending") for value in conclusions):
+            state = "in_progress"
+        elif all(value == "skipped" for value in conclusions):
+            state = "skipped"
         else:
-            blockers=[dep for dep in deptext.split() if needs.get(dep,{}).get("result")!="success"]
-            state="blocked" if blockers else "failure"
-            reasons[jid]=" ".join(blockers) if blockers else "skipped unexpectedly"
-        states[jid]=state; counts[state]+=1
-    verdict="failure" if counts["failure"] or not detected else ("cancelled" if counts["cancelled"] else "success")
-    heading={"success":"All applicable gates passed","failure":"Verification failed","cancelled":"Run cancelled"}[verdict]
-    lines=["## "+heading+" — GitRun CI","","### Release-readiness diagnostics","","| Release surface | Required CI gate(s) | Result |","|---|---|---|"]
-    surfaces=[
-    ("Server GNU/musl × x86_64/ARM64 packages","release-package-certification"),
-    ("Release metadata, library archive, SBOM and provenance","release-inputs-certification"),
-    ("Exact combined Release asset set and checksums","release-asset-assembly-certification"),
-    ("Legacy migration DEB (1.9.1 only)","migration-package-certification"),
-    ("Desktop GNU DEB/RPM/Arch × x86_64/ARM64","release-dashboard-package-certification"),
-    ("Desktop musl build × x86_64/ARM64","release-dashboard-musl-build-certification"),
-    ("Desktop musl APK/XBPS","release-dashboard-musl-package-certification"),
-    ("Rust per-file inventory + Kani + Verus","formal-verification"),("Targeted interpreter run","miri")]
-    for label,jid in surfaces: lines.append("| "+label+" | "+jid+" | "+states.get(jid,"na").upper()+" |")
-    lines += ["","Commit: "+os.environ.get("HEAD_SHA","")[:8]+" · ref: "+os.environ.get("REF_NAME","")+" · event: "+os.environ.get("EVENT","")+" · run #"+os.environ.get("ATTEMPT","")+" ("+os.environ.get("RUN_URL","")+")","",
-    str(counts["success"])+" passed · "+str(counts["failure"])+" failed · "+str(counts["blocked"])+" blocked · "+str(counts["na"])+" not applicable · "+str(counts["cancelled"])+" cancelled","",chr(96)*3+"mermaid","flowchart LR"]
-    for jid,label,_,deptext in jobs:
-        node=jid.replace("-","_")
-        lines.append("  "+node+'["'+label+"<br/>"+states[jid].upper()+" "+fmt(times[jid])+'"]:::'+states[jid])
-    verdict_class={"success":"success","failure":"failure","cancelled":"cancelled"}[verdict]
-    lines.append('  verdict{{"'+heading+'"}}:::'+verdict_class)
-    for jid,_,_,deptext in jobs:
-        node=jid.replace("-","_")
-        for dep in deptext.split(): lines.append("  "+dep.replace("-","_")+" --> "+node)
-        lines.append("  "+node+" --> verdict")
-    lines += ["  classDef success fill:#dafbe1,stroke:#1a7f37,color:#0a3622","  classDef failure fill:#ffebe9,stroke:#cf222e,color:#82071e","  classDef na fill:#f6f8fa,stroke:#8c959f,color:#57606a","  classDef blocked fill:#fff8c5,stroke:#bf8700,color:#633c01","  classDef cancelled fill:#eaeef2,stroke:#57606a,color:#24292f",chr(96)*3]
-    lines += ["","| Status | Job | Time | Depends on | Cache | Note |","|---|---|---|---|---|---|"]
-    for jid,label,_,deptext in jobs:
-        value=states[jid]
-        note=("blocked by "+reasons[jid]) if value=="blocked" else ("not applicable" if value=="na" else reasons.get(jid,""))
-        if jid=="platform-target-check": note=(note+"; " if note else "")+"each target publishes an independent job report"
-        if jid=="migration-package-certification" and output(needs.get(jid,{}),"migration_release")!="true":
-            note=(note+"; " if note else "")+"not applicable: not an enabled 1.9.1 migration release"
-        lines.append("| "+value.upper()+" | "+jid+" — "+label+" | "+fmt(times[jid])+" | "+(deptext.replace(" ",", ") or "—")+" | "+(caches[jid] or "—")+" | "+note+" |")
-    if verdict=="failure":
-        lines += ["","### Errors",""]
-        for jid,label,_,_ in jobs:
-            if states[jid]=="failure":
-                lines += ["<details open><summary>"+label+" ("+jid+")</summary>","",output(needs.get(jid,{}),"errors") or "No error excerpt was captured: open the job log.","</details>",""]
-        if not detected: lines += ["> Component detection did not succeed; applicability could not be determined reliably.",""]
-    return "\n".join(lines)+"\n",verdict
+            state = "unknown"
+        durations = [elapsed(item) for item in items]
+        duration = sum(value for value in durations if value is not None) if any(value is not None for value in durations) else None
+        runners = sorted({item.get("runner_name") or "unassigned" for item in items})
+        failures = []
+        for item in items:
+            for step in item.get("steps", []):
+                if step.get("conclusion") in ("failure", "timed_out", "action_required"):
+                    failures.append(f"{item.get('name')}: {step.get('name')}")
+        states[job_id] = {"name": definition["name"], "state": state, "duration": duration,
+                          "runner": ", ".join(runners) or "—", "instances": len(items),
+                          "details": "; ".join(failures)}
+    for job_id, items in grouped.items():
+        states[job_id] = {"name": items[0].get("name", job_id), "state": "unknown",
+                          "duration": sum(elapsed(item) or 0 for item in items),
+                          "runner": ", ".join(sorted({item.get("runner_name") or "unassigned" for item in items})),
+                          "instances": len(items), "details": "Actions job did not match a workflow job ID."}
+    return states
+
+def graph(definitions, states, verdict):
+    lines = ["flowchart TD"]
+    for job_id, item in states.items():
+        node = re.sub(r"[^A-Za-z0-9_]", "_", job_id)
+        label = (item["name"] + "<br/>" + item["state"].upper() + " · " + fmt(item["duration"])).replace('"', "'")
+        lines.append(f'  {node}["{label}"]:::{item["state"]}')
+    lines.append(f'  verdict{{"Verification {verdict.upper()}"}}:::{"failure" if verdict == "failure" else "cancelled" if verdict == "cancelled" else "success"}')
+    for job_id in states:
+        node = re.sub(r"[^A-Za-z0-9_]", "_", job_id)
+        for dependency in definitions.get(job_id, {}).get("needs", []):
+            if dependency in states:
+                parent = re.sub(r"[^A-Za-z0-9_]", "_", dependency)
+                lines.append(f"  {parent} --> {node}")
+        lines.append(f"  {node} --> verdict")
+    lines += ["  classDef success fill:#dafbe1,stroke:#1a7f37,color:#0a3622",
+              "  classDef failure fill:#ffebe9,stroke:#cf222e,color:#82071e",
+              "  classDef cancelled fill:#eaeef2,stroke:#57606a,color:#24292f",
+              "  classDef skipped fill:#f6f8fa,stroke:#8c959f,color:#57606a",
+              "  classDef in_progress fill:#fff8c5,stroke:#bf8700,color:#633c01",
+              "  classDef unknown fill:#fff8c5,stroke:#bf8700,color:#633c01"]
+    return "\n".join(lines)
+
+def report(definitions, states, executions):
+    counts = {key: sum(item["state"] == key for item in states.values())
+              for key in ("success", "failure", "cancelled", "skipped", "in_progress", "unknown")}
+    verdict = "failure" if counts["failure"] or counts["unknown"] or counts["in_progress"] else "cancelled" if counts["cancelled"] else "success"
+    heading = {"success": "All completed applicable jobs passed", "failure": "Verification failed or returned incomplete results", "cancelled": "Run cancelled"}[verdict]
+    lines = [f"## {heading} — GitRun CI", "",
+             f"Commit: {os.environ.get('GITHUB_SHA', '')[:12]} · ref: {os.environ.get('GITHUB_REF_NAME', '')} · event: {os.environ.get('GITHUB_EVENT_NAME', '')}",
+             f"Run: {os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{REPO}/actions/runs/{RUN_ID}", "",
+             "### Dynamic workflow discovery", "",
+             f"Discovered **{len(definitions)} jobs** from ci.yml and retrieved **{len(executions)} executions** from the Actions API.", "",
+             " · ".join(f"**{value}** {key.replace('_', ' ')}" for key, value in counts.items()), "",
+             "### Pipeline graph", "", chr(96)*3 + "mermaid", graph(definitions, states, verdict), chr(96)*3, "",
+             "### Job results", "",
+             "| Status | Job | Instances | Duration | Runner | Depends on | Details |",
+             "|---|---|---:|---:|---|---|---|"]
+    for job_id, item in states.items():
+        deps = ", ".join(definitions.get(job_id, {}).get("needs", [])) or "—"
+        details = (item["details"] or "—").replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| {item['state'].upper()} | {job_id} — {item['name']} | {item['instances']} | {fmt(item['duration'])} | {item['runner']} | {deps} | {details} |")
+    if verdict == "failure":
+        lines += ["", "### Failed or unresolved jobs", ""]
+        for job_id, item in states.items():
+            if item["state"] in ("failure", "unknown", "in_progress"):
+                lines.append(f"- **{job_id}**: {item['details'] or item['state']}")
+    return "\n".join(lines) + "\n", verdict, counts
+
 def update_comment(body):
-    repo=os.environ["GITHUB_REPOSITORY"]; pr=os.environ["PR_NUMBER"]
-    base="https://api.github.com/repos/"+repo
-    headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"}
-    marker="<!-- gitrun-ci-summary -->"; comment_id=None
-    for page in range(1,6):
-        req=urllib.request.Request(base+"/issues/"+pr+"/comments?per_page=100&page="+str(page),headers=headers)
-        with urllib.request.urlopen(req,timeout=20) as response: items=json.load(response)
-        found=next((x for x in items if marker in x.get("body","")),None)
-        if found: comment_id=found["id"]; break
-        if len(items)<100: break
-    url=base+"/issues/comments/"+str(comment_id) if comment_id else base+"/issues/"+pr+"/comments"
-    payload=json.dumps({"body":marker+"\n"+body[:60000]}).encode()
-    req=urllib.request.Request(url,data=payload,headers=headers,method="PATCH" if comment_id else "POST")
-    with urllib.request.urlopen(req,timeout=20) as response: response.read()
-    print("PR summary comment updated" if comment_id else "PR summary comment created")
+    pr = os.environ.get("PR_NUMBER")
+    if not pr:
+        return
+    base = f"{API}/repos/{REPO}"
+    comment_id = None
+    for page in range(1, 6):
+        comments = api(f"{base}/issues/{pr}/comments?per_page=100&page={page}")
+        found = next((item for item in comments if MARKER in item.get("body", "")), None)
+        if found:
+            comment_id = found["id"]
+            break
+        if len(comments) < 100:
+            break
+    url = f"{base}/issues/comments/{comment_id}" if comment_id else f"{base}/issues/{pr}/comments"
+    payload = json.dumps({"body": MARKER + "\n" + body[:60000]}).encode()
+    request = urllib.request.Request(url, data=payload,
+        headers={**HEADERS, "Content-Type": "application/json"},
+        method="PATCH" if comment_id else "POST")
+    with urllib.request.urlopen(request, timeout=30) as response:
+        response.read()
+
 def main():
-    body,verdict=make_report()
-    (tmp/"report.md").write_text(body,encoding="utf-8")
-    summary=os.environ.get("GITHUB_STEP_SUMMARY")
+    definitions = workflow_jobs()
+    executions = all_run_jobs()
+    states = collect(definitions, executions)
+    body, verdict, counts = report(definitions, states, executions)
+    path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "gitrun-ci-report.md"
+    path.write_text(body, encoding="utf-8")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
-        with open(summary,"a",encoding="utf-8") as stream: stream.write(body)
-    print(body,end="")
-    if os.environ.get("EVENT")=="pull_request" and os.environ.get("PR_NUMBER") and verdict!="cancelled":
-        try: update_comment(body)
-        except (OSError,KeyError,urllib.error.URLError) as exc: print("Warning: PR comment could not be posted: "+str(exc),file=sys.stderr)
-    if verdict=="cancelled": print("Run cancelled; existing PR comment left untouched")
-    if verdict=="failure": raise SystemExit("CI release-readiness verdict: failure")
-    print("Verdict: "+verdict)
-if __name__=="__main__":
-    status=0
-    try: main()
-    except SystemExit as exc: status=int(exc.code) if isinstance(exc.code,int) else 1
-    except Exception:
-        status=1
-        raise
-    finally:
-        steps.parent.mkdir(parents=True,exist_ok=True)
-        with steps.open("a",encoding="utf-8") as stream:
-            stream.write("Build workflow verdict and pipeline report\t"+("ok" if status==0 else "fail")+"\t"+str(int(time.monotonic()-started))+"\n")
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write(body)
+    print(body, end="")
+    try:
+        update_comment(body)
+    except (OSError, KeyError, urllib.error.URLError, json.JSONDecodeError) as error:
+        print(f"Warning: PR summary comment update failed: {error}", file=sys.stderr)
+    print(f"Verdict: {verdict}; counts={counts}")
+    return 1 if verdict == "failure" else 0
+
+if __name__ == "__main__":
+    status = 0
+    try:
+        status = main()
+    except Exception as error:
+        print(f"Dynamic verification summary failed: {error}", file=sys.stderr)
+        status = 1
+    steps = Path(os.environ.get("CI_STEPS", Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "ci-steps.tsv"))
+    steps.parent.mkdir(parents=True, exist_ok=True)
+    with steps.open("a", encoding="utf-8") as stream:
+        stream.write("Dynamic workflow verification summary\t" + ("ok" if status == 0 else "fail") + "\t" + str(int(time.monotonic() - STARTED)) + "\n")
     raise SystemExit(status)

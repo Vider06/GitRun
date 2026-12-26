@@ -880,72 +880,16 @@ jobs:
           TARGET_CACHE_PRIMARY: ${{ steps.target-cache.outputs.cache-primary-key }}
           TARGET_CACHE_MATCHED: ${{ steps.target-cache.outputs.cache-matched-key }}
           TARGET: ${{ matrix.target }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_cache_note "target-$TARGET" "$TARGET_CACHE_PRIMARY" "$TARGET_CACHE_MATCHED" .gitrun-cargo target
+        run: python3 scripts/ci/ci-workflow.py target-cache-note
       - name: Verify cross-build runtime
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          verify_cross_build_runtime() {
-            set -euo pipefail
-            command -v docker >/dev/null 2>&1
-            docker info >/dev/null
-            command -v file
-            command -v readelf
-          }
-          ci_run "Verify cross-build runtime" verify_cross_build_runtime
+        run: python3 scripts/ci/ci-workflow.py cross-runtime
       - name: Install pinned cross compiler
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          install_cross() {
-            set -euo pipefail
-            cargo install cross --locked --version 0.2.5
-            echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-          }
-          ci_run "Install cross 0.2.5" install_cross
+        run: python3 scripts/ci/ci-workflow.py install-cross
       - name: Build the complete headless server and updater for target
         env:
           TARGET: ${{ matrix.target }}
           CARGO_TERM_COLOR: always
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          build_target() {
-            set -euo pipefail
-            cross build --locked --release -p gitrun-cli --bin gitrun --target "$TARGET"
-            cross test --locked -p gitrun-updater --no-run --target "$TARGET"
-            cross check --locked -p gitrun-management --target "$TARGET"
-            binary="target/$TARGET/release/gitrun"
-            test -x "$binary"
-            file "$binary"
-            case "$TARGET" in
-              x86_64-unknown-linux-gnu)
-                test "$("$binary" --version --gitrun)" = "GitRun $(tr -d '[:space:]' < version.txt)"
-                ;;
-              aarch64-unknown-linux-gnu)
-                readelf -h "$binary" | grep -Fq 'AArch64'
-                readelf -l "$binary" | grep -Fq 'ld-linux-aarch64.so.1'
-                ;;
-              x86_64-unknown-linux-musl)
-                readelf -h "$binary" | grep -Fq 'Advanced Micro Devices X86-64'
-                # musl static PIE binaries may be reported as "static-pie linked"
-                # by file(1). The ABI-level invariant is that no PT_INTERP loader
-                # is requested; checking the ELF program headers is stable.
-                if readelf -lW "$binary" | grep -Fq ' INTERP '; then
-                  echo "musl binary unexpectedly requests a dynamic ELF interpreter" >&2
-                  exit 1
-                fi
-                ;;
-              aarch64-unknown-linux-musl)
-                readelf -h "$binary" | grep -Fq 'AArch64'
-                # A static musl executable must not declare a PT_INTERP loader.
-                if readelf -lW "$binary" | grep -Fq ' INTERP '; then
-                  echo "musl binary unexpectedly requests a dynamic ELF interpreter" >&2
-                  exit 1
-                fi
-                ;;
-            esac
-          }
-          ci_run "Build and validate server + updater ($TARGET)" build_target
+        run: python3 scripts/ci/ci-workflow.py cross-build
       - name: Upload server executable for package certification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

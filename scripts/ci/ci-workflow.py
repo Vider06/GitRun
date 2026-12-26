@@ -190,6 +190,40 @@ def zizmor_audit():
  ghfile("GITHUB_PATH",str(executable.parent)+"\n")
  if not run_logged("zizmor version",[str(executable),"--version"]):raise SystemExit(1)
  if not run_logged("zizmor audit",[str(executable),"--min-severity=high","--strict-collection","--collect=workflows",".github/workflows"]):raise SystemExit(1)
+def target_cache_note():
+ cache_note("target-"+os.getenv("TARGET","unknown"),os.getenv("TARGET_CACHE_PRIMARY",""),os.getenv("TARGET_CACHE_MATCHED",""),[".gitrun-cargo","target"])
+def cross_runtime():
+ checks=[("Docker CLI",["docker","--version"]),("Docker daemon",["docker","info"]),("file utility",["file","--version"]),("ELF reader",["readelf","--version"])]
+ for label,args in checks:
+  if not run_logged("Verify "+label,args):raise SystemExit(1)
+def install_cross():
+ if not run_logged("Install cross 0.2.5",["cargo","install","cross","--locked","--version","0.2.5"]):raise SystemExit(1)
+ ghfile("GITHUB_PATH",str(Path(os.getenv("CARGO_HOME",ROOT/".gitrun-cargo"))/"bin")+"\n")
+def cross_build():
+ target=os.environ["TARGET"];binary=ROOT/"target"/target/"release"/"gitrun"
+ commands=[
+  ("cross build "+target,["cross","build","--locked","--release","-p","gitrun-cli","--bin","gitrun","--target",target]),
+  ("cross test updater "+target,["cross","test","--locked","-p","gitrun-updater","--no-run","--target",target]),
+  ("cross check management "+target,["cross","check","--locked","-p","gitrun-management","--target",target])
+ ]
+ if not run_cargo_group(commands):raise SystemExit(1)
+ if not binary.is_file() or not os.access(binary,os.X_OK):raise RuntimeError(f"cross-built executable missing: {binary}")
+ if not run_logged("Inspect cross-built executable",["file",str(binary)]):raise SystemExit(1)
+ if target=="x86_64-unknown-linux-gnu":
+  version=run([str(binary),"--version","--gitrun"],capture=True).stdout.strip()
+  expected="GitRun "+"".join((ROOT/"version.txt").read_text().split())
+  if version!=expected:raise RuntimeError(f"binary version mismatch: expected {expected}, got {version}")
+ elif target=="aarch64-unknown-linux-gnu":
+  header=run(["readelf","-h",str(binary)],capture=True).stdout
+  program=run(["readelf","-l",str(binary)],capture=True).stdout
+  if "AArch64" not in header or "ld-linux-aarch64.so.1" not in program:raise RuntimeError("GNU ARM64 ELF architecture or interpreter mismatch")
+ elif target in ("x86_64-unknown-linux-musl","aarch64-unknown-linux-musl"):
+  header=run(["readelf","-h",str(binary)],capture=True).stdout
+  expected="Advanced Micro Devices X86-64" if target.startswith("x86_64") else "AArch64"
+  if expected not in header:raise RuntimeError("musl ELF machine mismatch")
+  program=run(["readelf","-lW",str(binary)],capture=True).stdout
+  if " INTERP " in program:raise RuntimeError("musl binary unexpectedly requests a dynamic ELF interpreter")
+ else:raise RuntimeError("unsupported target: "+target)
 def rust_cache_note():
  cache_note("target",os.getenv("TGT_KEY",""),os.getenv("TGT_MATCH",""),os.getenv("CARGO_TARGET_DIR","target"))
 def rust_cache_prune():
@@ -718,7 +752,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"zizmor-audit":zizmor_audit,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

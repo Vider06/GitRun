@@ -138,7 +138,63 @@ def server_audit():
   for p in sorted(out.iterdir()):
    if p.is_file() and p!=sums:stream.write(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name+"\n")
  print(f"Audited every generated Server package for {target}.")
+
+def migration_checkout():
+ dest=TEMP/"gitrun-v1.8.23-packaging";shutil.rmtree(dest,ignore_errors=True)
+ run(["git","clone","--quiet","--depth","1","--branch","v1.8.23",f"https://github.com/{os.environ['GITHUB_REPOSITORY']}.git",str(dest)])
+def migration_build():
+ ci_module().apt_install(["dpkg-dev","imagemagick"])
+ if os.environ.get("VERSION")!="v1.9.1":raise RuntimeError("Legacy migration package is valid only for v1.9.1")
+ number=os.environ["VERSION_NUMBER"];binary=ROOT/"canonical/gitrun-x86_64-unknown-linux-gnu"
+ if not binary.is_file() or not os.access(binary,os.X_OK):raise RuntimeError("Canonical GNU x86_64 server executable is missing")
+ old=TEMP/"gitrun-v1.8.23-packaging";root=TEMP/"legacy-deb-root";out=TEMP/"migration-package"
+ shutil.rmtree(root,ignore_errors=True);shutil.rmtree(out,ignore_errors=True)
+ for d in ("DEBIAN","usr/bin","usr/libexec/gitrun","usr/share/gitrun","usr/share/doc/gitrun","usr/share/applications"): (root/d).mkdir(parents=True,exist_ok=True)
+ out.mkdir()
+ control=f"""Package: gitrun
+Version: {number}
+Section: devel
+Priority: optional
+Architecture: amd64
+Maintainer: Vider06
+Description: GitRun self-hosted GitHub Actions runner manager
+ One-time migration package for existing GitRun 1.8.23 installations.
+"""
+ (root/"DEBIAN/control").write_text(control)
+ install(binary,root/"usr/bin/gitrun",0o755)
+ install(old/"scripts/reinstall-latest.sh",root/"usr/libexec/gitrun/reinstall-latest.sh",0o755)
+ install(old/"scripts/uninstall.sh",root/"usr/libexec/gitrun/uninstall.sh",0o755)
+ install(ROOT/"packaging/gitrun-migration-prerm",root/"DEBIAN/prerm",0o755)
+ install(old/"packaging/gitrun-postinst",root/"DEBIAN/postinst",0o755)
+ run(["sh","-n",str(root/"DEBIAN/prerm")]);run(["sh","-n",str(root/"DEBIAN/postinst")])
+ for src,dst in (("version.txt","usr/share/gitrun/version.txt"),("LICENSE","usr/share/doc/gitrun/LICENSE"),("README.md","usr/share/doc/gitrun/README.md"),("config/config.example.env","usr/share/doc/gitrun/config.example.env"),(str(old/"packaging/gitrun.desktop"),"usr/share/applications/gitrun.desktop")):install(ROOT/src if not Path(src).is_absolute() else src,root/dst,0o644)
+ for size in (32,64,128,256,512):
+  source=old/f"assets/gitrun-icon-{size}.png";dest=root/f"usr/share/icons/hicolor/{size}x{size}/apps/gitrun.png"
+  if not source.is_file() or source.stat().st_size==0:raise RuntimeError("Missing legacy icon: "+str(source))
+  dest.parent.mkdir(parents=True,exist_ok=True)
+  run(["convert",str(source),"-alpha","on","-define","png:color-type=6","PNG32:"+str(dest)])
+ artifact=out/f"GitRun-{os.environ['VERSION']}-linux-x86_64-deb.deb"
+ run(["dpkg-deb","--build","--root-owner-group",str(root),str(artifact)])
+ for field,expected in (("Package","gitrun"),("Version",number)):
+  if run(["dpkg-deb","-f",str(artifact),field],capture=True).stdout.strip()!=expected:raise RuntimeError("Migration DEB "+field+" mismatch")
+ inspect=TEMP/"migration-control-inspect";shutil.rmtree(inspect,ignore_errors=True);run(["dpkg-deb","-e",str(artifact),str(inspect)])
+ run(["sh","-n",str(inspect/"prerm")])
+ prerm=(inspect/"prerm").read_text()
+ if "in-favour" not in prerm or "gitrun-server" not in prerm:raise RuntimeError("Migration prerm does not protect upgrades to gitrun-server")
+ mock=TEMP/"migration-prerm-mock";shutil.rmtree(mock,ignore_errors=True);mock.mkdir()
+ log=TEMP/"migration-prerm-systemctl.log";log.write_text("")
+ systemctl=mock/"systemctl";systemctl.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GITRUN_MIGRATION_SYSTEMCTL_LOG\"\n");systemctl.chmod(0o755)
+ env=os.environ.copy();env["PATH"]=str(mock)+os.pathsep+env.get("PATH","");env["GITRUN_MIGRATION_SYSTEMCTL_LOG"]=str(log)
+ run([str(inspect/"prerm"),"remove","in-favour","gitrun-server",number],env=env)
+ if log.stat().st_size:raise RuntimeError("Migration prerm must not stop services when replacing gitrun-server")
+ run([str(inspect/"prerm"),"remove"],env=env)
+ if "disable --now gitrun-gsr.service gitrun.service" not in log.read_text():raise RuntimeError("Migration prerm did not disable legacy services")
+ extracted=TEMP/"legacy-package-inspect";shutil.rmtree(extracted,ignore_errors=True);run(["dpkg-deb","-x",str(artifact),str(extracted)])
+ for rel in ("usr/bin/gitrun","usr/libexec/gitrun/reinstall-latest.sh"):
+  if not os.access(extracted/rel,os.X_OK):raise RuntimeError("Migration package missing executable "+rel)
+ (out/"SHA256SUMS").write_text(hashlib.sha256(artifact.read_bytes()).hexdigest()+"  "+artifact.name+"\n")
+
 if __name__=="__main__":
- actions={"server-build":server_build,"server-audit":server_audit}
+ actions={"server-build":server_build,"server-audit":server_audit,"migration-checkout":migration_checkout,"migration-build":migration_build}
  if len(sys.argv)!=2 or sys.argv[1] not in actions:raise SystemExit("usage: ci-packaging.py "+"|".join(actions))
  actions[sys.argv[1]]()

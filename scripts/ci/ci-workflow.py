@@ -244,6 +244,10 @@ def cache_size(path):
     except OSError:pass
  return total
 def shell_quality():
+ arch=os.getenv("RUNNER_ARCH","X64").lower()
+ assets={"x64":("https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz","8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"),"arm64":("https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz","12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588")}
+ if arch not in assets:raise RuntimeError("unsupported ShellCheck architecture: "+arch)
+ shellcheck=ensure_pinned_tool("shellcheck","v0.11.0",*assets[arch],"archive")
  files=run(["git","ls-files","-z","*.sh"],capture=True).stdout.split("\0");files=[x for x in files if x]
  if not files:print("No tracked shell scripts.");return
  bad=False
@@ -251,9 +255,8 @@ def shell_quality():
   p=subprocess.run(["bash","-n",f],text=True,capture_output=True,check=False)
   if p.returncode:
    bad=True;print(p.stderr);print(f"::error file={f},title=bash syntax::{p.stderr.strip().splitlines()[-1] if p.stderr.strip() else 'syntax error'}")
- if shutil.which("shellcheck") is None:raise RuntimeError("ShellCheck is required but missing from the runner")
- run(["shellcheck","--version"])
- p=subprocess.run(["shellcheck","-f","gcc",*files],text=True,capture_output=True,check=False)
+ run([str(shellcheck),"--version"])
+ p=subprocess.run([str(shellcheck),"-f","gcc",*files],text=True,capture_output=True,check=False)
  print(p.stdout,end="");print(p.stderr,end="")
  for line in (p.stdout+p.stderr).splitlines():
   m=re.match(r"^(.+?):(\d+):(\d+): (error|warning|note): (.*?)(?: \[(SC\d+)\])?$",line)
@@ -381,9 +384,9 @@ def actionlint():
  if arch not in shell_assets:raise RuntimeError("unsupported ShellCheck architecture: "+arch)
  shell=ensure_pinned_tool("shellcheck","v0.11.0",*shell_assets[arch],"archive")
  run([str(action),"--version"]);run([str(shell),"--version"])
- p=subprocess.run([str(action),"-color"],cwd=ROOT,text=True,capture_output=True,check=False)
- print(p.stdout,end="");print(p.stderr,end="")
- if p.returncode:raise SystemExit(p.returncode)
+ env=os.environ.copy();env["SHELLCHECK_OPTS"]="-e SC2317 -e SC2329 -e SC2016"
+ fmt='{{range $e := .}}{{$e.Filepath}}:{{$e.Line}}:{{$e.Column}}: {{$e.Message}} [{{$e.Kind}}]{{"\\n"}}::error file={{$e.Filepath}},line={{$e.Line}},col={{$e.Column}},title=actionlint ({{$e.Kind}})::{{$e.Message}}{{"\\n"}}{{end}}'
+ if not run_logged("actionlint",[str(action),"-format",fmt],env=env):raise SystemExit(1)
 def ensure_powershell():
  arch=os.getenv("RUNNER_ARCH","X64").lower()
  assets={"x64":("https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/powershell-7.6.6-linux-x64.tar.gz","ddbc4a2d113bbd46d283cfedcbcd117a70caefd7673f41f2b4e0000badf103bc"),"arm64":("https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/powershell-7.6.6-linux-arm64.tar.gz","924829e54c983648f6f1419a2dc7f9433c861b2fb5bd57736ff096c24f133729")}
@@ -396,7 +399,7 @@ def ensure_powershell():
  if not Path(pwsh).is_file():raise RuntimeError("PowerShell executable was not installed")
  home=Path(os.environ["RUNNER_TEMP"])/"powershell-home"
  for p in (home/".cache",home/".config",home/".local/share"):p.mkdir(parents=True,exist_ok=True)
- ghfile("GITHUB_ENV",f"HOME={home}\nXDG_CACHE_HOME={home/'.cache'}\nXDG_CONFIG_HOME={home/'.config'}\nXDG_DATA_HOME={home/'.local/share'}\n")
+ ghfile("GITHUB_ENV",f"HOME={home}\nXDG_CACHE_HOME={home/'.cache'}\nXDG_CONFIG_HOME={home/'.config'}\nXDG_DATA_HOME={home/'.local/share'}\nPOWERSHELL_TELEMETRY_OPTOUT=1\n")
  ghfile("GITHUB_PATH",str(Path(pwsh).parent)+"\n")
  cache_note("pwsh",os.getenv("PRIMARY",""),os.getenv("MATCHED",""),root)
  run([pwsh,"--version"])

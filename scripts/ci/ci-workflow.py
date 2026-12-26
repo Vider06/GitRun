@@ -82,6 +82,64 @@ def tracked_hash(pathspecs):
   content=__import__("hashlib").sha256(path.read_bytes()).hexdigest()
   digest.update(os.fsencode(name)+b"\0"+content.encode("ascii")+b"\0");count+=1
  return digest.hexdigest() if count else ""
+def run_cargo_group(commands):
+ failed=False
+ for label,args in commands:
+  started=time.monotonic();slug=re.sub(r"[^A-Za-z0-9._-]","_",label)
+  logdir=Path(os.getenv("CI_LOGS",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"/"logs"));logdir.mkdir(parents=True,exist_ok=True)
+  p=subprocess.Popen(args,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1);out=[];assert p.stdout
+  for line in p.stdout:print(line,end="");out.append(line)
+  rc=p.wait();data="".join(out);(logdir/(slug+".log")).write_text(data,encoding="utf-8")
+  if any("message-format=json" in x for x in args):cargo_json_annotations(data)
+  elapsed=int(time.monotonic()-started);ok=rc==0;failed|=not ok
+  print(f"::{ 'notice' if ok else 'error'} title={label}::{ 'passed' if ok else f'exit code {rc}'}")
+  if os.getenv("CI_STEPS"):
+   with open(os.environ["CI_STEPS"],"a",encoding="utf-8") as f:f.write(f"{label}\t{'ok' if ok else 'fail'}\t{elapsed}\n")
+  if not ok and os.getenv("CI_TAILS"):
+   with open(os.environ["CI_TAILS"],"a",encoding="utf-8") as f:f.write(f"### {label} (exit {rc})\n"+"\n".join(data.splitlines()[-25:])+"\n")
+ return not failed
+def rust_lint():
+ common=["--workspace","--exclude","gitrun-dashboard-tauri","--exclude","gitrun-recovery","--exclude","gitrun-management","--all-features","--locked"]
+ commands=[
+  ("cargo fmt --check",["cargo","fmt","--all","--","--check"]),
+  ("cargo clippy (-D warnings)",["cargo","clippy",*common,"--all-targets","--message-format=json-diagnostic-rendered-ansi","--","-D","warnings"]),
+  ("cargo doc --no-deps",["cargo","doc",*common,"--no-deps","--message-format=json-diagnostic-rendered-ansi"]),
+  ("cargo clippy shared management backend (headless)",["cargo","clippy","--locked","-p","gitrun-management","--no-default-features","--all-targets","--","-D","warnings"]),
+  ("cargo doc shared management backend (headless)",["cargo","doc","--locked","-p","gitrun-management","--no-default-features","--no-deps"])
+ ]
+ if not run_cargo_group(commands):raise SystemExit(1)
+def security_regression():
+ tests=[
+  ("Scheduler DockRegistry regression tests",["cargo","test","--locked","-p","gitrun-scheduler","dock_registry::tests"]),
+  ("Scheduler VM regression tests",["cargo","test","--locked","-p","gitrun-scheduler","vm::tests"]),
+  ("Scheduler VM resolution regression tests",["cargo","test","--locked","-p","gitrun-scheduler","vm_resolution::tests"]),
+  ("GSR security tests",["cargo","test","--locked","-p","gitrun-gsr"]),
+  ("Vault security tests",["cargo","test","--locked","-p","gitrun-vault"])
+ ]
+ if not run_cargo_group(tests):raise SystemExit(1)
+def watchdog_regression():
+ tests=[
+  ("GSR watchdog and security event tests",["cargo","test","--locked","-p","gitrun-gsr"]),
+  ("Build the packaged CLI entrypoint",["cargo","build","--locked","-p","gitrun-cli","--bin","gitrun"]),
+  ("Inject a real child-process exit into the GSR watchdog",[sys.executable,"scripts/test-runtime-contracts.py","target/debug/gitrun"])
+ ]
+ if not (ROOT/"scripts/test-runtime-contracts.py").is_file():
+  raise RuntimeError("runtime process-exit contract test has not yet been migrated to Python; refusing to run the legacy shell implementation")
+ if not run_cargo_group(tests):raise SystemExit(1)
+def runtime_contracts():
+ tests=[
+  ("Example environment parses with the runtime loader",["cargo","test","--locked","-p","gitrun-core","example_env_file_parses_and_validates_with_runtime_loader"]),
+  ("Example environment variables have runtime owners",["cargo","test","--locked","-p","gitrun-core","example_env_keys_have_runtime_consumers_or_explicit_external_owners"]),
+  ("Setup-generated environment and service contracts",["cargo","test","--locked","-p","gitrun-setup","generated_bootstrap_env_parses_and_validates_with_runtime_loader"]),
+  ("Setup installs the shared CLI, watchdog and Control Manager",["cargo","test","--locked","-p","gitrun-setup","installed_services_share_the_single_gitrun_binary_and_start_separate_watchdog"]),
+  ("Partial dashboard repository settings use safe defaults",["cargo","test","--locked","-p","gitrun-core","dashboard_partial_repository_settings_deserialize_with_safe_defaults"]),
+  ("Management backend build version follows version.txt",["cargo","test","--locked","-p","gitrun-management","--no-default-features","management_build_version_matches_workspace_version_txt"]),
+  ("Control Manager IPC validates requests and enforces confirmations",["cargo","test","--locked","-p","gitrun-management","--no-default-features","backend::control_manager::tests","--","--nocapture"]),
+  ("Manage routes reads and writes through Control Manager IPC",["cargo","test","--locked","-p","gitrun-cli","control_manager_routing_tests","--","--nocapture"]),
+  ("CLI doctor reads protected configuration through Control Manager IPC",["cargo","test","--locked","-p","gitrun-cli","control_manager_cli_routing_tests","--","--nocapture"]),
+  ("Validate systemd unit syntax and service command alignment",[sys.executable,"scripts/ci/check-systemd-units.py"])
+ ]
+ if not run_cargo_group(tests):raise SystemExit(1)
 def cargo_json_annotations(output):
  seen=set();count=0;limit=int(os.getenv("CI_MAX_ANNOT","40"));target=os.getenv("CI_ANNOT")
  for line in output.splitlines():
@@ -557,7 +615,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"install-kani":install_kani,"verify-verus":verify_verus,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

@@ -690,18 +690,7 @@ jobs:
           source "$RUNNER_TEMP/ci-lib.sh"
           ci_cache_note target "$TGT_KEY" "$TGT_MATCH" target
       - name: Lint
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          fmt_run() { cargo fmt --all -- --check 2>&1 | ci_awk_fmt; }
-          clippy_run() { ci_cargo_clippy --workspace --exclude gitrun-dashboard-tauri --exclude gitrun-recovery --exclude gitrun-management --all-targets --all-features --locked --message-format=json-diagnostic-rendered-ansi -- -D warnings | ci_cargo_json; }
-          doc_run() { ci_cargo_doc --workspace --exclude gitrun-dashboard-tauri --exclude gitrun-recovery --exclude gitrun-management --all-features --no-deps --locked --message-format=json-diagnostic-rendered-ansi | ci_cargo_json; }
-          rc=0
-          ci_run "cargo fmt --check" fmt_run || rc=1
-          ci_run "cargo clippy (-D warnings)" clippy_run || rc=1
-          ci_run "cargo doc --no-deps" doc_run || rc=1
-          ci_run "cargo clippy shared management backend (headless)" ci_cargo_clippy --locked -p gitrun-management --no-default-features --all-targets -- -D warnings || rc=1
-          ci_run "cargo doc shared management backend (headless)" ci_cargo_doc --locked -p gitrun-management --no-default-features --no-deps || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py rust-lint
       - &rust_prune
         name: Prune target cache
         id: prune
@@ -841,15 +830,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Run security regression suites
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "Scheduler DockRegistry regression tests" cargo test --locked -p gitrun-scheduler dock_registry::tests || rc=1
-          ci_run "Scheduler VM regression tests" cargo test --locked -p gitrun-scheduler vm::tests || rc=1
-          ci_run "Scheduler VM resolution regression tests" cargo test --locked -p gitrun-scheduler vm_resolution::tests || rc=1
-          ci_run "GSR security tests" cargo test --locked -p gitrun-gsr || rc=1
-          ci_run "Vault security tests" cargo test --locked -p gitrun-vault || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py security-regression
       - name: Verify security-sensitive workflow invariants
         run: python3 scripts/ci/check-security-invariants.py
       - *rust_prune
@@ -883,13 +864,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Test watchdog and real process-exit recovery
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "GSR watchdog and security event tests" cargo test --locked -p gitrun-gsr || rc=1
-          ci_run "Build the packaged CLI entrypoint" cargo build --locked -p gitrun-cli --bin gitrun || rc=1
-          ci_run "Inject a real child-process exit into the GSR watchdog" bash scripts/test-runtime-contracts.sh target/debug/gitrun || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py watchdog-regression
       - *rust_prune
       - *s_tc
       - *s_reg
@@ -921,21 +896,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Run runtime and configuration contract tests
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "Example environment parses with the runtime loader" cargo test --locked -p gitrun-core example_env_file_parses_and_validates_with_runtime_loader || rc=1
-          ci_run "Example environment variables have runtime owners" cargo test --locked -p gitrun-core example_env_keys_have_runtime_consumers_or_explicit_external_owners || rc=1
-          ci_run "Setup-generated environment and service contracts" cargo test --locked -p gitrun-setup generated_bootstrap_env_parses_and_validates_with_runtime_loader || rc=1
-          ci_run "Setup installs the shared CLI, watchdog and Control Manager" cargo test --locked -p gitrun-setup installed_services_share_the_single_gitrun_binary_and_start_separate_watchdog || rc=1
-          ci_run "Partial dashboard repository settings use safe defaults" cargo test --locked -p gitrun-core dashboard_partial_repository_settings_deserialize_with_safe_defaults || rc=1
-          ci_run "Management backend build version follows version.txt" cargo test --locked -p gitrun-management --no-default-features management_build_version_matches_workspace_version_txt || rc=1
-          ci_run "Control Manager IPC validates requests and enforces confirmations" cargo test --locked -p gitrun-management --no-default-features backend::control_manager::tests -- --nocapture || rc=1
-          ci_run "Manage routes reads and writes through Control Manager IPC" cargo test --locked -p gitrun-cli control_manager_routing_tests -- --nocapture || rc=1
-          ci_run "CLI doctor reads protected configuration through Control Manager IPC" cargo test --locked -p gitrun-cli control_manager_cli_routing_tests -- --nocapture || rc=1
-
-          ci_run "Validate systemd unit syntax and service command alignment" python3 scripts/ci/check-systemd-units.py || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py runtime-contracts
       - name: Verify live GitDockRun mount namespace behavior
         run: |
           set -euo pipefail

@@ -96,11 +96,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Start report clock
-        run: |
-          echo "GITRUN_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-          echo "GITRUN_JOB_STARTED_UTC=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
-
-      - name: Verify repository variables
+        run: python3 scripts/ci/ci-workflow.py start-clock      - name: Verify repository variables
         id: verify
         env:
           GITRUN_CI_CACHE_SAVE_PR: ${{ vars.GITRUN_CI_CACHE_SAVE_PR }}
@@ -111,46 +107,7 @@ jobs:
           GITRUN_RUNNER_MODE: ${{ vars.GITRUN_RUNNER_MODE }}
           GITRUN_CI_FULL_RUN: ${{ vars.GITRUN_CI_FULL_RUN }}
           GITRUN_CI_GC_DRY_RUN: ${{ vars.GITRUN_CI_GC_DRY_RUN }}
-        run: |
-          set -euo pipefail
-          echo "### Repository CI variables"
-          echo
-          echo "| Variable | Current repository value |"
-          echo "|---|---|"
-          for name in \
-            GITRUN_CI_CACHE_SAVE_PR \
-            GITRUN_CI_FRESH_CACHE \
-            GITRUN_CI_VERBOSE \
-            GITRUN_CI_UPLOAD_ARTIFACTS \
-            GITRUN_UPLOAD_LOG_ARTIFACTS \
-            GITRUN_RUNNER_MODE \
-            GITRUN_CI_FULL_RUN \
-            GITRUN_CI_GC_DRY_RUN
-          do
-            value="${!name:-<unset>}"
-            printf '| `%s` | `%s` |\n' "$name" "$value"
-          done
-
-          {
-            echo "| Variable | Current repository value |"
-            echo "|---|---|"
-            for name in \
-              GITRUN_CI_CACHE_SAVE_PR \
-              GITRUN_CI_FRESH_CACHE \
-              GITRUN_CI_VERBOSE \
-              GITRUN_CI_UPLOAD_ARTIFACTS \
-              GITRUN_UPLOAD_LOG_ARTIFACTS \
-              GITRUN_RUNNER_MODE \
-              GITRUN_CI_FULL_RUN \
-              GITRUN_CI_GC_DRY_RUN
-            do
-              value="${!name:-<unset>}"
-              printf '| `%s` | `%s` |\n' "$name" "$value"
-            done
-          } > "$RUNNER_TEMP/gitrun-variables-details.md"
-          echo "GITRUN_VERIFY_SECS=$(( $(date +%s) - GITRUN_JOB_STARTED ))" >> "$GITHUB_ENV"
-
-      - name: Report job status
+        run: python3 scripts/ci/ci-workflow.py verify-variables      - name: Report job status
         id: report
         if: always()
         env:
@@ -303,61 +260,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           FULL_RUN: ${{ env.CI_FULL_RUN }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          files="$(git ls-files)"
-          has() { grep -Eq -- "$1" <<<"$files"; }
-          flag() { if has "$1"; then echo true; else echo false; fi; }
-
-          rust="$(flag '^Cargo\.toml$')"
-          python="$(flag '\.py$')"
-
-          powershell="$(flag '\.ps1$')"
-          node="$(flag '(^|/)package\.json$')"
-          shell="$(flag '\.sh$')"
-          workflows="$(flag '^\.github/workflows/[^/]+\.ya?ml$')"
-          dockerfiles="$(flag '(^|/)Dockerfile[^/]*$')"
-          docker_cfg="$(flag '^docker-compose\.ya?ml$|^docker/([^/]+/)*Dockerfile[^/]*$')"
-          tauri=false
-          if has '^crates/gitrun-dashboard-tauri/src-tauri/Cargo\.toml$' && has '^crates/gitrun-dashboard-tauri/package\.json$'; then tauri=true; fi
-
-          # Docker jobs only make sense on runners that can talk to a Docker daemon.
-          docker=false
-          if [ "$docker_cfg" = true ]; then
-            if command -v docker >/dev/null 2>&1 && [ -S /var/run/docker.sock ] && docker info >/dev/null 2>&1; then
-              docker=true
-            else
-              ci_warn "Docker files are present but this runner has no usable Docker daemon: the docker job is SKIPPED on $RUNNER_NAME."
-            fi
-          fi
-
-          # Pull requests that only touch documentation skip the heavy jobs.
-          docs_only=false
-          if [ "$EVENT" = pull_request ] && [ "$FULL_RUN" != true ]; then
-            if changed="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)" && [ -n "$changed" ]; then
-              if ! grep -Evq '^(docs/|LICENSE|CODEOWNERS|\.github/(ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE)/)|\.(md|mdx|txt|rst)$' <<<"$changed"; then
-                docs_only=true
-                rust=false; python=false; node=false; tauri=false; docker=false
-                ci_note "docs-only pull request: Rust, Python, Node, Tauri and Docker jobs are skipped (use full_run to force)"
-              fi
-            fi
-          fi
-
-          {
-            echo "rust=$rust"; echo "python=$python"; echo "powershell=$powershell"; echo "node=$node"
-            echo "shell=$shell"; echo "workflows=$workflows"; echo "dockerfiles=$dockerfiles"
-            echo "docker=$docker"; echo "tauri=$tauri"; echo "docs_only=$docs_only"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "### 🔎 Detected components"; echo
-            echo "| Component | Active |"; echo "|---|---|"
-            for k in rust python powershell node shell workflows dockerfiles docker tauri docs_only; do
-              v="${!k}"; if [ "$v" = true ]; then echo "| $k | ✅ |"; else echo "| $k | – |"; fi
-            done
-            echo
-          } | ci_sum
-      - *report
+        run: python3 scripts/ci/ci-workflow.py detect      - *report
       - *job_result
       - *logs
 
@@ -388,89 +291,11 @@ jobs:
       - *boot
       - name: Configure Rust environment
         if: needs.detect.outputs.rust == 'true'
-        run: |
-          root="$GITHUB_WORKSPACE/.gitrun-ci"
-          mkdir -p "$root/cargo" "$root/rustup" "$RUNNER_TEMP/tmp"
-          {
-            echo "CARGO_HOME=$root/cargo"
-            echo "RUSTUP_HOME=$root/rustup"
-            echo "TMPDIR=$RUNNER_TEMP/tmp"
-            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
-          } >> "$GITHUB_ENV"
-          echo "$root/cargo/bin" >> "$GITHUB_PATH"
-      - name: Install Rust toolchain
+        run: python3 scripts/ci/ci-workflow.py configure-rust      - name: Install Rust toolchain
         if: needs.detect.outputs.rust == 'true'
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          export PATH="$CARGO_HOME/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            ci_run "download rustup-init" ci_download https://sh.rustup.rs "$RUNNER_TEMP/rustup-init.sh"
-            export RUSTUP_INIT_SKIP_PATH_CHECK=yes
-            ci_run "install rustup" sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
-          fi
-          args=(--profile minimal --no-self-update)
-          IFS=',' read -ra comps <<<"${RUST_COMPONENTS:-}"
-          for c in "${comps[@]}"; do if [ -n "$c" ]; then args+=(-c "$c"); fi; done
-          ci_run "rustup toolchain install $RUST_VERSION" rustup toolchain install "$RUST_VERSION" "${args[@]}"
-          rustup default "$RUST_VERSION" > /dev/null
-          if ls rust-toolchain rust-toolchain.toml >/dev/null 2>&1; then ci_note "rust-toolchain file found: RUSTUP_TOOLCHAIN=$RUST_VERSION overrides it in CI"; fi
-          rustc -vV
-          cargo --version
-      - name: Validate all Cargo lockfiles
+        run: python3 scripts/ci/ci-workflow.py install-rust      - name: Validate all Cargo lockfiles
         if: needs.detect.outputs.rust == 'true'
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ws="$GITHUB_WORKSPACE"
-          locks=()
-
-          # Discover every tracked Cargo-generated lockfile, including non-standard
-          # names such as gitrun-setup's embedded runner-bootstrap.lock.
-          while IFS= read -r -d '' f; do
-            if [[ "$f" == "Cargo.lock" ]] || head -n 1 "$f" 2>/dev/null | grep -qF '# This file is automatically @generated by Cargo.'; then
-              locks+=("$f")
-            fi
-          done < <(git ls-files -z)
-
-          if [ "${#locks[@]}" -eq 0 ]; then
-            ci_err "No Cargo lockfile was discovered in the repository"
-            exit 1
-          fi
-
-          printf 'Discovered Cargo lockfiles (%s):\n' "${#locks[@]}"
-          printf '  - %s\n' "${locks[@]}"
-
-          fail=0
-          for lock in "${locks[@]}"; do
-            case "$lock" in
-              Cargo.lock)
-                ci_run "Cargo.lock: cargo tree --workspace --locked"                   cargo tree --manifest-path "$ws/Cargo.toml" --workspace --locked --depth 0 || fail=1
-                ;;
-              crates/gitrun-setup/src/runner-bootstrap.lock)
-                tmp="$RUNNER_TEMP/gitrun-bootstrap-lock-check"
-                rm -rf "$tmp"
-                mkdir -p "$tmp/crates"
-                cat > "$tmp/Cargo.toml" <<'BOOTSTRAP_MANIFEST'
-          [workspace]
-          resolver = "2"
-          members = ["crates/gitrun-core", "crates/gitrun-exe", "crates/gitrun-gsr", "crates/gitrun-platform"]
-          BOOTSTRAP_MANIFEST
-                cp "$ws/$lock" "$tmp/Cargo.lock"
-                cp -a "$ws/crates/gitrun-core" "$tmp/crates/"
-                cp -a "$ws/crates/gitrun-exe" "$tmp/crates/"
-                cp -a "$ws/crates/gitrun-gsr" "$tmp/crates/"
-                cp -a "$ws/crates/gitrun-platform" "$tmp/crates/"
-                ci_run "runner-bootstrap.lock: cargo tree --workspace --locked"                   cargo tree --manifest-path "$tmp/Cargo.toml" --workspace --locked --depth 0 || fail=1
-                rm -rf "$tmp"
-                ;;
-              *)
-                ci_err "Unvalidated Cargo lockfile discovered: $lock — add its validation context to this CI check"
-                fail=1
-                ;;
-            esac
-          done
-
-          [ "$fail" -eq 0 ] || exit 1
-      - *report
+        run: python3 scripts/ci/ci-workflow.py validate-cargo-lockfiles      - *report
       - *job_result
       - *logs
 

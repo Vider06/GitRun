@@ -341,15 +341,7 @@ jobs:
       - name: Validate Cargo crate version consistency
         run: python3 scripts/check-version-consistency.py --cargo-only
       - name: Install YAML parser
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          if python3 -c 'import yaml' >/dev/null 2>&1; then echo "PyYAML already available"; exit 0; fi
-          dir="$RUNNER_TOOL_CACHE/gitrun-tools/pyyaml/6.0.2"
-          if [ ! -d "$dir/yaml" ]; then
-            ci_retry 3 3 python3 -m pip install --quiet --disable-pip-version-check --no-cache-dir --target "$dir" "pyyaml==6.0.2"
-          fi
-          echo "PYTHONPATH=$dir${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
-      - name: Hygiene and syntax checks
+        run: python3 scripts/ci/ci-workflow.py install-yaml-parser      - name: Hygiene and syntax checks
         env:
           EVENT: ${{ github.event_name }}
           MAX_FILE_MB: "5"
@@ -1305,29 +1297,14 @@ jobs:
       - *boot
       - name: Set package version
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
-      - name: Download target executable built by CI
+        run: python3 scripts/ci/ci-workflow.py set-version      - name: Download target executable built by CI
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: server-build-${{ matrix.target }}
           path: canonical
       - name: Restore canonical binary permissions and target name
         shell: bash
-        run: |
-          set -euo pipefail
-          test -s canonical/gitrun
-          chmod 0755 canonical/gitrun
-          mv canonical/gitrun "canonical/gitrun-$TARGET"
-      - name: Synchronize Markdown source-version markers
-        run: |
+        run: python3 scripts/ci/ci-workflow.py restore-canonical        run: |
           set -euo pipefail
           python3 scripts/sync-markdown-version.py --version "$VERSION_NUMBER"
           python3 scripts/sync-markdown-version.py --check --version "$VERSION_NUMBER"
@@ -1642,11 +1619,7 @@ jobs:
           path: canonical
       - name: Restore canonical binary permissions
         if: steps.migration.outputs.enabled == 'true'
-        run: |
-          set -euo pipefail
-          chmod 0755 canonical/gitrun
-          mv canonical/gitrun canonical/gitrun-x86_64-unknown-linux-gnu
-      - name: Checkout exact 1.8.23 packaging contract
+        run: python3 scripts/ci/ci-workflow.py restore-canonical      - name: Checkout exact 1.8.23 packaging contract
         if: steps.migration.outputs.enabled == 'true'
         run: git clone --quiet --depth 1 --branch v1.8.23 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/gitrun-v1.8.23-packaging"
       - name: Assemble legacy-layout migration package
@@ -1760,16 +1733,7 @@ jobs:
       - *boot
       - name: Set package version
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
-      - name: Download x86_64 Dashboard build
+        run: python3 scripts/ci/ci-workflow.py set-version      - name: Download x86_64 Dashboard build
         if: matrix.arch == 'x86_64'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -1925,16 +1889,7 @@ jobs:
       - *boot
       - name: Set Dashboard package version
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
-      - name: Restore musl Dashboard Cargo and npm caches
+        run: python3 scripts/ci/ci-workflow.py set-version      - name: Restore musl Dashboard Cargo and npm caches
         if: matrix.kind == 'musl'
         id: dashboard-cache-musl
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -2091,16 +2046,7 @@ jobs:
       - *boot
       - name: Set Dashboard package version
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
-      - name: Download musl Dashboard executable
+        run: python3 scripts/ci/ci-workflow.py set-version      - name: Download musl Dashboard executable
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ci-dashboard-musl-build-${{ matrix.target }}

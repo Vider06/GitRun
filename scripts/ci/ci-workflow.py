@@ -67,6 +67,29 @@ def install_rust():
  run(args,env);run(["rustup","default",os.environ["RUST_VERSION"]],env)
  if (ROOT/"rust-toolchain").exists() or (ROOT/"rust-toolchain.toml").exists():print("::notice::CI RUSTUP_TOOLCHAIN overrides the repository toolchain file")
  run(["rustc","-vV"],env);run(["cargo","--version"],env)
+def install_yaml_parser():
+ try:
+  import yaml  # noqa: F401
+  print("PyYAML already available");return
+ except ImportError:pass
+ version="6.0.2";target=Path(os.environ["RUNNER_TOOL_CACHE"])/"gitrun-tools"/"pyyaml"/version
+ if not (target/"yaml").is_dir():
+  target.mkdir(parents=True,exist_ok=True)
+  run([sys.executable,"-m","pip","install","--quiet","--disable-pip-version-check","--no-cache-dir","--target",str(target),f"pyyaml=={version}"])
+ old=os.getenv("PYTHONPATH","")
+ ghfile("GITHUB_ENV",f"PYTHONPATH={target}{os.pathsep+old if old else ''}\n")
+def set_version():
+ version="".join((ROOT/"version.txt").read_text(encoding="utf-8").split())
+ if not version:raise RuntimeError("version.txt is empty")
+ ghfile("GITHUB_ENV",f"VERSION_NUMBER={version}\nVERSION=v{version}\n")
+ print(f"Release version: {version}")
+def restore_canonical():
+ src=ROOT/"canonical"/"gitrun"
+ if not src.is_file():raise FileNotFoundError(src)
+ src.chmod(0o755)
+ if os.getenv("TARGET"):
+  dst=src.with_name("gitrun-"+os.environ["TARGET"])
+  src.replace(dst)
 def validate_cargo_lockfiles():
  raw=run(["git","ls-files","-z"],capture=True).stdout;locks=[]
  for name in filter(None,raw.split("\0")):
@@ -91,7 +114,7 @@ def validate_cargo_lockfiles():
   else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
   failed|=p.returncode!=0
  if failed:raise SystemExit(1)
-CMDS={"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
+CMDS={"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))
  CMDS[sys.argv[1]]()

@@ -93,7 +93,10 @@ def run_cargo_group(commands):
   for line in p.stdout:print(line,end="");out.append(line)
   rc=p.wait();data="".join(out);(logdir/(slug+".log")).write_text(data,encoding="utf-8")
   if any("message-format=json" in x for x in args):cargo_json_annotations(data)
-  elapsed=int(time.monotonic()-started);ok=rc==0;failed|=not ok
+  elapsed = int(time.monotonic() - start)
+  checks.append((level, status, name, detail))
+  step_status = "ok" if status == "ok" else ("warn" if level == "warn" else "fail")
+  steps.append((name, step_status, elapsed))
   print(f"::{ 'notice' if ok else 'error'} title={label}::{ 'passed' if ok else f'exit code {rc}'}")
   if os.getenv("CI_STEPS"):
    with open(os.environ["CI_STEPS"],"a",encoding="utf-8") as f:f.write(f"{label}\t{'ok' if ok else 'fail'}\t{elapsed}\n")
@@ -1262,21 +1265,27 @@ def verify_runner():
    print(f"FAIL {name} — {detail}")
   elapsed=int(time.monotonic()-start);checks.append((level,status,name,detail));steps.append((name,"ok" if status=="ok" else ("warn" if level=="warn" else "fail"),elapsed))
  def require_platform():
-  if os.getenv("RUNNER_OS")!="Linux":raise RuntimeError(f"RUNNER_OS={os.getenv('RUNNER_OS')} (Linux required)")
-  if os.getenv("RUNNER_ARCH") not in ("X64","ARM64"):raise RuntimeError(f"unsupported architecture {os.getenv('RUNNER_ARCH')}")
+  if os.getenv("RUNNER_OS") != "Linux":
+   raise RuntimeError(f"RUNNER_OS={os.getenv('RUNNER_OS')} (Linux required)")
+  if os.getenv("RUNNER_ARCH") not in ("X64", "ARM64"):
+   raise RuntimeError(f"unsupported architecture {os.getenv('RUNNER_ARCH')}")
   return f"{os.getenv('RUNNER_OS')}/{os.getenv('RUNNER_ARCH')} on {os.getenv('RUNNER_NAME','unknown')}"
  def writable_dirs():
   for key in ("GITHUB_WORKSPACE","RUNNER_TEMP","RUNNER_TOOL_CACHE"):
    p=Path(os.environ[key])
-   if not p.is_dir() or not os.access(p,os.W_OK):raise RuntimeError(f"{p} is missing or not writable")
+   if not p.is_dir() or not os.access(p, os.W_OK):
+    raise RuntimeError(f"{p} is missing or not writable")
   return "workspace, temp and tool cache are writable"
  def executable_temp():
   path=Path(os.environ["RUNNER_TEMP"])/"exec-probe.py"
-  path.write_text("#!/usr/bin/env python3\nraise SystemExit(0)\n",encoding="utf-8");path.chmod(0o755)
+  path.write_text("#!/usr/bin/env python3\nraise SystemExit(0)\n", encoding="utf-8")
+  path.chmod(0o755)
   try:
    p=subprocess.run([str(path)],capture_output=True,check=False)
-   if p.returncode:raise RuntimeError("RUNNER_TEMP does not allow executable files")
-  finally:path.unlink(missing_ok=True)
+   if p.returncode:
+    raise RuntimeError("RUNNER_TEMP does not allow executable files")
+  finally:
+   path.unlink(missing_ok=True)
   return "RUNNER_TEMP allows execution"
  def commands(names):
   missing=[x for x in names if shutil.which(x) is None]

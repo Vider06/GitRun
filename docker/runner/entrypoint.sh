@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# Privileged bootstrap must never resolve utilities through the runner's
+# inherited toolchain-first PATH. The toolchain path is restored only after
+# all root-owned validation and setup operations have completed.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 cd /home/runner/actions-runner
 
 # This volume is mounted separately from the read-only rootfs and from the
@@ -225,6 +231,11 @@ unset GITRUN_GSR_COMMAND_BLACKLIST
 unset GITRUN_GSR_COMMAND_WHITELIST_ENABLED
 unset GITRUN_GSR_COMMAND_WHITELIST
 unset GITRUN_GSR_VIOLATION_ACTION
+
+# Restore the workflow toolchain path only after privileged bootstrap.
+# Both official Workbench Dockerfiles keep this tree root-owned and non-writable.
+PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 # GSR supervisor is intentionally the final PID 1 process. It keeps the
 # CAP_SYS_PTRACE retained by the container solely for the supervisor and

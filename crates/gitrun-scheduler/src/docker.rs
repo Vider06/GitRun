@@ -2385,7 +2385,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     };
 
     let mut runner_home_path: Option<PathBuf> = None;
-    if matches!(spec.home_backend, RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs) {
+    if !spec.is_windows && matches!(spec.home_backend, RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs) {
         if !matches!(host, DockerHost::Local) { return Err(DockerError::Command("XFS/Btrfs quotas require the Docker daemon and quota filesystem on the same local host".into())); }
         #[cfg(target_os = "linux")]
         {
@@ -2613,8 +2613,10 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     let docker_result = match run_checked_on_with_env(host, &arg_refs, &forwarded_env) {
         Ok(_) => Ok(()),
         Err(DockerError::Command(detail)) if missing_network_error(&detail, spec.network) => {
-            ensure_runner_network(host, spec.network, !spec.is_windows)?;
-            run_checked_on_with_env(host, &arg_refs, &forwarded_env).map(|_| ())
+            match ensure_runner_network(host, spec.network, !spec.is_windows) {
+                Ok(()) => run_checked_on_with_env(host, &arg_refs, &forwarded_env).map(|_| ()),
+                Err(error) => Err(error),
+            }
         }
         Err(error) => Err(error),
     };

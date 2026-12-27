@@ -79,7 +79,6 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
     output("btrfs",&["qgroup","create",&qgroup,root_s])?;
     output("btrfs",&["qgroup","assign",&format!("0/{subvol_id}"),&qgroup,root_s])?;
     output("btrfs",&["qgroup","limit",&bytes.to_string(),&qgroup,root_s])?;
-    output("btrfs",&["quota","rescan","-w",root_s])?;
     let show=output("btrfs",&["qgroup","show","--raw","-r",root_s])?;
     let row=show.lines().find(|line|line.split_whitespace().next()==Some(qgroup.as_str())).ok_or("Btrfs qgroup missing from accounting report")?;
     let fields:Vec<&str>=row.split_whitespace().collect();

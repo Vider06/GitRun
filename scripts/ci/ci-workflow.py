@@ -1206,7 +1206,6 @@ def ensure_pinned_tool(name, version, url, sha, mode="bin", member=None):
     return executable
 
 
-
 def actionlint():
     arch = os.getenv("RUNNER_ARCH", "X64").lower()
     assets = {

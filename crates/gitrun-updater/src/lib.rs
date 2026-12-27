@@ -3620,7 +3620,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let source = root.join("source.json");
         let destination = root.join("backup.json");
-        std::fs::write(&source, b"{\\"credential\\":\\"private\\"}").unwrap();
+        std::fs::write(&source, br#"{"credential":"private"}"#).unwrap();
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o640)).unwrap();
         super::copy_file_durable(&source, &destination).unwrap();
         assert_eq!(std::fs::read(&destination).unwrap(), std::fs::read(&source).unwrap());

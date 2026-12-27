@@ -424,6 +424,28 @@ def security_regression():
             ],
         ),
         (
+            "Updater private temporary-file regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "private_new_file",
+            ],
+        ),
+        (
+            "Updater durable-copy permission regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "durable_copy_is_private",
+            ],
+        ),
+        (
             "Premade Dockerfile immutable URL path validation regression tests",
             [
                 "cargo",

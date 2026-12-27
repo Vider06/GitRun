@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """Python-owned Linux release packaging and package certification."""
 
-import os, sys, shutil, subprocess, tempfile, hashlib, urllib.request, re, time, json
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()

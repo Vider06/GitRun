@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 """Python-owned implementations of core GitRun CI workflow operations."""
 
-import os, re, shutil, subprocess, sys, tempfile, time, urllib.request, urllib.error, email.utils, json, tarfile
+import email.utils
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -59,7 +70,8 @@ def verify_variables():
 
 def detect():
     files = run(["git", "ls-files"], capture=True).stdout.splitlines()
-    has = lambda pattern: any(re.search(pattern, x) for x in files)
+    def has(pattern):
+        return any(re.search(pattern, path) for path in files)
     vals = {
         "rust": has(r"^Cargo\.toml$"),
         "python": has(r"\.py$"),
@@ -229,7 +241,7 @@ def run_cargo_group(commands):
             )
         )
         logdir.mkdir(parents=True, exist_ok=True)
-        p = subprocess.Popen(
+        process = subprocess.Popen(
             args,
             cwd=ROOT,
             stdout=subprocess.PIPE,
@@ -237,37 +249,37 @@ def run_cargo_group(commands):
             text=True,
             bufsize=1,
         )
-        out = []
-        assert p.stdout
-        for line in p.stdout:
+        output = []
+        assert process.stdout
+        for line in process.stdout:
             print(line, end="")
-            out.append(line)
-        rc = p.wait()
-        data = "".join(out)
+            output.append(line)
+        return_code = process.wait()
+        data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
-        if any("message-format=json" in x for x in args):
+        if any("message-format=json" in arg for arg in args):
             cargo_json_annotations(data)
-        elapsed = int(time.monotonic() - start)
-        checks.append((level, status, name, detail))
-        step_status = (
-            "ok" if status == "ok" else ("warn" if level == "warn" else "fail")
-        )
-        steps.append((name, step_status, elapsed))
+        elapsed = int(time.monotonic() - started)
+        succeeded = return_code == 0
+        if not succeeded:
+            failed = True
         print(
-            f"::{'notice' if ok else 'error'} title={label}::{'passed' if ok else f'exit code {rc}'}"
+            f"::{'notice' if succeeded else 'error'} title={label}::"
+            f"{'passed' if succeeded else f'exit code {return_code}'}"
         )
         if os.getenv("CI_STEPS"):
-            with open(os.environ["CI_STEPS"], "a", encoding="utf-8") as f:
-                f.write(f"{label}\t{'ok' if ok else 'fail'}\t{elapsed}\n")
-        if not ok and os.getenv("CI_TAILS"):
-            with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as f:
-                f.write(
-                    f"### {label} (exit {rc})\n"
-                    + "\n".join(data.splitlines()[-25:])
-                    + "\n"
+            with open(os.environ["CI_STEPS"], "a", encoding="utf-8") as stream:
+                stream.write(
+                    f"{label}\\t{'ok' if succeeded else 'fail'}\\t{elapsed}\\n"
+                )
+        if not succeeded and os.getenv("CI_TAILS"):
+            with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as stream:
+                stream.write(
+                    f"### {label} (exit {return_code})\\n"
+                    + "\\n".join(data.splitlines()[-25:])
+                    + "\\n"
                 )
     return not failed
-
 
 def rust_lint():
     common = [

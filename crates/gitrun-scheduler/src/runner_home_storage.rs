@@ -180,6 +180,13 @@ pub fn provision(
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err("runner storage root must be a real directory".into());
     }
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("canonicalize runner storage root: {error}"))?;
+    if canonical_root.as_path() != root {
+        return Err("runner storage root must not traverse symlink ancestors".into());
+    }
+    let root = canonical_root;
 
     let root_path = root.to_str().ok_or("non-UTF8 storage root")?;
     output("chown", &["0:0", root_path])?;
@@ -295,7 +302,7 @@ pub fn provision(
         Backend::Xfs => {
             let id = qgroup_id(&name);
             let project = format!("gitrun-{id}");
-            let root_mount = mountpoint(root)?;
+            let root_mount = mountpoint(&root)?;
             let mount_string = root_mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
             let path_string = path.to_str().ok_or("non-UTF8 runner path")?;
             let projects = Path::new("/etc/projects");
@@ -578,9 +585,13 @@ pub fn cleanup_orphans(root: &Path, live_names: &HashSet<String>) -> Result<usiz
         return Err("runner storage root must be a real directory".into());
     }
 
-    let root = root
+    let canonical_root = root
         .canonicalize()
         .map_err(|error| format!("canonicalize runner storage root: {error}"))?;
+    if canonical_root.as_path() != root {
+        return Err("runner storage root must not traverse symlink ancestors".into());
+    }
+    let root = canonical_root;
     let entries = std::fs::read_dir(&root)
         .map_err(|error| format!("read runner storage root: {error}"))?
         .collect::<Result<Vec<_>, _>>()
@@ -648,9 +659,13 @@ pub fn cleanup_registered(root: &Path, runner_name: &str) -> Result<(), String> 
         return Err("runner storage root must be a real directory".into());
     }
 
-    let root = root
+    let canonical_root = root
         .canonicalize()
         .map_err(|error| format!("canonicalize runner storage root: {error}"))?;
+    if canonical_root.as_path() != root {
+        return Err("runner storage root must not traverse symlink ancestors".into());
+    }
+    let root = canonical_root;
     let path = root.join(&name);
     if !path.exists() {
         return Ok(());

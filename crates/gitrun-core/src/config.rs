@@ -674,18 +674,11 @@ impl Config {
                 "disabling Windows Hyper-V container isolation requires GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
             ));
         }
-        match self.runner_home_backend.as_str() {
-            "tmpfs" => {}
-            "volume" => {
-                return Err(ConfigError::Invalid(
-                    "GITRUN_RUNNER_HOME_BACKEND=volume is unsupported because Docker local volumes cannot enforce GITRUN_RUNNER_HOME_SIZE per runner; use tmpfs until a quota-capable disk backend is available".into(),
-                ));
-            }
-            other => {
-                return Err(ConfigError::Invalid(format!(
-                    "runner home backend must be \"tmpfs\", got {other:?}"
-                )));
-            }
+        if !matches!(self.runner_home_backend.as_str(), "tmpfs" | "xfs" | "btrfs") {
+            return Err(ConfigError::Invalid(format!(
+                "runner home backend must be tmpfs, xfs or btrfs, got {:?}",
+                self.runner_home_backend
+            )));
         }
         if !matches!(self.host_profile.as_str(), "small" | "standard" | "large") {
             return Err(ConfigError::Invalid(format!(

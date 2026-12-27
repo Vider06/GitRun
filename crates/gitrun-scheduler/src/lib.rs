@@ -19,6 +19,8 @@ pub mod gtuu_startup;
 pub mod logic_containers;
 pub mod reconcile;
 pub mod resource_pressure;
+#[cfg(not(any(kani, verus)))]
+pub mod runner_home_storage;
 pub mod state;
 pub mod vm;
 pub mod vm_resolution;

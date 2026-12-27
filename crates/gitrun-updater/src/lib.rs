@@ -114,6 +114,7 @@ impl PremadeDockerfile {
         if self.path.trim().is_empty()
             || self.path.starts_with('/')
             || self.path.contains(['\\', '\n', '\r'])
+            || self.path.contains('%')
             || self
                 .path
                 .split('/')
@@ -125,6 +126,51 @@ impl PremadeDockerfile {
         }
         Ok(())
     }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn premade_dockerfile_url(
+    repository: &str,
+    commit: &str,
+    path: &str,
+) -> Result<reqwest::Url, UpdateError> {
+    validate_repository(repository)?;
+    if !is_full_git_commit(commit) {
+        return Err(UpdateError::InvalidManifest(
+            "Premade Dockerfile URL requires a full immutable commit SHA".into(),
+        ));
+    }
+    let mut url = reqwest::Url::parse("https://raw.githubusercontent.com/")
+        .map_err(|error| UpdateError::InvalidManifest(error.to_string()))?;
+    {
+        let mut segments = url.path_segments_mut().map_err(|_| {
+            UpdateError::InvalidManifest("invalid raw GitHub URL base".into())
+        })?;
+        segments.pop_if_empty();
+        for segment in repository.split('/').chain(std::iter::once(commit)) {
+            segments.push(segment);
+        }
+        for segment in path.split('/') {
+            if segment.is_empty() || segment == "." || segment == ".." || segment.contains('%') {
+                return Err(UpdateError::InvalidManifest(
+                    "invalid Premade Dockerfile path component".into(),
+                ));
+            }
+            segments.push(segment);
+        }
+    }
+
+    let expected_prefix = format!("/{repository}/{commit}/");
+    if url.scheme() != "https"
+        || url.host_str() != Some("raw.githubusercontent.com")
+        || !url.path().starts_with(&expected_prefix)
+    {
+        return Err(UpdateError::InvalidManifest(
+            "constructed Premade Dockerfile URL lost its immutable repository/commit prefix"
+                .into(),
+        ));
+    }
+    Ok(url)
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -151,11 +197,8 @@ pub fn fetch_premade_runner_dockerfile(source: &PremadeDockerfile) -> Result<Str
     } else {
         resolve_premade_branch_head(&source.repository, &source.reference)?
     };
-    let url = format!(
-        "https://raw.githubusercontent.com/{}/{}/{}",
-        source.repository, commit, source.path
-    );
-    validate_https_url(&url)?;
+    let url = premade_dockerfile_url(&source.repository, &commit, &source.path)?;
+    validate_https_url(url.as_str())?;
     let content = http_client()?.get(url).send()?.error_for_status()?.text()?;
     if content.trim().is_empty() {
         return Err(UpdateError::InvalidManifest(

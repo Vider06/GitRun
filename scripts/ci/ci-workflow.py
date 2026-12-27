@@ -365,6 +365,17 @@ def security_regression():
             ],
         ),
         (
+            "GTUU signed runner-image digest pinning regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "gtuu_startup::runner_image_pinning_tests",
+            ],
+        ),
+        (
             "Scheduler DockRegistry regression tests",
             [
                 "cargo",

@@ -31,15 +31,16 @@ fn command_exists(program:&str)->bool{
  Command::new("sh").args(["-c","command -v \"$1\" >/dev/null 2>&1","sh",program]).status().is_ok_and(|s|s.success())
 }
 pub fn inspect(root:&Path)->Status{
- let root_s=root.to_str().unwrap_or("/var/lib/gitrun");
- let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root_s]).unwrap_or_else(|e|format!("unknown ({e})"));
+ let target=root.ancestors().find(|candidate|candidate.exists()).unwrap_or(Path::new("/"));
+ let target_s=target.to_str().unwrap_or("/");
+ let fs=output("findmnt",&["-n","-o","FSTYPE","--target",target_s]).unwrap_or_else(|e|format!("unknown ({e})"));
  let xfs_quota_tool=command_exists("xfs_quota");
  let btrfs_tool=command_exists("btrfs");
  let quota_enabled=match fs.as_str(){
-  "xfs" if xfs_quota_tool=>output("xfs_quota",&["-x","-c","state -p",root_s]).is_ok_and(|report|{
+  "xfs" if xfs_quota_tool=>output("xfs_quota",&["-x","-c","state -p",target_s]).is_ok_and(|report|{
    let lower=report.to_ascii_lowercase();lower.contains("accounting: on")&&lower.contains("enforcement: on")
   }),
-  "btrfs" if btrfs_tool=>output("btrfs",&["quota","status",root_s]).is_ok_and(|report|report.to_ascii_lowercase().contains("status: on")),
+  "btrfs" if btrfs_tool=>output("btrfs",&["quota","status",target_s]).is_ok_and(|report|report.to_ascii_lowercase().contains("status: on")),
   _=>false,
  };
  let supported=matches!(fs.as_str(),"xfs"|"btrfs")&&quota_enabled;
@@ -193,6 +194,8 @@ pub fn cleanup(backend:Backend,path:&Path)->Result<(),String>{
 pub fn cleanup_orphans(root:&Path,live_names:&std::collections::HashSet<String>)->Result<usize,String>{
  if !cfg!(target_os="linux"){return Ok(0);}
  if !root.exists(){return Ok(0);}
+ let meta=std::fs::symlink_metadata(root).map_err(|e|e.to_string())?;
+ if meta.file_type().is_symlink()||!meta.is_dir(){return Err("runner storage root must be a real directory".into());}
  let root=root.canonicalize().map_err(|e|format!("canonicalize runner storage root: {e}"))?;
  let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 root")?])?;
  let backend=match fs.as_str(){"xfs"=>Backend::Xfs,"btrfs"=>Backend::Btrfs,_=>return Err(format!("refusing orphan cleanup on unsupported filesystem {fs}"))};
@@ -212,10 +215,29 @@ pub fn cleanup_orphans(root:&Path,live_names:&std::collections::HashSet<String>)
 }
 
 pub fn cleanup_registered(root:&Path,name:&str)->Result<(),String>{
- let name=safe_name(name)?;let root=root.canonicalize().map_err(|e|format!("canonicalize runner storage root: {e}"))?;
- let path=root.join(&name);if !path.exists(){return Ok(());}
+ let name=safe_name(name)?;
+ if !root.exists(){return Ok(());}
+ let meta=std::fs::symlink_metadata(root).map_err(|e|e.to_string())?;
+ if meta.file_type().is_symlink()||!meta.is_dir(){return Err("runner storage root must be a real directory".into());}
+ let root=root.canonicalize().map_err(|e|format!("canonicalize runner storage root: {e}"))?;
+ let path=root.join(&name);
  let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 root")?])?;
  let backend=match fs.as_str(){"xfs"=>Backend::Xfs,"btrfs"=>Backend::Btrfs,_=>return Err(format!("refusing cleanup on unexpected filesystem {fs}"))};
+ if !path.exists(){
+  match backend{
+   Backend::Xfs=>{
+    let id=qgroup_id(&name);let project=format!("gitrun-{id}");
+    if let Ok(mount)=mountpoint(&root){if let Some(mount_s)=mount.to_str(){let _=output("xfs_quota",&["-x","-c",&format!("project -C {project}"),mount_s]);}}
+    remove_registry_entry(Path::new("/etc/projects"),&format!("{id}:"))?;
+    remove_registry_entry(Path::new("/etc/projid"),&format!("{project}:"))?;
+   },
+   Backend::Btrfs=>{
+    let qgroup=format!("1/{}",qgroup_id(&name));
+    let _=output("btrfs",&["qgroup","destroy",&qgroup,root.to_str().ok_or("non-UTF8 root")?]);
+   }
+  }
+  return Ok(());
+ }
  cleanup(backend,&path)
 }
 

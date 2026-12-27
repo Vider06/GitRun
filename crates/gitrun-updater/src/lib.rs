@@ -2020,6 +2020,36 @@ fn atomic_replace_installed_file(
 }
 
 #[cfg(not(any(kani, verus)))]
+fn create_private_new_file(path: &Path) -> Result<fs::File, io::Error> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Kernel applies this mode when creating the inode, before writes.
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    options.open(path)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn set_open_file_mode(file: &fs::File, mode: u32) -> Result<(), io::Error> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: file owns a valid descriptor for this call.
+        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, mode);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn atomic_write_installed_file(
     destination: &Path,
     content: &[u8],
@@ -2043,15 +2073,12 @@ pub fn atomic_write_installed_file(
     fs::create_dir_all(parent)?;
     let temp = temporary_sibling(destination, ".gitrun-update");
     let result = (|| -> Result<(), UpdateError> {
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        output.write_all(content)?;
+        let mut output = create_private_new_file(&temp)?;
         if let Some(metadata) = destination_metadata.as_ref() {
             copy_file_owner(&output, metadata)?;
         }
-        set_file_mode(&temp, mode)?;
+        output.write_all(content)?;
+        set_open_file_mode(&output, mode)?;
         output.sync_all()?;
         drop(output);
         replace_temp_file(&temp, destination)?;
@@ -2112,13 +2139,10 @@ fn copy_file_durable(source: &Path, destination: &Path) -> Result<(), UpdateErro
         )));
     }
     let mut input = fs::File::open(source)?;
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    io::copy(&mut input, &mut output)?;
+    let mut output = create_private_new_file(destination)?;
     copy_file_owner(&output, &metadata)?;
-    copy_permissions(&metadata, destination)?;
+    io::copy(&mut input, &mut output)?;
+    set_open_file_mode(&output, metadata.permissions().mode() & 0o7777)?;
     output.sync_all()?;
     drop(output);
     sync_parent_directory(destination)?;

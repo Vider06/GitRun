@@ -225,7 +225,7 @@ The example environment file is [config/config.example.env](config/config.exampl
 | `GITRUN_LOG_DIR`                         | Runtime logs                                                        |
 | `GITRUN_VAULT_DIR`                       | GitVault storage                                                    |
 | `GITRUN_RUNNER_IMAGE`                    | Default runner image                                                |
-| `GITRUN_RUNNER_HOME_BACKEND`             | Bounded per-runner tmpfs home; unquotaed Docker volumes are rejected |
+| `GITRUN_RUNNER_HOME_BACKEND`             | `tmpfs`, XFS project quota, or Btrfs subvolume qgroup quota |
 | `GITRUN_RUNNER_ROOTFS_READ_ONLY`         | Read-only Linux runner root filesystem; enabled by default          |
 | `GITRUN_RUNNER_WINDOWS_HYPERV_ISOLATION` | Hyper-V isolation for Windows runner containers; enabled by default |
 | `GITRUN_RUNNER_NETWORK`                  | Dedicated network for managed Linux runners                         |

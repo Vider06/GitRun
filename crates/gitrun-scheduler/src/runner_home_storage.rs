@@ -20,7 +20,7 @@ pub fn parse_size(raw:&str)->Result<u64,String>{
  n.checked_mul(factor).filter(|v|*v>0).ok_or_else(||"runner-home size overflows or is zero".into())
 }
 fn safe_name(name:&str)->Result<String,String>{
- if name.is_empty() || name.len()>120 || !name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){return Err("runner storage name contains unsupported characters".into());}
+ if name.is_empty() || name=="." || name==".." || name.len()>120 || !name.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){return Err("runner storage name contains unsupported characters".into());}
  Ok(name.to_owned())
 }
 fn mountpoint(path:&Path)->Result<PathBuf,String>{
@@ -86,12 +86,14 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
    let projects=Path::new("/etc/projects"); let projids=Path::new("/etc/projid");
    let project_line=format!("{id}:{path_s}");
    let projid_line=format!("{project}:{id}");
-   append_registry(projects,&project_line)?; append_registry(projids,&projid_line)?;
+   append_registry(projects,&project_line)?; if let Err(error)=append_registry(projids,&projid_line){let _=remove_registry_entry(projects,&format!("{id}:"));let _=std::fs::remove_dir(&path);return Err(error);}
    let mount_s=root_mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
-   let setup=(||{output("xfs_quota",&["-x","-c",&format!("project -s {project}"),"-c",&format!("limit -p bhard={bytes} {project}"),mount_s])?;let report=output("xfs_quota",&["-x","-c",&format!("quota -p {project}"),mount_s])?;if !report.contains(&bytes.to_string()) && !report.contains(&format!("{}K",bytes/1024)){return Err("XFS project quota limit could not be verified from quota report".into());}Ok(())})();
-   if let Err(e)=setup{let _=std::fs::remove_dir(&path);return Err(e);}
+   let setup=(||{output("xfs_quota",&["-x","-c",&format!("project -s {project}"),"-c",&format!("limit -p bhard={bytes} {project}"),mount_s])?;let report=output("xfs_quota",&["-x","-c","report -p -n -b",mount_s])?;let id_text=id.to_string();let row=report.lines().find(|line|line.split_whitespace().next()==Some(id_text.as_str())).ok_or("XFS project is absent from quota report")?;let fields:Vec<&str>=row.split_whitespace().collect();let hard_kib=fields.get(3).ok_or("XFS quota report omitted the hard block limit")?.parse::<u64>().map_err(|_|"XFS hard quota report is not numeric")?;if hard_kib.checked_mul(1024)!=Some(bytes){return Err("XFS hard quota does not match the requested byte limit".into());}Ok(())})();
+   if let Err(e)=setup{let _=remove_registry_entry(projects,&format!("{id}:"));let _=remove_registry_entry(projids,&format!("{project}:"));let _=std::fs::remove_dir(&path);return Err(e);}
   }
  }
+ output("chown",&["1000:1000",path.to_str().ok_or("non-UTF8 runner path")?])?;
+ output("chmod",&["0700",path.to_str().ok_or("non-UTF8 runner path")?])?;
  Ok(path)
 }
 fn with_registry_lock<T>(f:impl FnOnce()->Result<T,String>)->Result<T,String>{

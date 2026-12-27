@@ -78,12 +78,11 @@ pub struct Config {
     /// Critical filesystem utilization percentage at which new runner creation pauses.
     pub resource_pressure_disk_percent: u8,
     /// Size of the runner's home directory (registration state, diagnostics,
-    /// job checkouts), enforced by the bounded tmpfs mount. Needs headroom for
-    /// a real checkout + build, not just scratch space.
+    /// job checkouts), enforced by the selected backend (tmpfs, XFS or Btrfs).
+    /// Needs headroom for a real checkout + build, not just scratch space.
     pub runner_home_size: String,
-    /// Runner-home backend. Only `"tmpfs"` is currently supported because
-    /// Docker's local named-volume driver cannot enforce a per-runner quota.
-    /// `"volume"` is rejected until a quota-capable disk backend exists.
+    /// Runner-home backend: bounded `tmpfs`, XFS project quota, or Btrfs
+    /// subvolume qgroup quota. Unbounded Docker named volumes are rejected.
     pub runner_home_backend: String,
     /// Mount the runner container root filesystem read-only. This is the
     /// default sandbox posture; disabling it requires the explicit unsafe

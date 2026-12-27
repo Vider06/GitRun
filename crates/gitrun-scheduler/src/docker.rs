@@ -2404,6 +2404,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         format!("gitrun.repo={}", spec.repo),
         "--label".into(),
         "gitrun.managed=true".into(),
+        "--label".into(),
         format!("gitrun.runner_home_backend={}", match spec.home_backend { RunnerHomeBackend::Tmpfs => "tmpfs", RunnerHomeBackend::Xfs => "xfs", RunnerHomeBackend::Btrfs => "btrfs", RunnerHomeBackend::Volume => "volume" }),
         "--label".into(),
         format!("gitrun.permanent={}", spec.permanent),

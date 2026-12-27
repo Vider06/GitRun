@@ -74,7 +74,10 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
    let setup=(||{
     let root_s=root.to_str().ok_or("non-UTF8 root")?;
     let path_s=path.to_str().ok_or("non-UTF8 runner path")?;
-    output("btrfs",&["quota","enable",root_s])?;
+    if let Err(enable_error)=output("btrfs",&["quota","enable",root_s]) {
+     let already_enabled=output("btrfs",&["quota","status",root_s]).is_ok_and(|status|status.to_ascii_lowercase().contains("status: on"));
+     if !already_enabled{return Err(format!("enable Btrfs qgroup quotas: {enable_error}"));}
+    }
     let subvol_id=output("btrfs",&["inspect-internal","rootid",path_s])?.trim().parse::<u64>().map_err(|_|"invalid Btrfs subvolume ID")?;
     let qgroup=format!("1/{}",qgroup_id(&name));
     let existing=output("btrfs",&["qgroup","show","--raw",root_s])?;

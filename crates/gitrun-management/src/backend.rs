@@ -3490,11 +3490,13 @@ fn get_runner_home_storage_status() -> Result<serde_json::Value, String> {
     let supported = match configured_backend.as_str() {
         "tmpfs" => true,
         "xfs" => filesystem == "xfs" && status.quota_enabled,
-        "btrfs" => filesystem == "btrfs" && status.quota_enabled,
+        "btrfs" => filesystem == "btrfs" && status.btrfs_tool,
         _ => false,
     };
     let detail = if configured_backend == "tmpfs" {
         "tmpfs runner homes are bounded by the container memory limit; disk quota support is not required".to_owned()
+    } else if configured_backend == "btrfs" && supported && !status.quota_enabled {
+        "Btrfs detected; GitRun enables qgroup quotas automatically when provisioning the first runner".to_owned()
     } else {
         status.detail.clone()
     };

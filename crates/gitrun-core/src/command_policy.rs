@@ -378,11 +378,33 @@ pub struct CommandPolicy {
 
 #[cfg(not(any(kani, verus)))]
 impl CommandPolicy {
+    /// Evaluate a conventional command string whose first token is the
+    /// executable and whose remaining tokens are its operational arguments.
+    /// Callers that already have an argv vector should use
+    /// `evaluate_invocation` instead of reconstructing this representation.
     pub fn evaluate(&self, command: &str) -> Decision {
-        // Blacklists intentionally ignore ASCII case; allowlists authorize the
-        // exact executable and argv bytes that the case-sensitive program sees.
-        let blacklist_command = normalize_command(command);
-        let whitelist_command = normalize_command_whitespace(command);
+        let tokens = normalize_command_whitespace(command)
+            .split(' ')
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let Some(executable) = tokens.first() else {
+            return self.evaluate_invocation("", &[]);
+        };
+        self.evaluate_invocation(executable, &tokens[1..])
+    }
+
+    /// Evaluate one exec operation without flattening executable identity,
+    /// argv[0], and operational arguments into an ambiguous command string.
+    /// `executable` comes from the exec pathname; `arguments` contains only
+    /// argv[1..]. In particular, tracee-controlled argv[0] is never consulted
+    /// for whitelist authorization.
+    pub fn evaluate_invocation(&self, executable: &str, arguments: &[String]) -> Decision {
+        let command = std::iter::once(executable)
+            .chain(arguments.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let blacklist_command = normalize_command(&command);
 
         if let Some(pattern) = self.baseline_blacklist.matches(&blacklist_command) {
             return Decision::Denied {
@@ -395,11 +417,9 @@ impl CommandPolicy {
             };
         }
         if self.user_whitelist.enabled {
-            let allowed = self
-                .user_whitelist
-                .patterns
-                .iter()
-                .any(|pattern| whitelist_pattern_matches(pattern, &whitelist_command));
+            let allowed = self.user_whitelist.patterns.iter().any(|pattern| {
+                whitelist_invocation_matches(pattern, executable, arguments)
+            });
             if !allowed {
                 return Decision::Denied {
                     reason: "command not present in whitelist".into(),
@@ -512,54 +532,34 @@ fn whitelist_executable_name(executable: &str) -> Option<&str> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn whitelist_pattern_matches(pattern: &str, command_normalized: &str) -> bool {
+fn whitelist_invocation_matches(
+    pattern: &str,
+    executable: &str,
+    arguments: &[String],
+) -> bool {
     let pattern = normalize_command_whitespace(pattern);
     if pattern.is_empty() {
         return false;
     }
 
     let pattern_tokens = pattern.split(' ').collect::<Vec<_>>();
-    let command_tokens = command_normalized.split(' ').collect::<Vec<_>>();
-
-    // A single-token whitelist entry authorizes the executable only.
-    // Searching every argument would let an unrelated command smuggle an
-    // allowed word later in argv (for example, `python evil.py cargo`).
-    // Wrapper commands must be explicitly allowlisted as the executable.
-    if pattern_tokens.len() == 1 {
-        let Some(executable) = command_tokens.first() else {
-            return false;
-        };
-        return whitelist_executable_name(executable) == Some(pattern_tokens[0]);
-    }
-
-    let Some(command_executable) = command_tokens.first() else {
-        return false;
-    };
-    let Some(executable_name) = whitelist_executable_name(command_executable) else {
+    let Some(executable_name) = whitelist_executable_name(executable) else {
         return false;
     };
     if executable_name != pattern_tokens[0] {
         return false;
     }
 
-    // The GSR supervisor formats execve as path, argv[0], argv[1..], so
-    // argv[0] commonly duplicates the executable. Direct callers/tests may
-    // provide the conventional executable, argv[1..] form instead.
-    let args_start = if command_tokens
-        .get(1)
-        .and_then(|token| whitelist_executable_name(token))
-        .is_some_and(|token| token == executable_name)
-    {
-        2
-    } else {
-        1
-    };
-
+    // The executable path is authoritative. argv[0] is deliberately absent
+    // from this interface; only actual operational arguments are compared.
     let expected_args = &pattern_tokens[1..];
-    let actual_args = command_tokens.get(args_start..).unwrap_or_default();
-    actual_args.starts_with(expected_args)
+    arguments.len() >= expected_args.len()
+        && arguments
+            .iter()
+            .take(expected_args.len())
+            .map(String::as_str)
+            .eq(expected_args.iter().copied())
 }
-
 /// Our shipped baseline: commands/patterns with essentially no legitimate
 /// use inside a CI job container, chosen to cover the vectors most
 /// commonly seen in self-hosted-runner compromise write-ups — privilege

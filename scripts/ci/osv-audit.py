@@ -10,22 +10,29 @@ import urllib.request
 from pathlib import Path
 
 VERSION = "2.6.0"
-SHA256 = "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108"
 URL = f"https://github.com/google/osv-scanner/releases/download/v{VERSION}/osv-scanner_linux_amd64"
+CHECKSUM_FILE = Path(__file__).resolve().parents[2] / "verification/osv-scanner-linux-amd64.sha256"
+
+def expected_checksum() -> str:
+    fields = CHECKSUM_FILE.read_text(encoding="ascii").strip().split()
+    if len(fields) != 2 or fields[1] != "osv-scanner_linux_amd64" or not re.fullmatch(r"[0-9a-f]{64}", fields[0]):
+        raise RuntimeError("OSV-Scanner checksum manifest is malformed")
+    return fields[0]
 
 def main() -> int:
+    checksum = expected_checksum()
     cache = Path.home() / ".cache/osv-scanner" / f"v{VERSION}"
     cache.mkdir(parents=True, exist_ok=True)
     binary = cache / "osv-scanner"
     digest = hashlib.sha256(binary.read_bytes()).hexdigest() if binary.is_file() else ""
-    if not binary.is_file() or not os.access(binary, os.X_OK) or digest != SHA256:
+    if not binary.is_file() or not os.access(binary, os.X_OK) or digest != checksum:
         temporary = cache / f"osv-scanner.{os.getpid()}.tmp"
         try:
             print(f"Downloading OSV-Scanner {VERSION}", flush=True)
             urllib.request.urlretrieve(URL, temporary)
             actual = hashlib.sha256(temporary.read_bytes()).hexdigest()
-            if actual != SHA256:
-                raise RuntimeError(f"checksum mismatch: expected {SHA256}, got {actual}")
+            if actual != checksum:
+                raise RuntimeError(f"checksum mismatch: expected {checksum}, got {actual}")
             temporary.chmod(0o755)
             temporary.replace(binary)
         finally:

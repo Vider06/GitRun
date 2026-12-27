@@ -1820,7 +1820,7 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
                     .trim_start_matches('/')
                     .to_owned(),
             ),
-            _ => Some(name_or_id.to_owned()),
+            _ => Some(name_or_id.trim_start_matches('/').to_owned()),
         };
     // Resolve deterministic home/control volume names before removing the container.
     // Callers may pass an immutable container ID, so deriving volume names
@@ -1904,7 +1904,7 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
         }
     }
 
-    // Best-effort for disk-backed runner-home volumes. Harmless for tmpfs homes.
+    // Remove legacy named home volumes left by older runner configurations.
     if let Some(volume) = home_volume {
         let output = run_on(host, &["volume", "rm", "-f", &volume])?;
         if !output.status.success() {
@@ -2529,7 +2529,9 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
                 ]);
             }
             RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs => {
-                let path = runner_home_path.as_ref().expect("quota storage provisioned above");
+                let path = runner_home_path
+                    .as_ref()
+                    .expect("quota storage provisioned above");
                 args.extend([
                     "--mount".into(),
                     format!(
@@ -2539,7 +2541,10 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
                 ]);
             }
             RunnerHomeBackend::Volume => {
-                return Err(DockerError::Command("unbounded Docker named-volume runner homes are disabled; choose tmpfs, xfs or btrfs".into()));
+                return Err(DockerError::Command(
+                    "unbounded Docker named-volume runner homes are disabled; choose tmpfs, xfs or btrfs"
+                        .into(),
+                ));
             }
         }
         args.extend([

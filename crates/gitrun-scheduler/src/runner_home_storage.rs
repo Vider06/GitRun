@@ -208,7 +208,6 @@ pub fn cleanup_orphans(root:&Path,live_names:&std::collections::HashSet<String>)
  let backend=match fs.as_str(){"xfs"=>Backend::Xfs,"btrfs"=>Backend::Btrfs,_=>return Err(format!("refusing orphan cleanup on unsupported filesystem {fs}"))};
  let mut removed=0usize;
  for entry in entries {
-  let entry=entry.map_err(|e|format!("read runner storage entry: {e}"))?;
   let file_type=entry.file_type().map_err(|e|e.to_string())?;
   if !file_type.is_dir() || file_type.is_symlink(){continue;}
   let Some(name)=entry.file_name().to_str().map(str::to_owned) else {continue;};

@@ -424,6 +424,28 @@ def security_regression():
             ],
         ),
         (
+            "Runner privileged bootstrap PATH regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "runner_entrypoint_uses_trusted_path",
+            ],
+        ),
+        (
+            "Workbench toolchain ownership regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "workbench_toolchains_are_root_owned",
+            ],
+        ),
+        (
             "Updater atomic restore private-file regression tests",
             [
                 "cargo",

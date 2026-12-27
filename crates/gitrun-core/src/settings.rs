@@ -511,6 +511,26 @@ impl MountPolicy {
             let rule_source = configured_source
                 .canonicalize()
                 .map_err(|error| format!("cannot resolve configured mount rule source: {error}"))?;
+            // A directory bind exposes its entire subtree, not only the
+            // selected root. Do not let a broad ancestor allow bypass a
+            // restrictive rule attached to any path inside that subtree.
+            let rule_is_mount_descendant =
+                rule_source != canonical_source && rule_source.starts_with(&canonical_source);
+            if rule_is_mount_descendant {
+                if !rule.allow {
+                    return Err(format!(
+                        "mount source contains a descendant path denied by an explicit rule for {}",
+                        rule_source.display()
+                    ));
+                }
+                if rule.read_only && !requested_read_only {
+                    return Err(format!(
+                        "mount source contains a read-only descendant rule for {}",
+                        rule_source.display()
+                    ));
+                }
+            }
+
             let exact = canonical_source == rule_source;
             let descendant = rule.recursive
                 && canonical_source != rule_source
@@ -718,6 +738,79 @@ mod tests {
         };
         assert!(policy
             .authorize_source(&dir.join("private/file.txt"), true)
+            .is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn directory_mount_rejects_denied_descendant_rules() {
+        let dir = std::env::temp_dir().join(format!(
+            "gitrun-mount-descendant-deny-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("private")).unwrap();
+        fs::write(dir.join("private/secret.txt"), "secret").unwrap();
+        let policy = MountPolicy {
+            enabled: true,
+            rules: vec![
+                MountRule {
+                    source: dir.to_string_lossy().into_owned(),
+                    recursive: true,
+                    read_only: false,
+                    allow: true,
+                },
+                MountRule {
+                    source: dir.join("private").to_string_lossy().into_owned(),
+                    recursive: true,
+                    read_only: false,
+                    allow: false,
+                },
+            ],
+        };
+
+        assert!(policy.authorize_source(&dir, false).is_err());
+        assert!(policy.authorize_source(&dir, true).is_err());
+        // Direct access to the denied subtree remains denied as before.
+        assert!(policy
+            .authorize_source(&dir.join("private/secret.txt"), true)
+            .is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writable_directory_mount_rejects_read_only_descendant_rules() {
+        let dir = std::env::temp_dir().join(format!(
+            "gitrun-mount-descendant-read-only-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("protected")).unwrap();
+        fs::write(dir.join("protected/config.toml"), "protected").unwrap();
+        let policy = MountPolicy {
+            enabled: true,
+            rules: vec![
+                MountRule {
+                    source: dir.to_string_lossy().into_owned(),
+                    recursive: true,
+                    read_only: false,
+                    allow: true,
+                },
+                MountRule {
+                    source: dir.join("protected").to_string_lossy().into_owned(),
+                    recursive: true,
+                    read_only: true,
+                    allow: true,
+                },
+            ],
+        };
+
+        assert!(policy.authorize_source(&dir, false).is_err());
+        // A read-only whole-directory mount preserves the descendant policy.
+        assert!(policy.authorize_source(&dir, true).is_ok());
+        // Direct writable access to the protected subtree is still denied.
+        assert!(policy
+            .authorize_source(&dir.join("protected/config.toml"), false)
             .is_err());
         let _ = fs::remove_dir_all(&dir);
     }

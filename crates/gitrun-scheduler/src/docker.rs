@@ -1964,9 +1964,9 @@ pub struct RunnerSpec<'a> {
     pub docker_socket_gid: &'a str,
     /// Size string (e.g. "8g") enforced by the runner-home tmpfs mount.
     pub runner_home_size: &'a str,
-    /// Runner-home storage backend. Only `Tmpfs` currently enforces the
-    /// configured per-runner size; disk-backed local Docker volumes are
-    /// rejected until a quota-capable backend is implemented.
+    /// Runner-home storage backend. `Tmpfs` uses the container memory limit;
+    /// XFS uses a project hard quota and Btrfs uses a per-runner qgroup limit.
+    /// Unbounded Docker named volumes are rejected.
     pub home_backend: RunnerHomeBackend,
     /// Whether the Linux container root filesystem is mounted read-only.
     /// Writable state must come through the explicit runner-home/cache/runtime

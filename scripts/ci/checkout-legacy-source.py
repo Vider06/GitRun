@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Fetch the approved historical GitRun source from its exact tag commit."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+LEGACY_TAG = "v1.8.23"
+APPROVED_COMMIT = "7dd195d9853d39754fd9ec8df67f8cdec52ff98d"
+
+
+def git(*args, cwd=None, capture=False):
+    return subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+    ).stdout.strip() if capture else subprocess.run(
+        ["git", *args], cwd=cwd, check=True, text=True
+    )
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: checkout-legacy-source.py DESTINATION")
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    if not repository or "/" not in repository:
+        raise RuntimeError("GITHUB_REPOSITORY is missing or invalid")
+    destination = Path(sys.argv[1]).resolve()
+    if destination.exists():
+        raise RuntimeError("Legacy checkout destination already exists: " + str(destination))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "--quiet", str(destination)], check=True)
+    git("remote", "add", "origin", f"https://github.com/{repository}.git", cwd=destination)
+    git(
+        "fetch",
+        "--quiet",
+        "--depth",
+        "1",
+        "origin",
+        f"refs/tags/{LEGACY_TAG}:refs/tags/{LEGACY_TAG}",
+        cwd=destination,
+    )
+    resolved = git(
+        "rev-parse", f"refs/tags/{LEGACY_TAG}^{{commit}}", cwd=destination, capture=True
+    )
+    if resolved != APPROVED_COMMIT:
+        raise RuntimeError(
+            f"Legacy tag {LEGACY_TAG} resolved to unexpected commit {resolved}; "
+            f"expected {APPROVED_COMMIT}"
+        )
+    git("checkout", "--quiet", "--detach", APPROVED_COMMIT, cwd=destination)
+    head = git("rev-parse", "HEAD", cwd=destination, capture=True)
+    if head != APPROVED_COMMIT:
+        raise RuntimeError(f"Legacy checkout HEAD mismatch: {head}")
+
+
+if __name__ == "__main__":
+    main()

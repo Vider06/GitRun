@@ -530,14 +530,8 @@ def migration_checkout():
     shutil.rmtree(dest, ignore_errors=True)
     run(
         [
-            "git",
-            "clone",
-            "--quiet",
-            "--depth",
-            "1",
-            "--branch",
-            "v1.8.23",
-            f"https://github.com/{os.environ['GITHUB_REPOSITORY']}.git",
+            sys.executable,
+            str(ROOT / "scripts/ci/checkout-legacy-source.py"),
             str(dest),
         ]
     )

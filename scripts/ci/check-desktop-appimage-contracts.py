@@ -65,7 +65,10 @@ def main() -> int:
         errors.append(
             "shared Tauri icon normalization must make generated PNGs world-readable"
         )
-    if "os.chmod(tmp, 0o644)" not in ci_orchestrator or "normalize-tauri-icons" not in ci:
+    if (
+        "os.chmod(tmp, 0o644)" not in ci_orchestrator
+        or "normalize-tauri-icons" not in ci
+    ):
         errors.append(
             "ARM64 Tauri icon normalization must make generated PNGs world-readable"
         )

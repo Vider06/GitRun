@@ -853,11 +853,21 @@ if ($bad -gt 0) { exit 1 }
 """
     env = os.environ.copy()
     env["GITRUN_POWERSHELL_FILES"] = json.dumps(files)
-    script_path = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "gitrun-powershell-parse.ps1"
+    script_path = (
+        Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()))
+        / "gitrun-powershell-parse.ps1"
+    )
     script_path.write_text(script, encoding="utf-8")
     try:
         p = subprocess.run(
-            [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script_path)],
+            [
+                pwsh,
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                str(script_path),
+            ],
             cwd=ROOT,
             env=env,
             text=True,

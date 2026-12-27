@@ -44,7 +44,9 @@ class CacheNoteTests(unittest.TestCase):
             report = root / "caches.tsv"
             with patch.dict(os.environ, {"CI_CACHES": str(report)}):
                 CI.cache_note("registry", "primary", "partial", [first, second])
-            self.assertIn("registry\tpartial\t0.0 MB", report.read_text(encoding="utf-8"))
+            self.assertIn(
+                "registry\tpartial\t0.0 MB", report.read_text(encoding="utf-8")
+            )
 
 
 class ArchiveMemberTests(unittest.TestCase):

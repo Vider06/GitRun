@@ -149,9 +149,7 @@ def vendor_bundle_notice_lines(source_lines: list[str]) -> dict[str, int]:
     """Resolve two reviewed notices in the pinned third-party generated bundle."""
     found = {
         name: [
-            index
-            for index, line in enumerate(source_lines, start=1)
-            if anchor in line
+            index for index, line in enumerate(source_lines, start=1) if anchor in line
         ]
         for name, anchor in VENDOR_BUNDLE_ANCHORS.items()
     }
@@ -259,9 +257,7 @@ def main() -> None:
                         )
                     )
     print(f"DevSkim release.yml findings before filtering: {release_findings}")
-    removed = filter_sarif(
-        data, allowed_release_lines, allowed_vendor_lines
-    )
+    removed = filter_sarif(data, allowed_release_lines, allowed_vendor_lines)
     if removed:
         # DevSkim's container may create a root-owned, read-only SARIF file.
         # Write a sibling file then atomically replace its directory entry.

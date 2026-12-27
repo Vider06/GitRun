@@ -1378,9 +1378,7 @@ def docker_tools():
         buildx_url = "https://github.com/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-amd64"
         buildx_sha = pinned_checksum("docker_buildx_x64")
         hadolint_url = "https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64"
-        hadolint_sha = (
-            pinned_checksum("hadolint_x64")
-        )
+        hadolint_sha = pinned_checksum("hadolint_x64")
     elif arch == "arm64":
         dk = "aarch64"
         compose_url = "https://github.com/docker/compose/releases/download/v5.5.1/docker-compose-linux-aarch64"
@@ -1388,9 +1386,7 @@ def docker_tools():
         buildx_url = "https://github.com/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-arm64"
         buildx_sha = pinned_checksum("docker_buildx_arm64")
         hadolint_url = "https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-arm64"
-        hadolint_sha = (
-            pinned_checksum("hadolint_arm64")
-        )
+        hadolint_sha = pinned_checksum("hadolint_arm64")
     else:
         raise RuntimeError("unsupported Docker tools architecture: " + arch)
     cache_note(

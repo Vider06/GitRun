@@ -389,15 +389,12 @@ def act_dry_run():
  if arch not in assets:raise RuntimeError("unsupported act architecture: "+arch)
  executable=ensure_pinned_tool("act","0.2.99",*assets[arch],"archive","act")
  run([str(executable),"--version"])
- repository=os.getenv("GITHUB_REPOSITORY","Vider06/GitRun")
- sha=os.getenv("GITHUB_SHA","0"*40)
- event={"action":"opened","number":224,"repository":{"full_name":repository},"pull_request":{"number":224,"head":{"ref":"act-dry-run","sha":sha,"repo":{"full_name":repository}},"base":{"ref":"main","sha":sha}}}
- with tempfile.TemporaryDirectory(prefix="gitrun-act-") as directory:
-  event_path=Path(directory)/"pull_request.json"
-  event_path.write_text(json.dumps(event),encoding="utf-8")
-  args=[str(executable),"-n","pull_request","-W",".github/workflows/ci.yml","--eventpath",str(event_path),"--var","GITRUN_RUNNER_MODE=github-hosted","--var","GITRUN_CI_FULL_RUN=true"]
-  if not run_logged("act GitHub Actions planning-only dry run",args):raise SystemExit(1)
-
+ event_path=Path(os.environ["GITHUB_EVENT_PATH"])
+ event_name=os.getenv("GITHUB_EVENT_NAME","")
+ if not event_path.is_file():raise RuntimeError("GitHub event payload is unavailable for act dry-run")
+ if event_name not in ("pull_request","push","workflow_dispatch"):raise RuntimeError("unsupported GitHub event for act dry-run: "+event_name)
+ args=[str(executable),"-n",event_name,"-W",".github/workflows/ci.yml","--eventpath",str(event_path),"--var","GITRUN_RUNNER_MODE=github-hosted","--var","GITRUN_CI_FULL_RUN=true"]
+ if not run_logged("act GitHub Actions planning-only dry run ("+event_name+")",args):raise SystemExit(1)
 def actionlint():
  arch=os.getenv("RUNNER_ARCH","X64").lower()
  assets={"x64":("https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz","8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),"arm64":("https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz","325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6")}

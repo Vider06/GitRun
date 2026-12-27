@@ -129,6 +129,14 @@ def install(src, dst, mode):
     dst.chmod(mode)
 
 
+def packaging_script(name):
+    """Return an absolute, validated path for an nFPM maintainer script."""
+    path = (ROOT / "packaging" / name).resolve()
+    if not path.is_file():
+        raise RuntimeError("Required packaging script is missing: " + str(path))
+    return str(path)
+
+
 def archive_has_entry(listing, name):
     """Match archive entries whether tar prints a root name with './' or not."""
     return any(
@@ -299,8 +307,8 @@ def server_build():
         + unit_contents
         + init_contents,
         "depends": [base_dep],
-        "scripts": {"preremove": "packaging/apk-pre-remove"},
-        "apk": {"scripts": {"postupgrade": "packaging/apk-post-upgrade"}},
+        "scripts": {"preremove": packaging_script("apk-pre-remove")},
+        "apk": {"scripts": {"postupgrade": packaging_script("apk-post-upgrade")}},
         "overrides": {
             "deb": {
                 "depends": ["libc6", "policykit-1"],
@@ -312,7 +320,6 @@ def server_build():
                 },
             },
             "rpm": {"depends": ["glibc", "polkit"]},
-            "apk": {"depends": ["musl"]},
             "archlinux": {"depends": ["glibc", "polkit"]},
         },
     }

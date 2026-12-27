@@ -615,11 +615,66 @@ fn stable_hash(input: &str) -> u64 {
     hash
 }
 
+#[cfg(all(not(any(kani, verus)), unix))]
+fn managed_disk_directory_at(home: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    let home_metadata = fs::symlink_metadata(home)?;
+    if !home_metadata.is_dir()
+        || home_metadata.file_type().is_symlink()
+        || home_metadata.mode() & 0o022 != 0
+    {
+        return Err(VmError::InvalidConfig(
+            "VM disk storage requires a non-writable, non-symlink service home".into(),
+        ));
+    }
+    let owner = home_metadata.uid();
+    let mut current = fs::canonicalize(home)?;
+    for (index, component) in [".local", "share", "gitrun", "vm-disks"].iter().enumerate() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if !metadata.is_dir()
+                    || metadata.file_type().is_symlink()
+                    || metadata.uid() != owner
+                    || metadata.mode() & 0o022 != 0
+                    || (index >= 2 && metadata.mode() & 0o077 != 0)
+                {
+                    return Err(VmError::InvalidConfig(format!(
+                        "VM disk storage directory is not private and service-owned: {}",
+                        current.display()
+                    )));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                builder.recursive(false).mode(0o700);
+                builder.create(&current)?;
+                fs::set_permissions(&current, fs::Permissions::from_mode(0o700))?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(current)
+}
+
+#[cfg(all(not(any(kani, verus)), unix))]
+fn managed_disk_directory() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").ok_or_else(|| {
+        VmError::InvalidConfig("VM disk storage requires HOME for the service account".into())
+    })?;
+    managed_disk_directory_at(Path::new(&home))
+}
+
+#[cfg(all(not(any(kani, verus)), not(unix)))]
+fn managed_disk_directory() -> Result<PathBuf> {
+    Err(VmError::InvalidConfig(
+        "secure managed VM disk storage is currently supported only on Unix hosts".into(),
+    ))
+}
+
 #[cfg(not(any(kani, verus)))]
-fn managed_disk_path(config: &VmConfig, extension: &str) -> PathBuf {
-    let base = Path::new(&config.base_disk_image);
-    let parent = base.parent().unwrap_or_else(|| Path::new("."));
-    let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("disk");
+fn managed_disk_path(config: &VmConfig, extension: &str) -> Result<PathBuf> {
     let safe_name = config
         .name
         .chars()
@@ -632,7 +687,9 @@ fn managed_disk_path(config: &VmConfig, extension: &str) -> PathBuf {
         })
         .collect::<String>();
     let hash = stable_hash(&config.base_disk_image);
-    parent.join(format!("{stem}-gitrun-{safe_name}-{hash:016x}.{extension}"))
+    Ok(managed_disk_directory()?.join(format!(
+        "{safe_name}-{hash:016x}.{extension}"
+    )))
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -665,12 +722,31 @@ fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
         )));
     }
 
-    if fs::symlink_metadata(clone)
-        .map(|metadata| metadata.file_type().is_symlink())
-        .unwrap_or(false)
-    {
+    let directory_metadata = fs::symlink_metadata(parent)?;
+    let clone_metadata = match fs::symlink_metadata(clone) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(unix)]
+    if let Some(metadata) = clone_metadata.as_ref() {
+        use std::os::unix::fs::MetadataExt;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.uid() != directory_metadata.uid()
+            || metadata.mode() & 0o022 != 0
+        {
+            return Err(VmError::InvalidConfig(format!(
+                "VM '{}' managed disk is not a regular, service-owned, non-writable file: {}",
+                config.name,
+                clone.display()
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    if clone_metadata.as_ref().is_some_and(|metadata| !metadata.is_file()) {
         return Err(VmError::InvalidConfig(format!(
-            "VM '{}' managed disk path is a symlink: {}",
+            "VM '{}' managed disk is not a regular file: {}",
             config.name,
             clone.display()
         )));
@@ -694,7 +770,7 @@ fn ensure_base_disk(config: &VmConfig) -> Result<()> {
 #[cfg(not(any(kani, verus)))]
 fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     ensure_base_disk(config)?;
-    let clone = managed_disk_path(config, "qcow2");
+    let clone = managed_disk_path(config, "qcow2")?;
     ensure_clone_path_safe(config, &clone)?;
     if clone.exists() {
         if !clone.is_file() {
@@ -720,13 +796,19 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         ],
         IMAGE_CLONE_TIMEOUT,
     )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
+    }
+    ensure_clone_path_safe(config, &clone)?;
     Ok((clone, true))
 }
 
 #[cfg(not(any(kani, verus)))]
 fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     ensure_base_disk(config)?;
-    let clone = managed_disk_path(config, "vdi");
+    let clone = managed_disk_path(config, "vdi")?;
     ensure_clone_path_safe(config, &clone)?;
     if clone.exists() {
         if !clone.is_file() {
@@ -751,6 +833,12 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         ],
         IMAGE_CLONE_TIMEOUT,
     )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
+    }
+    ensure_clone_path_safe(config, &clone)?;
     Ok((clone, true))
 }
 

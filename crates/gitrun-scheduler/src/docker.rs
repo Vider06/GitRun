@@ -1812,6 +1812,10 @@ pub fn rename_container(from: &str, to: &str) -> Result<()> {
 
 #[cfg(not(any(kani, verus)))]
 pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
+    let resolved_runner_name = match run_on(host, &["inspect", "-f", "{{.Name}}", name_or_id]) {
+        Ok(output) if output.status.success() => Some(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('/').to_owned()),
+        _ => None,
+    };
     // Resolve deterministic home/control volume names before removing the container.
     // Callers may pass an immutable container ID, so deriving volume names
     // from that ID would leak per-runner state.
@@ -1877,6 +1881,13 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
             } else {
                 stderr
             }));
+        }
+    }
+
+    if matches!(host, DockerHost::Local) {
+        if let Some(name) = resolved_runner_name.as_deref().filter(|name| !name.is_empty()) {
+            crate::runner_home_storage::cleanup_registered(Path::new("/var/lib/gitrun/runner-homes"), name)
+                .map_err(|error| DockerError::Command(format!("container removed but quota-backed runner-home cleanup failed: {error}")))?;
         }
     }
 
@@ -2373,6 +2384,17 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         ensure_label(spec.labels, "gitrun-ci")
     };
 
+    let mut runner_home_path: Option<PathBuf> = None;
+    if matches!(spec.home_backend, RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs) {
+        if !matches!(host, DockerHost::Local) { return Err(DockerError::Command("XFS/Btrfs quotas require the Docker daemon and quota filesystem on the same local host".into())); }
+        #[cfg(target_os = "linux")]
+        {
+            let backend = if spec.home_backend == RunnerHomeBackend::Xfs { crate::runner_home_storage::Backend::Xfs } else { crate::runner_home_storage::Backend::Btrfs };
+            runner_home_path = Some(crate::runner_home_storage::provision(backend, Path::new("/var/lib/gitrun/runner-homes"), spec.name, spec.runner_home_size).map_err(DockerError::Command)?);
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err(DockerError::Command("XFS/Btrfs runner-home quotas require Linux".into()));
+    }
     let mut args: Vec<String> = vec!["run".into(), "-d".into(), "--name".into(), spec.name.into()];
     args.extend(["--network".into(), spec.network.into()]);
     args.extend([
@@ -2382,6 +2404,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         format!("gitrun.repo={}", spec.repo),
         "--label".into(),
         "gitrun.managed=true".into(),
+        format!("gitrun.runner_home_backend={}", match spec.home_backend { RunnerHomeBackend::Tmpfs => "tmpfs", RunnerHomeBackend::Xfs => "xfs", RunnerHomeBackend::Btrfs => "btrfs", RunnerHomeBackend::Volume => "volume" }),
         "--label".into(),
         format!("gitrun.permanent={}", spec.permanent),
         "--label".into(),

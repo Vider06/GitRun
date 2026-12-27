@@ -57,7 +57,22 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
  match backend{
   Backend::Btrfs=>{
    output("btrfs",&["subvolume","create",path.to_str().ok_or("non-UTF8 runner path")?])?;
-   let setup=(||{output("btrfs",&["quota","enable",root.to_str().ok_or("non-UTF8 root")?])?;output("btrfs",&["qgroup","create",&format!("1/{}",qgroup_id(&name)),path.to_str().ok_or("non-UTF8 runner path")?])?;output("btrfs",&["qgroup","limit",&bytes.to_string(),&format!("1/{}",qgroup_id(&name)),path.to_str().ok_or("non-UTF8 runner path")?])?;let show=output("btrfs",&["qgroup","show","--raw",path.to_str().ok_or("non-UTF8 runner path")?])?;if !show.contains(&format!("1/{}",qgroup_id(&name))){return Err("Btrfs qgroup limit could not be verified".into());}Ok(())})();
+   let setup=(||{
+    let root_s=root.to_str().ok_or("non-UTF8 root")?;
+    let path_s=path.to_str().ok_or("non-UTF8 runner path")?;
+    output("btrfs",&["quota","enable",root_s])?;
+    let subvol_id=output("btrfs",&["inspect-internal","rootid",path_s])?.trim().parse::<u64>().map_err(|_|"invalid Btrfs subvolume ID")?;
+    let qgroup=format!("1/{}",qgroup_id(&name));
+    let existing=output("btrfs",&["qgroup","show","--raw",root_s])?;
+    if existing.lines().any(|line|line.split_whitespace().next()==Some(qgroup.as_str())){return Err("Btrfs qgroup ID collision; refusing to reuse existing accounting group".into());}
+    output("btrfs",&["qgroup","create",&qgroup,root_s])?;
+    output("btrfs",&["qgroup","assign",&format!("0/{subvol_id}"),&qgroup,root_s])?;
+    output("btrfs",&["qgroup","limit",&bytes.to_string(),&qgroup,root_s])?;
+    let show=output("btrfs",&["qgroup","show","--raw",root_s])?;
+    let row=show.lines().find(|line|line.split_whitespace().next()==Some(qgroup.as_str())).ok_or("Btrfs qgroup missing from accounting report")?;
+    let fields:Vec<&str>=row.split_whitespace().collect();
+    if fields.get(3).and_then(|v|v.parse::<u64>().ok())!=Some(bytes){return Err("Btrfs hard referenced-byte quota does not match the requested limit".into());}
+    Ok(())})();
    if let Err(e)=setup{let _=Command::new("btrfs").args(["subvolume","delete",path.to_str().unwrap_or("")]).status();return Err(e);}
   },
   Backend::Xfs=>{
@@ -79,18 +94,72 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
  }
  Ok(path)
 }
-fn append_registry(path:&Path,line:&str)->Result<(),String>{
- use std::io::Write;
- let mut f=std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e|format!("open {}: {e}",path.display()))?;
- writeln!(f,"{line}").map_err(|e|format!("update {}: {e}",path.display()))?;f.sync_all().map_err(|e|e.to_string())
+fn with_registry_lock<T>(f:impl FnOnce()->Result<T,String>)->Result<T,String>{
+ #[cfg(target_os="linux")] {
+  use std::os::fd::AsRawFd;
+  std::fs::create_dir_all("/run/lock").map_err(|e|e.to_string())?;
+  let lock=std::fs::OpenOptions::new().create(true).read(true).write(true).open("/run/lock/gitrun-xfs-project-registry.lock").map_err(|e|e.to_string())?;
+  if unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX)}!=0{return Err(format!("lock XFS registry: {}",std::io::Error::last_os_error()));}
+  let result=f();unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_UN);}result
+ }
+ #[cfg(not(target_os="linux"))] { f() }
 }
+fn append_registry(path:&Path,line:&str)->Result<(),String>{
+ with_registry_lock(||{
+  use std::io::Write;
+  let contents=std::fs::read_to_string(path).unwrap_or_default();
+  let key=line.split_once(':').map(|(k,_)|k).unwrap_or(line);
+  if let Some(existing)=contents.lines().find(|v|v.split_once(':').map(|(k,_)|k)==Some(key)){
+   if existing==line{return Ok(());}return Err(format!("XFS project registry collision for {key}"));
+  }
+  let mut file=std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e|format!("open {}: {e}",path.display()))?;
+  writeln!(file,"{line}").map_err(|e|format!("update {}: {e}",path.display()))?;file.sync_all().map_err(|e|e.to_string())
+ })
+}
+fn remove_registry_entry(path:&Path,prefix:&str)->Result<(),String>{
+ with_registry_lock(||{
+  let contents=std::fs::read_to_string(path).unwrap_or_default();
+  let filtered=contents.lines().filter(|line|!line.starts_with(prefix)).collect::<Vec<_>>().join("\n");
+  std::fs::write(path,if filtered.is_empty(){String::new()}else{format!("{filtered}\n")}).map_err(|e|format!("update {}: {e}",path.display()))
+ })
+}
+
 fn qgroup_id(name:&str)->u32{let mut h=2166136261u32;for b in name.bytes(){h^=u32::from(b);h=h.wrapping_mul(16777619);} (h&0x7fff_ffff).max(1)}
 pub fn cleanup(backend:Backend,path:&Path)->Result<(),String>{
  let meta=std::fs::symlink_metadata(path).map_err(|e|format!("inspect runner storage: {e}"))?;
  if meta.file_type().is_symlink()||!meta.is_dir(){return Err("refusing to clean non-directory runner storage".into());}
- match backend{Backend::Btrfs=>{output("btrfs",&["subvolume","delete",path.to_str().ok_or("non-UTF8 runner path")?])?;},Backend::Xfs=>{std::fs::remove_dir_all(path).map_err(|e|format!("remove XFS runner home: {e}"))?;}}
+ let name=safe_name(path.file_name().and_then(|v|v.to_str()).ok_or("invalid runner storage name")?)?;
+ let root=path.parent().ok_or("runner storage path has no parent")?.canonicalize().map_err(|e|e.to_string())?;
+ let canonical=path.canonicalize().map_err(|e|e.to_string())?;
+ if canonical.parent()!=Some(root.as_path()){return Err("runner storage path escaped its managed root".into());}
+ match backend{
+  Backend::Btrfs=>{
+   let root_s=root.to_str().ok_or("non-UTF8 root")?;let path_s=canonical.to_str().ok_or("non-UTF8 runner path")?;
+   let subvol=output("btrfs",&["inspect-internal","rootid",path_s])?.parse::<u64>().map_err(|_|"invalid Btrfs subvolume ID")?;
+   let qgroup=format!("1/{}",qgroup_id(&name));
+   output("btrfs",&["qgroup","remove",&format!("0/{subvol}"),&qgroup,root_s])?;
+   output("btrfs",&["subvolume","delete",path_s])?;
+   let _=output("btrfs",&["qgroup","destroy",&qgroup,root_s]);
+  },
+  Backend::Xfs=>{
+   let id=qgroup_id(&name);let project=format!("gitrun-{id}");
+   let mount=mountpoint(&root)?;let mount_s=mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
+   output("xfs_quota",&["-x","-c",&format!("project -C {project}"),mount_s])?;
+   std::fs::remove_dir_all(&canonical).map_err(|e|format!("remove XFS runner home: {e}"))?;
+   remove_registry_entry(Path::new("/etc/projects"),&format!("{id}:"))?;
+   remove_registry_entry(Path::new("/etc/projid"),&format!("{project}:"))?;
+  }
+ }
  Ok(())
 }
+pub fn cleanup_registered(root:&Path,name:&str)->Result<(),String>{
+ let name=safe_name(name)?;let root=root.canonicalize().map_err(|e|format!("canonicalize runner storage root: {e}"))?;
+ let path=root.join(&name);if !path.exists(){return Ok(());}
+ let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 root")?])?;
+ let backend=match fs.as_str(){"xfs"=>Backend::Xfs,"btrfs"=>Backend::Btrfs,_=>return Err(format!("refusing cleanup on unexpected filesystem {fs}"))};
+ cleanup(backend,&path)
+}
+
 #[cfg(test)] mod tests{
  use super::*;
  #[test] fn parses_binary_sizes(){assert_eq!(parse_size("8g").unwrap(),8*1024u64.pow(3));assert_eq!(parse_size("512m").unwrap(),512*1024*1024);}

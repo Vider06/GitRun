@@ -202,6 +202,10 @@ const RUNNER_ACTIONS: &[Action] = &[
         title: "Inspect runner-home quota storage",
         hint: "Show configured backend, detected filesystem and quota tooling availability.",
     },
+    Action {
+        title: "Configure runner-home storage",
+        hint: "Edit runner_home_backend and runner_home_size in the validated runtime configuration.",
+    },
 ];
 const KITTY_ACTIONS: &[Action] = &[
     Action {
@@ -2176,6 +2180,8 @@ fn execute_action(terminal: &mut ManagementTerminal, state: &mut State) -> Resul
         (2, 2) => app_read("config", json!({})).map(|v| ("Runner configuration".into(),v)),
         (2, 4) => app_read("runner_home_storage_status", json!({}))
             .map(|value| ("Runner-home quota storage".into(), value)),
+        (2, 5) => edit_config(terminal)
+            .map(|value| ("Runner-home storage configuration".into(), value)),
         (3, 0) => app_read("kitty", json!({})).map(|v| ("Kitty runtime".into(),v)),
         (3, 1) => edit_kitty(terminal).map(|v| ("Kitty settings saved".into(),v)),
         (3, 2) => app_read("host_resources", json!({ "force_refresh": true })).map(|v| ("Host resources".into(),v)),

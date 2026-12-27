@@ -475,7 +475,7 @@ def security_regression():
                 "--locked",
                 "-p",
                 "gitrun-setup",
-                "workbench_toolchains_are_root_owned",
+                "every_catalogued_runner_image_protects_executable_toolchain_roots",
             ],
         ),
         (

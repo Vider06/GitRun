@@ -20,6 +20,7 @@ def main() -> int:
     errors: list[str] = []
     release = read(".github/workflows/release.yml")
     ci = read(".github/workflows/ci.yml")
+    ci_orchestrator = read("scripts/ci/ci-workflow.py")
     workflow = read(".github/workflows/dashboard-musl-appimage.yml")
     packager = read("scripts/ci/prepare-musl-dashboard-appdir.sh")
     runner_setup = read("scripts/ci/prepare-rust-system-deps.sh")
@@ -52,7 +53,10 @@ def main() -> int:
                 "APK postupgrade must not be nested under overrides.apk.scripts"
             )
 
-    if "python3 scripts/ci/check-desktop-appimage-contracts.py" not in ci:
+    if (
+        "python3 scripts/ci/ci-workflow.py release-contracts" not in ci
+        or '"scripts/ci/check-desktop-appimage-contracts.py"' not in ci_orchestrator
+    ):
         errors.append(
             "CI release-contracts job does not run the Desktop AppImage contract"
         )
@@ -61,18 +65,17 @@ def main() -> int:
         errors.append(
             "shared Tauri icon normalization must make generated PNGs world-readable"
         )
-    if 'chmod 0644 "$tmp"' not in ci:
+    if "os.chmod(tmp, 0o644)" not in ci_orchestrator or "normalize-tauri-icons" not in ci:
         errors.append(
             "ARM64 Tauri icon normalization must make generated PNGs world-readable"
         )
-    for marker in (
-        "RUST_LOG: tauri_bundler=trace,tauri_cli=debug",
-        "tauri bundle -- --verbose --bundles deb,appimage --no-binary-patching",
-    ):
-        if marker not in ci:
+    for marker in ("--verbose", "deb,appimage", "--no-binary-patching"):
+        if marker not in ci_orchestrator:
             errors.append(
                 f"x86_64 Tauri bundling is missing diagnostic marker {marker!r}"
             )
+    if "RUST_LOG: tauri_bundler=trace,tauri_cli=debug" not in ci:
+        errors.append("x86_64 Tauri bundling is missing its diagnostic log level")
 
     workflow_markers = (
         "pull_request:",

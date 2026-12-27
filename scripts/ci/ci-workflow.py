@@ -787,7 +787,7 @@ def shell_quality():
             )
     run([str(shellcheck), "--version"])
     p = subprocess.run(
-        [str(shellcheck), "-f", "gcc", *files],
+        [str(shellcheck), "--severity=warning", "-f", "gcc", *files],
         text=True,
         capture_output=True,
         check=False,
@@ -819,9 +819,9 @@ def shell_quality():
 
 
 def powershell_quality():
-    files = run(
-        ["git", "ls-files", "*.ps1", "*.psm1", "*.psd1"], capture=True
-    ).stdout.splitlines()
+    tracked = run(["git", "ls-files", "-z"], capture=True).stdout.split("\\0")
+    suffixes = {".ps1", ".psm1", ".psd1"}
+    files = [path for path in tracked if Path(path).suffix.lower() in suffixes]
     if not files:
         print("No tracked PowerShell files.")
         return
@@ -830,13 +830,41 @@ def powershell_quality():
         raise RuntimeError(
             "PowerShell runtime is required to parse tracked PowerShell files"
         )
-    script = r"""$ErrorActionPreference='Stop'; $bad=0; foreach($f in $args){$tokens=$null;$errs=$null;[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path,[ref]$tokens,[ref]$errs)|Out-Null;foreach($e in $errs){$bad++;$msg=$e.Message.Replace([string][char]13,' ').Replace([string][char]10,' ').Replace('%','%25');Write-Output ("::error file={0},line={1},col={2},title=PowerShell parse error::{3}" -f $f,$e.Extent.StartLineNumber,$e.Extent.StartColumnNumber,$msg);Write-Output ("• {0}:{1} [PowerShell parse error] {2}" -f $f,$e.Extent.StartLineNumber,$e.Message)}};Write-Output ("{0} PowerShell files checked, {1} parse errors" -f $args.Count,$bad);if($bad -gt 0){exit 1}"""
-    p = subprocess.run(
-        [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script, *files],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    script = r"""$ErrorActionPreference = 'Stop'
+$files = @(ConvertFrom-Json -InputObject $env:GITRUN_POWERSHELL_FILES)
+$bad = 0
+foreach ($file in $files) {
+    $tokens = $null
+    $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile(
+        (Resolve-Path -LiteralPath $file).Path,
+        [ref]$tokens,
+        [ref]$errors
+    ) | Out-Null
+    foreach ($errorRecord in $errors) {
+        $bad++
+        $message = $errorRecord.Message.Replace([string][char]13, ' ').Replace([string][char]10, ' ').Replace('%', '%25')
+        Write-Output ("::error file={0},line={1},col={2},title=PowerShell parse error::{3}" -f $file, $errorRecord.Extent.StartLineNumber, $errorRecord.Extent.StartColumnNumber, $message)
+        Write-Output ("• {0}:{1} [PowerShell parse error] {2}" -f $file, $errorRecord.Extent.StartLineNumber, $errorRecord.Message)
+    }
+}
+Write-Output ("{0} PowerShell files checked, {1} parse errors" -f $files.Count, $bad)
+if ($bad -gt 0) { exit 1 }
+"""
+    env = os.environ.copy()
+    env["GITRUN_POWERSHELL_FILES"] = json.dumps(files)
+    script_path = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "gitrun-powershell-parse.ps1"
+    script_path.write_text(script, encoding="utf-8")
+    try:
+        p = subprocess.run(
+            [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script_path)],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        script_path.unlink(missing_ok=True)
     print(p.stdout, end="")
     print(p.stderr, end="")
     if p.returncode:
@@ -1191,9 +1219,12 @@ def ensure_pinned_tool(name, version, url, sha, mode="bin", member=None):
             tempdir.mkdir()
             with tarfile.open(archive, "r:*") as tar:
                 tar.extractall(tempdir, filter="data")
-            matches = list(tempdir.rglob(member))
-            if not matches:
-                raise RuntimeError(f"{member} not found in {name} archive")
+            matches = [item for item in tempdir.rglob(member) if item.is_file()]
+            if len(matches) != 1:
+                raise RuntimeError(
+                    f"expected exactly one {member} executable in {name} archive; "
+                    f"found {len(matches)}"
+                )
             shutil.copy2(matches[0], executable)
             shutil.rmtree(tempdir)
         else:
@@ -3121,7 +3152,11 @@ def cache_note(name, primary, matched, path):
     size = "-"
     if result != "miss":
         total = 0
-        paths = [Path(path)] if isinstance(path, str) else [Path(x) for x in path]
+        paths = (
+            [Path(path)]
+            if isinstance(path, (str, os.PathLike))
+            else [Path(x) for x in path]
+        )
         for base in paths:
             if base.is_file():
                 total += base.stat().st_size

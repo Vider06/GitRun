@@ -409,7 +409,6 @@ jobs:
           path: ${{ runner.tool_cache }}/gitrun-tools/pwsh
           key: ${{ steps.c_pwsh.outputs.cache-primary-key }}
       - name: Validate PowerShell syntax
-        shell: pwsh
         run: python3 scripts/ci/ci-workflow.py powershell-quality
       - *report
       - *job_result

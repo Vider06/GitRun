@@ -80,7 +80,7 @@ checks = {
     and release.count("--prerelease") >= 2,
     "new Server package identity": "name: gitrun-server" in release
     and "GitRun-Server-$VERSION-" in release,
-    "CI formal verification waits for successful Rust lint": "needs: [cargo-lock, rust-lint]"
+    "CI formal verification waits for successful Rust lint": "needs: [cargo-lock, rust-lint, python-quality, workflows]"
     in ci
     and "needs.rust-lint.result == 'success'" in ci,
     "CI Kani and Verus production proofs are orchestrated in Python": "ci-formal.py kani"
@@ -108,7 +108,7 @@ checks = {
     == "summary",
     "CI inventories every tracked Rust source file in Python": "rust-source-inventory"
     in ci
-    and "git ls-files" in ci_workflow
+    and '"ls-files"' in ci_workflow
     and "INVENTORIED" in ci_workflow,
     "Release consumes the exact CI attestation instead of repeating Rust source inventory": "verify-ci-attestation:"
     in release

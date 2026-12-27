@@ -153,7 +153,7 @@ checks = {
     "Dashboard runs updater transitions as a streamed foreground command": "async fn update_gitrun"
     in management
     and "        update_gitrun," in management
-    and 'invoke("update_gitrun", {lineTransition})' in gui
+    and 'invoke("update_gitrun", { lineTransition })' in gui
     and 'eventApi.listen("gitrun-setup-progress"' in gui,
     "direct GUI maintenance actions no longer enqueue Control Manager maintenance jobs": '"maintenance_task"'
     not in management,

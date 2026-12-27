@@ -354,6 +354,28 @@ def rust_lint():
 def security_regression():
     tests = [
         (
+            "Command-policy case-sensitive whitelist and case-insensitive blacklist regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-core",
+                "whitelist_argument_matching_preserves_case_sensitive_operations",
+            ],
+        ),
+        (
+            "Command-policy case-insensitive blacklist regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-core",
+                "blacklist_matching_remains_case_insensitive",
+            ],
+        ),
+        (
             "CLI automatic log-export symlink and private-directory regression tests",
             [
                 "cargo",

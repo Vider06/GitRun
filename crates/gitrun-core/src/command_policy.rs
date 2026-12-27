@@ -379,14 +379,17 @@ pub struct CommandPolicy {
 #[cfg(not(any(kani, verus)))]
 impl CommandPolicy {
     pub fn evaluate(&self, command: &str) -> Decision {
-        let normalized = normalize_command(command);
+        // Blacklists intentionally ignore ASCII case; allowlists authorize the
+        // exact executable and argv bytes that the case-sensitive program sees.
+        let blacklist_command = normalize_command(command);
+        let whitelist_command = normalize_command_whitespace(command);
 
-        if let Some(pattern) = self.baseline_blacklist.matches(&normalized) {
+        if let Some(pattern) = self.baseline_blacklist.matches(&blacklist_command) {
             return Decision::Denied {
                 reason: format!("matched baseline blacklist pattern {pattern:?}"),
             };
         }
-        if let Some(pattern) = self.user_blacklist.matches(&normalized) {
+        if let Some(pattern) = self.user_blacklist.matches(&blacklist_command) {
             return Decision::Denied {
                 reason: format!("matched user blacklist pattern {pattern:?}"),
             };
@@ -396,7 +399,7 @@ impl CommandPolicy {
                 .user_whitelist
                 .patterns
                 .iter()
-                .any(|pattern| whitelist_pattern_matches(pattern, &normalized));
+                .any(|pattern| whitelist_pattern_matches(pattern, &whitelist_command));
             if !allowed {
                 return Decision::Denied {
                     reason: "command not present in whitelist".into(),
@@ -443,12 +446,18 @@ fn contains_pattern_at_token_boundaries(haystack: &str, needle: &str) -> bool {
 
 /// Canonicalize shell whitespace without attempting to parse shell syntax.
 #[cfg(not(any(kani, verus)))]
-fn normalize_command(value: &str) -> String {
+fn normalize_command_whitespace(value: &str) -> String {
     value
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_ascii_lowercase()
+}
+
+/// Normalize ASCII case only for blacklist matching, whose documented
+/// semantics are intentionally case-insensitive.
+#[cfg(not(any(kani, verus)))]
+fn normalize_command(value: &str) -> String {
+    normalize_command_whitespace(value).to_ascii_lowercase()
 }
 
 /// A whitelist entry must describe the executable and, when present,
@@ -504,7 +513,7 @@ fn whitelist_executable_name(executable: &str) -> Option<&str> {
 
 #[cfg(not(any(kani, verus)))]
 fn whitelist_pattern_matches(pattern: &str, command_normalized: &str) -> bool {
-    let pattern = normalize_command(pattern);
+    let pattern = normalize_command_whitespace(pattern);
     if pattern.is_empty() {
         return false;
     }
@@ -905,6 +914,46 @@ mod tests {
         ));
         assert!(matches!(
             policy.evaluate("my-cargo-wrapper build"),
+            Decision::Denied { .. }
+        ));
+    }
+
+    #[test]
+    fn whitelist_argument_matching_preserves_case_sensitive_operations() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::new(true, vec!["git clean -d".into()]),
+        };
+
+        // Git distinguishes -d (remove empty directories) from -D
+        // (remove untracked directories containing files). Authorization
+        // must not erase that distinction before Docker receives argv.
+        assert_eq!(policy.evaluate("git clean -d"), Decision::Allowed);
+        assert!(matches!(
+            policy.evaluate("git clean -D"),
+            Decision::Denied { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate("GIT clean -d"),
+            Decision::Denied { .. }
+        ));
+    }
+
+    #[test]
+    fn blacklist_matching_remains_case_insensitive() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::new(true, vec!["dangerous-operation".into()]),
+            user_whitelist: PatternList::default(),
+        };
+
+        assert!(matches!(
+            policy.evaluate("tool dangerous-operation"),
+            Decision::Denied { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate("TOOL DANGEROUS-OPERATION"),
             Decision::Denied { .. }
         ));
     }

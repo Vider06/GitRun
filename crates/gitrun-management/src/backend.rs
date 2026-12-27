@@ -3479,6 +3479,9 @@ fn get_config() -> Result<Config, String> {
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[cfg(not(any(kani, verus)))]
 fn get_runner_home_storage_status() -> Result<serde_json::Value, String> {
+    if control_manager_enabled() && !current_process_is_root() {
+        return control_manager_request("read", "runner_home_storage_status", serde_json::json!({}));
+    }
     let config = load_config()?;
     let root = Path::new("/var/lib/gitrun/runner-homes");
     let status = gitrun_scheduler::runner_home_storage::inspect(root);

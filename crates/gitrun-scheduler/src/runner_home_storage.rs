@@ -59,8 +59,8 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
  let name=safe_name(name)?; let bytes=parse_size(size)?;
  std::fs::create_dir_all(root).map_err(|e|format!("create storage root: {e}"))?;
  let root_meta=std::fs::symlink_metadata(root).map_err(|e|e.to_string())?;
- output("chmod",&["0700",root.to_str().ok_or("non-UTF8 storage root")?])?;
  if !root_meta.is_dir()||root_meta.file_type().is_symlink(){return Err("runner storage root must be a real directory".into());}
+ output("chmod",&["0700",root.to_str().ok_or("non-UTF8 storage root")?])?;
  let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 storage root")?])?;
  let expected=match backend{Backend::Xfs=>"xfs",Backend::Btrfs=>"btrfs"};
  if fs!=expected{return Err(format!("requested {expected} runner-home quota but storage root is on {fs}"));}
@@ -96,6 +96,9 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
    let projects=Path::new("/etc/projects"); let projids=Path::new("/etc/projid");
    let project_line=format!("{id}:{path_s}");
    let projid_line=format!("{project}:{id}");
+   let quota_state=output("xfs_quota",&["-x","-c","state -p",mount_s])?;
+   let quota_state=quota_state.to_ascii_lowercase();
+   if !quota_state.contains("accounting: on")||!quota_state.contains("enforcement: on"){return Err("XFS project quota accounting and enforcement must be enabled on the storage filesystem".into());}
    std::fs::create_dir(&path).map_err(|e|format!("create XFS runner directory: {e}"))?;
    if let Err(error)=append_registry(projects,&project_line){let _=std::fs::remove_dir(&path);return Err(error);}
    if let Err(error)=append_registry(projids,&projid_line){let _=remove_registry_entry(projects,&format!("{id}:"));let _=std::fs::remove_dir(&path);return Err(error);}

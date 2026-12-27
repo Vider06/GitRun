@@ -819,7 +819,7 @@ def shell_quality():
 
 
 def powershell_quality():
-    tracked = run(["git", "ls-files", "-z"], capture=True).stdout.split("\\0")
+    tracked = run(["git", "ls-files", "-z"], capture=True).stdout.split("\0")
     suffixes = {".ps1", ".psm1", ".psd1"}
     files = [path for path in tracked if Path(path).suffix.lower() in suffixes]
     if not files:
@@ -858,6 +858,7 @@ if ($bad -gt 0) { exit 1 }
     try:
         p = subprocess.run(
             [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script_path)],
+            cwd=ROOT,
             env=env,
             text=True,
             capture_output=True,

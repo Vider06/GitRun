@@ -257,8 +257,16 @@ fn validate_vm_configs(configs: &[VmConfig]) -> Result<()> {
                 config.name
             )));
         }
-        if !config.docker_tls_cert_dir.trim().is_empty() {
-            let cert_dir = Path::new(config.docker_tls_cert_dir.trim());
+        if config.docker_tls_cert_dir.trim() != config.docker_tls_cert_dir {
+            return Err(VmError::InvalidConfig(format!(
+                "VM '{}' Docker TLS credential directory must not have surrounding whitespace",
+                config.name
+            )));
+        }
+        {
+            // Validate and consume the exact same configured path. Never trim
+            // here: Docker receives this original value as DOCKER_CERT_PATH.
+            let cert_dir = Path::new(&config.docker_tls_cert_dir);
             if !cert_dir.is_absolute() {
                 return Err(VmError::InvalidConfig(format!(
                     "VM '{}' Docker TLS credential directory must be an absolute path",
@@ -1331,6 +1339,29 @@ mod tests {
             validate_vm_configs(&[config]),
             Err(VmError::InvalidConfig(message)) if message.contains("requires docker_tls_cert_dir")
         ));
+    }
+
+    #[test]
+    fn vm_configs_reject_docker_tls_paths_with_surrounding_whitespace() {
+        let config = sample_vm("padded-tls-path", "/vms/base.qcow2");
+        let exact_path = config.docker_tls_cert_dir.clone();
+
+        for padded_path in [format!(" {exact_path}"), format!("{exact_path} "), format!("\\t{exact_path}")] {
+            let mut padded = config.clone();
+            padded.docker_tls_cert_dir = padded_path;
+            assert!(
+                matches!(
+                    validate_vm_configs(&[padded]),
+                    Err(VmError::InvalidConfig(message))
+                        if message.contains("must not have surrounding whitespace")
+                ),
+                "padded credential path must be rejected before file checks"
+            );
+        }
+
+        let mut exact = config;
+        exact.docker_tls_cert_dir = exact_path;
+        assert!(validate_vm_configs(&[exact]).is_ok());
     }
 
     #[test]

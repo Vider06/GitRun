@@ -3932,7 +3932,7 @@ mod tests {
         let repo = "owner/repo";
         let files = vec![(
             "ci.yml".to_owned(),
-            "jobs:\n  build:\n    steps:\n      - run: GitDockRun --job build-cache --connect\n"
+            "jobs:\n  build:\n    steps:\n      - run: echo build\n  build-cache:\n    steps:\n      - run: echo cache\n      - run: GitDockRun --job build-cache --connect\n"
                 .to_owned(),
         )];
 
@@ -3942,6 +3942,30 @@ mod tests {
         assert_eq!(
             load_dock_target_jobs(&base, repo).unwrap(),
             vec!["build-cache".to_owned()]
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn dock_routing_metadata_ignores_unknown_targets_and_deduplicates_known_targets() {
+        let base = std::env::temp_dir().join(format!(
+            "gitrun-dock-requirements-validation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let files = vec![(
+            "ci.yml".to_owned(),
+            "jobs:\n  caller:\n    steps:\n      - run: GitDockRun --job valid-target --connect\n      - run: GitDockRun --job missing-target --connect\n      - run: GitDockRun --job valid-target --read\n  valid-target:\n    steps:\n      - run: echo ok\n"
+                .to_owned(),
+        )];
+        process_workflow_files(base.to_str().unwrap(), "owner/repo", &files, false)
+            .expect("valid workflow routing metadata should persist");
+        assert_eq!(
+            load_dock_target_jobs(&base, "owner/repo").unwrap(),
+            vec!["valid-target".to_owned()]
         );
         let _ = std::fs::remove_dir_all(base);
     }

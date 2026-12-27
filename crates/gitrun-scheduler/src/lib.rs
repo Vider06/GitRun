@@ -125,8 +125,12 @@ pub fn run() {
 
     match docker::cleanup_orphaned_runner_homes_on(&docker::DockerHost::Local) {
         Ok(0) => {}
-        Ok(removed) => eprintln!("gitrun-autoscaler: cleaned {removed} orphaned quota-backed runner-home directories"),
-        Err(error) => eprintln!("gitrun-autoscaler: runner-home orphan cleanup deferred: {error}"),
+        Ok(removed) => eprintln!(
+            "gitrun-autoscaler: cleaned {removed} orphaned quota-backed runner-home directories"
+        ),
+        Err(error) => eprintln!(
+            "gitrun-autoscaler: runner-home orphan cleanup deferred: {error}"
+        ),
     }
 
     let client = match build_github_client(&config) {

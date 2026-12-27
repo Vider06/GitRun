@@ -398,6 +398,17 @@ def security_regression():
             ],
         ),
         (
+            "Legacy trusted-file atomic migration regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "legacy_trusted_file_migration",
+            ],
+        ),
+        (
             "Scheduler VM regression tests",
             ["cargo", "test", "--locked", "-p", "gitrun-scheduler", "vm::tests"],
         ),

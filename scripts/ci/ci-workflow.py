@@ -270,17 +270,16 @@ def run_cargo_group(commands):
         if os.getenv("CI_STEPS"):
             with open(os.environ["CI_STEPS"], "a", encoding="utf-8") as stream:
                 stream.write(
-                    f"{label}\\t{'ok' if succeeded else 'fail'}\\t{elapsed}\\n"
+                    f"{label}\t{'ok' if succeeded else 'fail'}\t{elapsed}\n"
                 )
         if not succeeded and os.getenv("CI_TAILS"):
             with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as stream:
                 stream.write(
-                    f"### {label} (exit {return_code})\\n"
-                    + "\\n".join(data.splitlines()[-25:])
-                    + "\\n"
+                    f"### {label} (exit {return_code})\n"
+                    + "\n".join(data.splitlines()[-25:])
+                    + "\n"
                 )
     return not failed
-
 def rust_lint():
     common = [
         "--workspace",

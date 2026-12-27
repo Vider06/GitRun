@@ -666,6 +666,25 @@ fn managed_disk_directory() -> Result<PathBuf> {
     managed_disk_directory_at(Path::new(&home))
 }
 
+#[cfg(all(not(any(kani, verus)), unix))]
+fn managed_disk_path_at(config: &VmConfig, extension: &str, home: &Path) -> Result<PathBuf> {
+    let safe_name = config
+        .name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let hash = stable_hash(&config.base_disk_image);
+    Ok(managed_disk_directory_at(home)?.join(format!(
+        "{safe_name}-{hash:016x}.{extension}"
+    )))
+}
+
 #[cfg(all(not(any(kani, verus)), not(unix)))]
 fn managed_disk_directory() -> Result<PathBuf> {
     Err(VmError::InvalidConfig(
@@ -1339,6 +1358,86 @@ mod tests {
             std::env::temp_dir().join(format!("gitrun-vm-test-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_vm_disks_use_private_service_storage_not_base_image_siblings() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = temp_state_dir("managed-disk-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let base_dir = temp_state_dir("managed-disk-base");
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let base = base_dir.join("windows.qcow2");
+        std::fs::write(&base, b"authorized base image").unwrap();
+        let config = sample_vm("trusted-vm", base.to_str().unwrap());
+
+        let managed = managed_disk_path_at(&config, "qcow2", &home).unwrap();
+        assert_ne!(managed.parent(), base.parent());
+        assert_eq!(
+            managed.parent().unwrap(),
+            home.join(".local/share/gitrun/vm-disks")
+        );
+        assert_eq!(
+            std::fs::metadata(managed.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(base_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_vm_disk_storage_rejects_symlinked_storage_components() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = temp_state_dir("managed-disk-symlink-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let outside = temp_state_dir("managed-disk-outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join(".local")).unwrap();
+
+        assert!(matches!(
+            managed_disk_directory_at(&home),
+            Err(VmError::InvalidConfig(message)) if message.contains("not private and service-owned")
+        ));
+
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_vm_disk_reuse_rejects_group_or_world_writable_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = temp_state_dir("managed-disk-reuse-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let base_dir = temp_state_dir("managed-disk-reuse-base");
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let base = base_dir.join("base.qcow2");
+        std::fs::write(&base, b"base").unwrap();
+        let config = sample_vm("reuse-vm", base.to_str().unwrap());
+        let managed = managed_disk_path_at(&config, "qcow2", &home).unwrap();
+        std::fs::write(&managed, b"untrusted disk").unwrap();
+        std::fs::set_permissions(&managed, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        assert!(matches!(
+            ensure_clone_path_safe(&config, &managed),
+            Err(VmError::InvalidConfig(message)) if message.contains("service-owned, non-writable")
+        ));
+
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(base_dir);
     }
 
     #[test]

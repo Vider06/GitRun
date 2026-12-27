@@ -1164,23 +1164,47 @@ def npm_audit():
  if failed:raise SystemExit(1)
 
 def job_report():
- ci_dir = Path(os.getenv("CI_DIR", str(Path(os.getenv("RUNNER_TEMP", "/tmp")) / "gitrun-ci")))
- ci_dir.mkdir(parents=True, exist_ok=True)
- os.environ.setdefault("CI_DIR", str(ci_dir))
- started_file = ci_dir / "t0"
- started = started_file.read_text(encoding="utf-8").strip() if started_file.is_file() else str(int(time.time()))
- secs = max(0, int(time.time()) - int(started))
- started_at_file = ci_dir / "started_at"
- started_at = started_at_file.read_text(encoding="utf-8").strip() if started_at_file.is_file() else "unavailable"
- generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
- status = os.getenv("GITRUN_JOB_STATUS", "unknown")
- label = {"success": "success", "failure": "failure", "cancelled": "cancelled"}.get(status, f"unavailable ({status})")
- writer = ROOT / "scripts/ci/ci-job-report.py"
- if writer.is_file():
-  run([sys.executable, str(writer), "write"])
- else:
-  print("::error::canonical job-result writer is missing; report artifact was not generated")
-
+ ci=Path(os.getenv("CI_DIR",str(Path(os.getenv("RUNNER_TEMP","/tmp"))/"gitrun-ci")))
+ ci.mkdir(parents=True,exist_ok=True)
+ os.environ.setdefault("CI_DIR",str(ci))
+ started=(ci/"t0").read_text().strip() if (ci/"t0").exists() else str(int(time.time()))
+ secs=max(0,int(time.time())-int(started));started_at=(ci/"started_at").read_text().strip() if (ci/"started_at").exists() else "unavailable"
+ generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+ status=os.getenv("GITRUN_JOB_STATUS","unknown");label={"success":"success","failure":"failure","cancelled":"cancelled"}.get(status,f"unavailable ({status})")
+ writer=ROOT/"scripts/ci/ci-job-report.py"
+ if writer.is_file():run([sys.executable,str(writer),"write"])
+ else:print("::error::canonical job-result writer is missing; report artifact was not generated")
+ def read_lines(path):return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+ steps=[line.split("\t") for line in read_lines(ci/"steps.tsv") if line]
+ caches=[line.split("\t") for line in read_lines(ci/"caches.tsv") if line]
+ details=read_lines(ci/"details.md");annotations=read_lines(ci/"annotations.txt");tails=read_lines(ci/"tails.txt")
+ out=["# GitRun CI job report","","| Field | Runtime value |","|---|---|",f"| Job | {os.getenv('GITHUB_JOB','job')} |",f"| Result | **{label}** |",f"| Execution duration | {secs//60}m{secs%60:02d}s |",f"| Measurement started (UTC) | {started_at} |",f"| Report generated (UTC) | {generated} |",f"| Runner | {os.getenv('RUNNER_NAME','unknown')} ({os.getenv('RUNNER_OS','unknown')}/{os.getenv('RUNNER_ARCH','unknown')}) |",f"| Commit | {os.getenv('GITHUB_SHA','')[:12]} |",f"| Run | [{os.getenv('GITHUB_RUN_ID','unknown')}]({os.getenv('GITHUB_SERVER_URL','https://github.com')}/{os.getenv('GITHUB_REPOSITORY','unknown')}/actions/runs/{os.getenv('GITHUB_RUN_ID','')}) |","","_Duration is measured from completion of the shared CI helper bootstrap and runner diagnostics. Runner queue time and checkout are excluded. Skipped jobs cannot write a job-local summary; their status is reported by the workflow-level verification summary._","","## Step results and timings",""]
+ if steps:
+  out += ["| Step / check | Result | Time |","|---|---|---:|"]
+  for row in steps:
+   name=row[0].replace("|","\\|");state=row[1] if len(row)>1 else "failure"
+   try:duration=int(row[2]) if len(row)>2 else 0
+   except ValueError:duration=0
+   result={"ok":"success","warn":"warning"}.get(state,"failure")
+   out.append(f"| {name} | {result} | {duration//60}m{duration%60:02d}s |")
+ else:out.append("_No instrumented command or check steps were recorded for this job. Setup/action step timing remains available in the Actions run view._")
+ out += ["","## Cache activity",""]
+ if caches:
+  out += ["| Cache | Restore result | Restored size | Matched key | Requested key |","|---|---|---:|---|---|"]
+  for row in caches:
+   row=(row+[""]*5)[:5];out.append("| "+" | ".join(x or "—" for x in row)+" |")
+ else:out.append("_No cache restore operation was recorded for this job._")
+ out += ["","## Job-specific details",""]
+ out += details if details else ["_This job did not produce additional detail sections._"]
+ out.append("")
+ if annotations:out += ["## Error annotations",""]+annotations[:40]+[""]
+ report=ci/"report.md";report.write_text("\n".join(out)+"\n",encoding="utf-8")
+ summary=os.getenv("GITHUB_STEP_SUMMARY")
+ if summary:
+  with open(summary,"a",encoding="utf-8") as f:f.write(report.read_text(encoding="utf-8"))
+ cache_out=" ".join(f"{row[0]}={row[1]}" for row in caches if len(row)>1) or "not-used"
+ error_text="\n".join(annotations if annotations else tails)[:1800]
+ ghfile("GITHUB_OUTPUT",f"secs={secs}\ncache={cache_out}\nerrors<<GITRUN_EOF\n{error_text}\nGITRUN_EOF\n")
 def variables_report():
  writer=ROOT/"scripts/ci/ci-job-report.py"
  if writer.is_file():run([sys.executable,str(writer),"write"])

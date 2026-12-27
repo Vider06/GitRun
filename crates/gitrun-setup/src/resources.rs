@@ -420,18 +420,49 @@ mod tests {
         );
     }
 
+    fn assert_toolchain_roots_are_protected(dockerfile: &str, image: &str) {
+        assert!(
+            dockerfile.contains("chown -R root:root /opt/rustup /opt/cargo"),
+            "{image} must keep both Rust toolchain roots owned by root"
+        );
+        assert!(
+            dockerfile.contains("chmod -R go-w /opt/rustup /opt/cargo"),
+            "{image} must remove group/other write permission from toolchain trees"
+        );
+        assert!(
+            dockerfile.contains("! -user root"),
+            "{image} must audit ownership throughout both toolchain trees"
+        );
+        assert!(
+            dockerfile.contains("! -type l -a -perm /022"),
+            "{image} must audit write bits on non-symlink toolchain entries"
+        );
+        assert!(
+            !dockerfile.contains(
+                "chown -R runner:runner /home/runner /var/lib/gitrun/shared /opt/rustup /opt/cargo"
+            ),
+            "{image} must never transfer toolchain ownership to runner"
+        );
+    }
+
     #[test]
-    fn workbench_toolchains_are_root_owned_and_non_writable_by_runner() {
-        let dockerfile = include_str!(
+    fn every_catalogued_runner_image_protects_executable_toolchain_roots() {
+        let catalogued_workbench = include_str!(
             "../../../Core/Dockers/runners/linux-x86_64/workbench/Dockerfile"
         );
-        assert!(dockerfile.contains("chown -R root:root /opt/rustup /opt/cargo"));
-        assert!(dockerfile.contains("chmod -R go-w /opt/rustup /opt/cargo"));
-        assert!(dockerfile.contains("! -user root"));
-        assert!(dockerfile.contains("! -type l -a -perm /022"));
-        assert!(!dockerfile.contains(
-            "chown -R runner:runner /home/runner /var/lib/gitrun/shared /opt/rustup /opt/cargo"
-        ));
+        let bootstrap_workbench = include_str!("../../../docker/runner/Dockerfile");
+        let minimum = include_str!(
+            "../../../Core/Dockers/runners/linux-x86_64/minimum/Dockerfile"
+        );
+
+        assert_toolchain_roots_are_protected(catalogued_workbench, "catalogued Workbench");
+        assert_toolchain_roots_are_protected(bootstrap_workbench, "bootstrap Workbench");
+
+        // Minimum deliberately ships no Rust toolchain and therefore must not
+        // advertise toolchain directories as executable roots.
+        assert!(!minimum.contains("RUSTUP_HOME=/opt/rustup"));
+        assert!(!minimum.contains("CARGO_HOME=/opt/cargo"));
+        assert!(!minimum.contains("PATH=/opt/cargo/bin"));
     }
 
     #[test]

@@ -267,7 +267,7 @@ pub fn provision(
 
                 let report = output(
                     "btrfs",
-                    &["qgroup", "show", "--raw", "-r", root_string],
+                    &["qgroup", "show", "--raw", "-r", "--sync", root_string],
                 )?;
                 let row = report
                     .lines()

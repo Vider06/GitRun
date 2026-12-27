@@ -714,7 +714,7 @@ def install_verus():
         with download.open("wb") as stream:
             shutil.copyfileobj(response, stream)
     got = __import__("hashlib").sha256(download.read_bytes()).hexdigest()
-    if got != "c955d5958877f4f907cce80aa996d4239a481984829d82e325938c7bf242b0db":
+    if got != pinned_checksum("verus_x86_64"):
         raise RuntimeError(f"Verus release checksum mismatch: {got}")
     root.mkdir(parents=True)
     import zipfile
@@ -759,11 +759,11 @@ def shell_quality():
     assets = {
         "x64": (
             "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz",
-            "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198",
+            pinned_checksum("shellcheck_x64"),
         ),
         "arm64": (
             "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz",
-            "12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588",
+            pinned_checksum("shellcheck_arm64"),
         ),
     }
     if arch not in assets:
@@ -1127,6 +1127,34 @@ def tauri_arm64_build():
     dest.chmod(0o755)
 
 
+def pinned_checksum(name):
+    """Load a pinned tool digest from the non-code checksum manifest."""
+    manifest = ROOT / "scripts/ci/tool-checksums.sha256"
+    entries = {}
+    try:
+        lines = manifest.read_text(encoding="ascii").splitlines()
+    except OSError as exc:
+        raise RuntimeError(f"Cannot read pinned tool checksum manifest: {exc}") from exc
+    for line_number, line in enumerate(lines, 1):
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if (
+            len(parts) != 2
+            or not re.fullmatch(r"[0-9a-f]{64}", parts[0])
+            or not re.fullmatch(r"[a-z0-9_]+", parts[1])
+            or parts[1] in entries
+        ):
+            raise RuntimeError(
+                f"Invalid or duplicate checksum manifest entry at line {line_number}"
+            )
+        entries[parts[1]] = parts[0]
+    try:
+        return entries[name]
+    except KeyError as exc:
+        raise RuntimeError(f"Missing pinned checksum for {name}") from exc
+
+
 def ensure_pinned_tool(name, version, url, sha, mode="bin", member=None):
     member = member or name
     arch = os.getenv("RUNNER_ARCH", "X64").lower()
@@ -1183,11 +1211,11 @@ def act_dry_run():
     assets = {
         "x64": (
             "https://github.com/nektos/act/releases/download/v0.2.99/act_Linux_x86_64.tar.gz",
-            "244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd",
+            pinned_checksum("act_x64"),
         ),
         "arm64": (
             "https://github.com/nektos/act/releases/download/v0.2.99/act_Linux_arm64.tar.gz",
-            "e7544abd0d74a06fd63a158a45c0f935c54a3f8759bf4c615034b1eb66d3a950",
+            pinned_checksum("act_arm64"),
         ),
     }
     if arch not in assets:
@@ -1231,11 +1259,11 @@ def actionlint():
     assets = {
         "x64": (
             "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
-            "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8",
+            pinned_checksum("actionlint_x64"),
         ),
         "arm64": (
             "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz",
-            "325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6",
+            pinned_checksum("actionlint_arm64"),
         ),
     }
     if arch not in assets:
@@ -1244,11 +1272,11 @@ def actionlint():
     shell_assets = {
         "x64": (
             "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz",
-            "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198",
+            pinned_checksum("shellcheck_x64"),
         ),
         "arm64": (
             "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.aarch64.tar.xz",
-            "12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588",
+            pinned_checksum("shellcheck_arm64"),
         ),
     }
     if arch not in shell_assets:
@@ -1274,11 +1302,11 @@ def ensure_powershell():
     assets = {
         "x64": (
             "https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/powershell-7.6.6-linux-x64.tar.gz",
-            "ddbc4a2d113bbd46d283cfedcbcd117a70caefd7673f41f2b4e0000badf103bc",
+            pinned_checksum("powershell_x64"),
         ),
         "arm64": (
             "https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/powershell-7.6.6-linux-arm64.tar.gz",
-            "924829e54c983648f6f1419a2dc7f9433c861b2fb5bd57736ff096c24f133729",
+            pinned_checksum("powershell_arm64"),
         ),
     }
     if arch not in assets:
@@ -1346,22 +1374,22 @@ def docker_tools():
     if arch == "x64":
         dk = "x86_64"
         compose_url = "https://github.com/docker/compose/releases/download/v5.5.1/docker-compose-linux-x86_64"
-        compose_sha = "db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576"
+        compose_sha = pinned_checksum("docker_compose_x64")
         buildx_url = "https://github.com/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-amd64"
-        buildx_sha = "9447199cdb435f25880548343c128a4b6650e8891ee598905d8d29d39a8e359b"
+        buildx_sha = pinned_checksum("docker_buildx_x64")
         hadolint_url = "https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64"
         hadolint_sha = (
-            "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507"
+            pinned_checksum("hadolint_x64")
         )
     elif arch == "arm64":
         dk = "aarch64"
         compose_url = "https://github.com/docker/compose/releases/download/v5.5.1/docker-compose-linux-aarch64"
-        compose_sha = "732e3a84c1a0f67256ce80bc2598a24546b10ca05f9faa97efceb1171ece2ef7"
+        compose_sha = pinned_checksum("docker_compose_arm64")
         buildx_url = "https://github.com/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-arm64"
-        buildx_sha = "e5cc9fe3bbff5cbc91230981f7860e06076110730a2db997082652199042a1f2"
+        buildx_sha = pinned_checksum("docker_buildx_arm64")
         hadolint_url = "https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-arm64"
         hadolint_sha = (
-            "f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d"
+            pinned_checksum("hadolint_arm64")
         )
     else:
         raise RuntimeError("unsupported Docker tools architecture: " + arch)
@@ -2366,7 +2394,7 @@ def rust_audit():
             "cargo-audit",
             "0.22.2",
             "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.22.2/cargo-audit-x86_64-unknown-linux-musl-v0.22.2.tgz",
-            "7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428",
+            pinned_checksum("cargo_audit_x64"),
             "archive",
             "cargo-audit",
         )
@@ -2401,7 +2429,7 @@ def rust_audit():
             "cargo-deny",
             "0.20.2",
             deny_url + "cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz",
-            "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f",
+            pinned_checksum("cargo_deny_x64"),
             "archive",
             "cargo-deny",
         )
@@ -2410,7 +2438,7 @@ def rust_audit():
             "cargo-deny",
             "0.20.2",
             deny_url + "cargo-deny-0.20.2-aarch64-unknown-linux-musl.tar.gz",
-            "995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d",
+            pinned_checksum("cargo_deny_arm64"),
             "archive",
             "cargo-deny",
         )

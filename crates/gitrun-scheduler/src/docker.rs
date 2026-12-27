@@ -1951,15 +1951,11 @@ pub struct RunnerSpec<'a> {
     pub seccomp_profile: &'a str,
     pub apparmor_profile: &'a str,
     pub docker_socket_gid: &'a str,
-    /// Size string (e.g. "8g") for the runner's home directory, whether
-    /// backed by tmpfs or a disk volume (see `home_backend`).
+    /// Size string (e.g. "8g") enforced by the runner-home tmpfs mount.
     pub runner_home_size: &'a str,
-    /// Where the runner's home directory (`.runner`/`.credentials`,
-    /// `_diag/`, `_work/`) lives. `Tmpfs` (default, matches the original
-    /// behavior) trades host RAM for speed; `Volume` uses a per-container
-    /// Docker-managed named volume on disk instead, removed alongside the
-    /// container in `remove_container_on`. Configured via
-    /// `Config::runner_home_backend` ("tmpfs" | "volume").
+    /// Runner-home storage backend. Only `Tmpfs` currently enforces the
+    /// configured per-runner size; disk-backed local Docker volumes are
+    /// rejected until a quota-capable backend is implemented.
     pub home_backend: RunnerHomeBackend,
     /// Whether the Linux container root filesystem is mounted read-only.
     /// Writable state must come through the explicit runner-home/cache/runtime
@@ -2034,16 +2030,24 @@ pub enum RunnerHomeBackend {
 
 #[cfg(not(any(kani, verus)))]
 impl RunnerHomeBackend {
-    /// Parses `Config::runner_home_backend`. Falls back to `Tmpfs` (the
-    /// pre-existing behavior) for anything unrecognized rather than
-    /// failing the whole runner creation — `Config::validate` is the place
-    /// that rejects a bad value up front, this is just a safe default if
-    /// validation was ever skipped.
+    /// Parses `Config::runner_home_backend`. Falls back to `Tmpfs` for
+    /// unknown values; `Config::validate` rejects unsupported backends and
+    /// `create_runner_on` independently fails closed for `Volume`.
     pub fn from_config_str(value: &str) -> Self {
         match value {
             "volume" => Self::Volume,
             _ => Self::Tmpfs,
         }
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()> {
+    match backend {
+        RunnerHomeBackend::Tmpfs => Ok(()),
+        RunnerHomeBackend::Volume => Err(DockerError::Command(
+            "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use the bounded tmpfs backend until quota enforcement is available".into(),
+        )),
     }
 }
 
@@ -2289,6 +2293,10 @@ fn append_seccomp_profile_args(args: &mut Vec<String>, profile: &str) {
 
 #[cfg(not(any(kani, verus)))]
 pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
+    // Do this before network/volume preparation so an unsupported backend
+    // cannot leave partially-created Docker resources behind.
+    ensure_runner_home_backend_supported(spec.home_backend)?;
+
     // A Docker bind mount is resolved by the daemon, not by this scheduler.
     // Linux runner containers require the host GitRun API socket; until the
     // socket is securely forwarded into remote guests, refuse to create a
@@ -3879,6 +3887,17 @@ mod tests {
         // is at most 36 ASCII characters, so the prefix must fit in 28.
         assert!(runner_name_prefix(&maximum_repo).len() + 36 <= 64);
         assert!(format!("{}{}", runner_name_prefix(&maximum_repo), "a".repeat(36)).len() <= 64);
+    }
+
+    #[test]
+    fn disk_backed_runner_home_is_rejected_without_quota_support() {
+        assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Tmpfs).is_ok());
+        let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Volume)
+            .expect_err("unbounded disk-backed home must fail closed");
+        assert!(
+            error.to_string().contains("do not enforce GITRUN_RUNNER_HOME_SIZE"),
+            "{error}"
+        );
     }
 
     #[test]

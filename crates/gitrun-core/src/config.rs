@@ -78,16 +78,12 @@ pub struct Config {
     /// Critical filesystem utilization percentage at which new runner creation pauses.
     pub resource_pressure_disk_percent: u8,
     /// Size of the runner's home directory (registration state, diagnostics,
-    /// job checkouts), applied whether it's backed by tmpfs or a disk volume
-    /// — see `runner_home_backend`. Needs headroom for a real checkout +
-    /// build, not just scratch space — see the fix note in
-    /// gitrun-scheduler/src/docker.rs for why this exists at all.
+    /// job checkouts), enforced by the bounded tmpfs mount. Needs headroom for
+    /// a real checkout + build, not just scratch space.
     pub runner_home_size: String,
-    /// Where the runner's home directory lives: `"volume"` (the hardened
-    /// default, a Docker-managed named volume on disk, one per runner
-    /// container, removed alongside it). `"tmpfs"` remains available only
-    /// with an explicitly writable runner root filesystem.
-    /// Any other value is rejected by `validate()`.
+    /// Runner-home backend. Only `"tmpfs"` is currently supported because
+    /// Docker's local named-volume driver cannot enforce a per-runner quota.
+    /// `"volume"` is rejected until a quota-capable disk backend exists.
     pub runner_home_backend: String,
     /// Mount the runner container root filesystem read-only. This is the
     /// default sandbox posture; disabling it requires the explicit unsafe
@@ -234,7 +230,7 @@ impl Default for Config {
             resource_pressure_memory_percent: 90,
             resource_pressure_disk_percent: 90,
             runner_home_size: "8g".into(),
-            runner_home_backend: "volume".into(),
+            runner_home_backend: "tmpfs".into(),
             runner_rootfs_read_only: true,
             runner_windows_hyperv_isolation: true,
             github_connect_timeout: 5,
@@ -668,11 +664,6 @@ impl Config {
                 self.runner_home_size
             )));
         }
-        if self.runner_rootfs_read_only && self.runner_home_backend == "tmpfs" {
-            return Err(ConfigError::Invalid(
-                "GITRUN_RUNNER_HOME_BACKEND=tmpfs is incompatible with a read-only runner root filesystem; use volume, or explicitly disable GITRUN_RUNNER_ROOTFS_READ_ONLY with GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
-            ));
-        }
         if !self.runner_rootfs_read_only && !self.gsr_allow_unsafe_runner {
             return Err(ConfigError::Invalid(
                 "disabling the runner read-only root filesystem requires GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
@@ -683,11 +674,18 @@ impl Config {
                 "disabling Windows Hyper-V container isolation requires GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
             ));
         }
-        if !matches!(self.runner_home_backend.as_str(), "tmpfs" | "volume") {
-            return Err(ConfigError::Invalid(format!(
-                "runner home backend must be \"tmpfs\" or \"volume\", got {:?}",
-                self.runner_home_backend
-            )));
+        match self.runner_home_backend.as_str() {
+            "tmpfs" => {}
+            "volume" => {
+                return Err(ConfigError::Invalid(
+                    "GITRUN_RUNNER_HOME_BACKEND=volume is unsupported because Docker local volumes cannot enforce GITRUN_RUNNER_HOME_SIZE per runner; use tmpfs until a quota-capable disk backend is available".into(),
+                ));
+            }
+            other => {
+                return Err(ConfigError::Invalid(format!(
+                    "runner home backend must be \"tmpfs\", got {other:?}"
+                )));
+            }
         }
         if !matches!(self.host_profile.as_str(), "small" | "standard" | "large") {
             return Err(ConfigError::Invalid(format!(
@@ -1266,7 +1264,7 @@ mod tests {
         assert_eq!(config.runner_network, "gitrun-runner");
         assert!(config.gsr_docker_socket_hardening);
         assert!(config.runner_rootfs_read_only);
-        assert_eq!(config.runner_home_backend, "volume");
+        assert_eq!(config.runner_home_backend, "tmpfs");
     }
 
     #[test]
@@ -1544,7 +1542,7 @@ mod tests {
         let config = Config::default();
         assert!(config.runner_rootfs_read_only);
         assert!(config.runner_windows_hyperv_isolation);
-        assert_eq!(config.runner_home_backend, "volume");
+        assert_eq!(config.runner_home_backend, "tmpfs");
     }
 
     #[test]
@@ -1562,14 +1560,14 @@ mod tests {
     }
 
     #[test]
-    fn read_only_root_rejects_tmpfs_runner_home() {
+    fn bounded_tmpfs_runner_home_is_compatible_with_read_only_root() {
         let mut config = Config::default();
         config.runner_home_backend = "tmpfs".into();
-        assert!(config.validate().is_err());
-
-        config.runner_rootfs_read_only = false;
-        config.gsr_allow_unsafe_runner = true;
+        assert!(config.runner_rootfs_read_only);
         assert!(config.validate().is_ok());
+
+        config.runner_home_backend = "volume".into();
+        assert!(config.validate().is_err());
     }
 
     #[test]

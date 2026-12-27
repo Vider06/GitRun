@@ -131,8 +131,11 @@ def install(src, dst, mode):
 
 def archive_has_entry(listing, name):
     """Match archive entries whether tar prints a root name with './' or not."""
-    return any(entry.rstrip("/") in (name, "./" + name) or entry.rstrip("/").endswith("/" + name)
-               for entry in listing)
+    return any(
+        entry.rstrip("/") in (name, "./" + name)
+        or entry.rstrip("/").endswith("/" + name)
+        for entry in listing
+    )
 
 
 def target_info():

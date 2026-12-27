@@ -2062,7 +2062,7 @@ fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()
         RunnerHomeBackend::Tmpfs => Ok(()),
         RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs => Ok(()),
         RunnerHomeBackend::Volume => Err(DockerError::Command(
-            "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use the bounded tmpfs backend until quota enforcement is available".into(),
+            "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use bounded tmpfs, XFS project quota, or Btrfs qgroup quota".into(),
         )),
     }
 }

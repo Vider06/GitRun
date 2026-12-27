@@ -51,6 +51,13 @@ RELEASE_LOOPBACK_ANCHORS = (
 )
 
 
+VENDOR_BUNDLE_TARGET = ".github/actions/buildkit-cache-dance/dist/index.js"
+VENDOR_BUNDLE_ANCHORS = {
+    "localhost": '"localhost" === r.substring(0, a)',
+    "settimeout": "setTimeout(() => e(), t)",
+}
+
+
 def is_tauri_ipc_csp_false_positive(result: dict[str, Any]) -> bool:
     """Match only the two expected rule IDs at the exact local-IPC CSP line."""
     if result.get("ruleId") not in EXPECTED_RULE_IDS:
@@ -138,6 +145,51 @@ def is_release_migration_loopback_fixture(
     return False
 
 
+def vendor_bundle_notice_lines(source_lines: list[str]) -> dict[str, int]:
+    """Resolve two reviewed notices in the pinned third-party generated bundle."""
+    found = {
+        name: [
+            index
+            for index, line in enumerate(source_lines, start=1)
+            if anchor in line
+        ]
+        for name, anchor in VENDOR_BUNDLE_ANCHORS.items()
+    }
+    if any(len(lines) != 1 for lines in found.values()):
+        raise ValueError(
+            "The pinned BuildKit cache-dance bundle changed; re-review its DevSkim notices."
+        )
+    backoff = [
+        index
+        for index, line in enumerate(source_lines, start=1)
+        if "_performExponentialBackoff(e)" in line
+    ]
+    if len(backoff) != 1 or backoff[0] >= found["settimeout"][0]:
+        raise ValueError("The reviewed setTimeout backoff context changed.")
+    return {name: lines[0] for name, lines in found.items()}
+
+
+def is_vendor_bundle_notice(
+    result: dict[str, Any], allowed_lines: dict[str, int]
+) -> bool:
+    """Filter only the two exact, reviewed notices in the vendored bundle."""
+    message = str(result.get("message", {}).get("text", "")).casefold()
+    if not message:
+        return False
+    for location in result.get("locations", []):
+        physical = location.get("physicalLocation", {})
+        artifact = physical.get("artifactLocation", {})
+        uri = str(artifact.get("uri", "")).replace("\\", "/")
+        if not uri.endswith(VENDOR_BUNDLE_TARGET):
+            continue
+        line = physical.get("region", {}).get("startLine")
+        if line == allowed_lines["localhost"] and "localhost" in message:
+            return True
+        if line == allowed_lines["settimeout"] and "settimeout" in message:
+            return True
+    return False
+
+
 def filter_sarif(
     data: dict[str, Any], release_loopback_lines: set[int] | None = None
 ) -> int:
@@ -175,7 +227,7 @@ def main() -> None:
             "Tauri CSP changed: re-review the DevSkim exception before updating its guard."
         )
 
-    data = json.loads(SARIF_PATH.read_text(encoding="utf-8"))
+    vendor_source = Path(VENDOR_BUNDLE_TARGET).read_text(encoding="utf-8").splitlines()\n    try:\n        allowed_vendor_lines = vendor_bundle_notice_lines(vendor_source)\n    except ValueError as error:\n        raise SystemExit(str(error)) from error\n\n    data = json.loads(SARIF_PATH.read_text(encoding="utf-8"))
     release_findings = []
     for run in data.get("runs", []):
         for result in run.get("results", []):
@@ -192,7 +244,7 @@ def main() -> None:
                         )
                     )
     print(f"DevSkim release.yml findings before filtering: {release_findings}")
-    removed = filter_sarif(data, allowed_release_lines)
+    removed = filter_sarif(data, allowed_release_lines, allowed_vendor_lines)
     if removed:
         # DevSkim's container may create a root-owned, read-only SARIF file.
         # Write a sibling file then atomically replace its directory entry.

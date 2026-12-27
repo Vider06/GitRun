@@ -10,6 +10,9 @@ from scripts.filter_devskim_tauri_csp_sarif import (
     TARGET,
     filter_sarif,
     is_release_migration_loopback_fixture,
+    is_vendor_bundle_notice,
+    vendor_bundle_notice_lines,
+    VENDOR_BUNDLE_TARGET,
     is_tauri_ipc_csp_false_positive,
 )
 
@@ -84,6 +87,63 @@ class DevSkimTauriCspFilterTests(unittest.TestCase):
                 finding("DS137138", path="src/network.rs", line=1647), allowed
             )
         )
+
+    def test_resolves_only_the_two_reviewed_vendor_bundle_notice_lines(self) -> None:
+        source = [
+            "_performExponentialBackoff(e) {",
+            "return new Promise((e) => setTimeout(() => e(), t));",
+            'if (-1 !== o || -1 !== c || "localhost" === r.substring(0, a))',
+        ]
+        allowed = vendor_bundle_notice_lines(source)
+        self.assertEqual(allowed, {"settimeout": 2, "localhost": 3})
+        self.assertTrue(
+            is_vendor_bundle_notice(
+                finding(
+                    "DS000001",
+                    path=VENDOR_BUNDLE_TARGET,
+                    line=2,
+                ) | {"message": {"text": "Untrusted data in setTimeout statement"}},
+                allowed,
+            )
+        )
+        self.assertTrue(
+            is_vendor_bundle_notice(
+                finding(
+                    "DS000002",
+                    path=VENDOR_BUNDLE_TARGET,
+                    line=3,
+                ) | {"message": {"text": "Accessing localhost may indicate debug code"}},
+                allowed,
+            )
+        )
+
+    def test_preserves_unrelated_vendor_bundle_findings(self) -> None:
+        allowed = {"settimeout": 2, "localhost": 3}
+        self.assertFalse(
+            is_vendor_bundle_notice(
+                finding("DS000001", path=VENDOR_BUNDLE_TARGET, line=4)
+                | {"message": {"text": "Untrusted data in setTimeout statement"}},
+                allowed,
+            )
+        )
+        self.assertFalse(
+            is_vendor_bundle_notice(
+                finding("DS000001", path="src/main.py", line=2)
+                | {"message": {"text": "Untrusted data in setTimeout statement"}},
+                allowed,
+            )
+        )
+        self.assertFalse(
+            is_vendor_bundle_notice(
+                finding("DS000001", path=VENDOR_BUNDLE_TARGET, line=2)
+                | {"message": {"text": "Unrelated security finding"}},
+                allowed,
+            )
+        )
+
+    def test_rejects_vendor_bundle_drift(self) -> None:
+        with self.assertRaises(ValueError):
+            vendor_bundle_notice_lines(["changed source", "changed source"])
 
     def test_filters_only_the_two_expected_tauri_ipc_rules(self) -> None:
         self.assertEqual(EXPECTED_RULE_IDS, {"DS137138", "DS162092"})

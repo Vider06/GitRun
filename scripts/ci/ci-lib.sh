@@ -14,7 +14,7 @@ CI_TAILS="$CI_DIR/tails.txt"        # tail of every failed command
 CI_DETAILS="$CI_DIR/details.md"      # job-specific detail sections
 mkdir -p "$CI_LOGS"
 touch "$CI_STEPS" "$CI_CACHES" "$CI_CHECKS" "$CI_ANNOT" "$CI_TAILS" "$CI_DETAILS"
-export CI_DIR CI_LOGS CI_ANNOT CI_DETAILS
+export CI_DIR CI_LOGS CI_STEPS CI_CACHES CI_CHECKS CI_ANNOT CI_TAILS CI_DETAILS
 CI_MISSING=()
 
 # ---------------------------------------------------------------- basics ----

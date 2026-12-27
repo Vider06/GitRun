@@ -152,7 +152,8 @@ jobs:
           source "$RUNNER_TEMP/ci-lib.sh"
           date +%s > "$CI_DIR/t0"
           date -u +'%Y-%m-%dT%H:%M:%SZ' > "$CI_DIR/started_at"
-          echo "CI_ANNOT=$CI_ANNOT" >> "$GITHUB_ENV"
+          printf 'CI_DIR=%s\nCI_LOGS=%s\nCI_STEPS=%s\nCI_CACHES=%s\nCI_CHECKS=%s\nCI_ANNOT=%s\nCI_TAILS=%s\nCI_DETAILS=%s\n' \
+            "$CI_DIR" "$CI_LOGS" "$CI_STEPS" "$CI_CACHES" "$CI_CHECKS" "$CI_ANNOT" "$CI_TAILS" "$CI_DETAILS" >> "$GITHUB_ENV"
           ci_diag
           ci_ensure_jq
 

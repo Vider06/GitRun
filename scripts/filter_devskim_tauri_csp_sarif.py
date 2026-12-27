@@ -27,10 +27,10 @@ TARGET_LINE = 24
 LOOPBACK_LABEL = "local" + "host"
 IPC_ENDPOINT = "http:" + "/" + "/" + "ipc." + LOOPBACK_LABEL
 EXPECTED_CSP_LINE = (
-    '      "csp": "default-src \'self\'; script-src \'self\'; object-src \'none\'; '
-    'base-uri \'self\'; frame-ancestors \'none\'; connect-src ipc: '
+    "      \"csp\": \"default-src 'self'; script-src 'self'; object-src 'none'; "
+    "base-uri 'self'; frame-ancestors 'none'; connect-src ipc: "
     + IPC_ENDPOINT
-    + '; style-src \'self\'; img-src \'self\' data:"'
+    + "; style-src 'self'; img-src 'self' data:\""
 )
 EXPECTED_RULE_IDS = {"DS137138", "DS162092"}
 
@@ -138,7 +138,9 @@ def is_release_migration_loopback_fixture(
     return False
 
 
-def filter_sarif(data: dict[str, Any], release_loopback_lines: set[int] | None = None) -> int:
+def filter_sarif(
+    data: dict[str, Any], release_loopback_lines: set[int] | None = None
+) -> int:
     """Remove only known false positives in-place; preserve all other results."""
     removed = 0
     for run in data.get("runs", []):
@@ -146,7 +148,9 @@ def filter_sarif(data: dict[str, Any], release_loopback_lines: set[int] | None =
         for result in run.get("results", []):
             if is_tauri_ipc_csp_false_positive(result) or (
                 release_loopback_lines is not None
-                and is_release_migration_loopback_fixture(result, release_loopback_lines)
+                and is_release_migration_loopback_fixture(
+                    result, release_loopback_lines
+                )
             ):
                 removed += 1
             else:
@@ -163,7 +167,10 @@ def main() -> None:
         raise SystemExit(str(error)) from error
 
     config_lines = Path(TARGET).read_text(encoding="utf-8").splitlines()
-    if len(config_lines) < TARGET_LINE or config_lines[TARGET_LINE - 1] != EXPECTED_CSP_LINE:
+    if (
+        len(config_lines) < TARGET_LINE
+        or config_lines[TARGET_LINE - 1] != EXPECTED_CSP_LINE
+    ):
         raise SystemExit(
             "Tauri CSP changed: re-review the DevSkim exception before updating its guard."
         )
@@ -177,11 +184,13 @@ def main() -> None:
                 artifact = physical.get("artifactLocation", {})
                 uri = str(artifact.get("uri", "")).replace("\\", "/")
                 if uri.endswith(RELEASE_TARGET) or "release.yml" in uri:
-                    release_findings.append((
-                        result.get("ruleId"),
-                        uri,
-                        physical.get("region", {}).get("startLine"),
-                    ))
+                    release_findings.append(
+                        (
+                            result.get("ruleId"),
+                            uri,
+                            physical.get("region", {}).get("startLine"),
+                        )
+                    )
     print(f"DevSkim release.yml findings before filtering: {release_findings}")
     removed = filter_sarif(data, allowed_release_lines)
     if removed:

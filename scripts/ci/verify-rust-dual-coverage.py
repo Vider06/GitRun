@@ -92,9 +92,7 @@ def has_proof_construct(entrypoint: str, tool: str) -> bool:
     return inline_verus or attribute_verus
 
 
-def write_report(
-    sources: set[str], rows: dict[str, tuple[str, ...]]
-) -> dict[str, int]:
+def write_report(sources: set[str], rows: dict[str, tuple[str, ...]]) -> dict[str, int]:
     kani_results = read_results(KANI_RESULTS)
     verus_results = read_results(VERUS_RESULTS)
     counts = {
@@ -111,9 +109,7 @@ def write_report(
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     with REPORT.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
-        writer.writerow(
-            ["SOURCE_FILE", "KANI_STATUS", "VERUS_STATUS", "SCOPE_STATUS"]
-        )
+        writer.writerow(["SOURCE_FILE", "KANI_STATUS", "VERUS_STATUS", "SCOPE_STATUS"])
         for source in sorted(sources):
             mapping = rows.get(source)
             if mapping is None:
@@ -159,8 +155,11 @@ def write_report(
 
 
 def write_summary(
-    counts: dict[str, int], total: int, issues: list[str],
-    kani_job_result: str, verus_job_result: str,
+    counts: dict[str, int],
+    total: int,
+    issues: list[str],
+    kani_job_result: str,
+    verus_job_result: str,
 ) -> None:
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary:
@@ -181,13 +180,19 @@ def write_summary(
         handle.write(f"| Tracked Rust source files | {total} |\n")
         handle.write(f"| Kani job result | {kani_job_result} |\n")
         handle.write(f"| Verus job result | {verus_job_result} |\n")
-        handle.write(f"| Proof scopes declared IMPLEMENTED | {counts['IMPLEMENTED']} |\n")
+        handle.write(
+            f"| Proof scopes declared IMPLEMENTED | {counts['IMPLEMENTED']} |\n"
+        )
         handle.write(f"| Kani successful source proofs | {counts['KANI_PROVEN']} |\n")
         handle.write(f"| Verus successful source proofs | {counts['VERUS_PROVEN']} |\n")
         handle.write(f"| Proven by both Kani and Verus | {counts['PROVEN']} |\n")
         handle.write(f"| Failed by at least one verifier | {counts['FAILED']} |\n")
-        handle.write(f"| Awaiting one or both verifier results | {counts['UNVERIFIED']} |\n")
-        handle.write(f"| Formally NOT_APPLICABLE with documented reason | {counts['NOT_APPLICABLE']} |\n")
+        handle.write(
+            f"| Awaiting one or both verifier results | {counts['UNVERIFIED']} |\n"
+        )
+        handle.write(
+            f"| Formally NOT_APPLICABLE with documented reason | {counts['NOT_APPLICABLE']} |\n"
+        )
         handle.write(f"| Proof scopes still PLANNED | {counts['PLANNED']} |\n")
         handle.write(f"| Sources without a valid mapping | {counts['UNMAPPED']} |\n")
         handle.write(f"| Manifest / ownership issues | {len(issues)} |\n")
@@ -208,7 +213,9 @@ def main() -> int:
     rows: dict[str, tuple[str, ...]] = {}
 
     if not sources:
-        print("No tracked Rust sources found; refusing an empty audit.", file=sys.stderr)
+        print(
+            "No tracked Rust sources found; refusing an empty audit.", file=sys.stderr
+        )
         return 1
     if not MANIFEST.is_file():
         print(f"Required proof-scope manifest is missing: {MANIFEST}", file=sys.stderr)
@@ -217,7 +224,9 @@ def main() -> int:
     with MANIFEST.open(encoding="utf-8", newline="") as handle:
         reader = csv.reader(handle, delimiter="\t")
         if next(reader, []) != EXPECTED_HEADER:
-            issues.append("Manifest header does not match the required eight-column schema.")
+            issues.append(
+                "Manifest header does not match the required eight-column schema."
+            )
         for line, row in enumerate(reader, start=2):
             if not row or (len(row) == 1 and not row[0].strip()):
                 continue
@@ -240,7 +249,9 @@ def main() -> int:
             if source in rows:
                 issues.append(f"Duplicate source mapping: {source}")
                 continue
-            if not all((source, scope, kani_obligations, kani_cases, verus_obligations)):
+            if not all(
+                (source, scope, kani_obligations, kani_cases, verus_obligations)
+            ):
                 issues.append(
                     f"Manifest line {line}: source and all proof-scope descriptions are required."
                 )
@@ -262,7 +273,9 @@ def main() -> int:
             if status == "IMPLEMENTED":
                 for tool, entrypoint in (("KANI", kani), ("VERUS", verus)):
                     if not entrypoint:
-                        issues.append(f"{tool} entrypoint missing for implemented scope {source}.")
+                        issues.append(
+                            f"{tool} entrypoint missing for implemented scope {source}."
+                        )
                         continue
                     entrypoint_path = ROOT / entrypoint
                     if not entrypoint_path.is_file():
@@ -302,7 +315,9 @@ def main() -> int:
     if counts["UNMAPPED"]:
         issues.append(f"{counts['UNMAPPED']} tracked Rust source files are unmapped.")
     if counts["FAILED"]:
-        issues.append(f"{counts['FAILED']} source scopes failed at least one formal verifier.")
+        issues.append(
+            f"{counts['FAILED']} source scopes failed at least one formal verifier."
+        )
     if counts["UNVERIFIED"]:
         issues.append(
             f"{counts['UNVERIFIED']} implemented source scopes lack successful results "

@@ -35,10 +35,14 @@ def main() -> int:
     try:
         product_version = (ROOT / "version.txt").read_text(encoding="utf-8").strip()
         if not STABLE_VERSION.fullmatch(product_version):
-            fail(f"version.txt must contain one stable MAJOR.MINOR.PATCH version, got {product_version!r}")
+            fail(
+                f"version.txt must contain one stable MAJOR.MINOR.PATCH version, got {product_version!r}"
+            )
 
         workspace = read_toml(ROOT / "Cargo.toml")
-        workspace_version = workspace.get("workspace", {}).get("package", {}).get("version")
+        workspace_version = (
+            workspace.get("workspace", {}).get("package", {}).get("version")
+        )
         lock = read_toml(ROOT / "Cargo.lock")
         locked = {}
         for package in lock.get("package", []):
@@ -56,7 +60,9 @@ def main() -> int:
             if version == {"workspace": True}:
                 version = workspace_version
             if not isinstance(name, str) or not isinstance(version, str):
-                errors.append(f"{manifest_path.relative_to(ROOT)}: package name/version is not an explicit string or workspace version")
+                errors.append(
+                    f"{manifest_path.relative_to(ROOT)}: package name/version is not an explicit string or workspace version"
+                )
                 continue
             checked += 1
             if version not in locked.get(name, set()):
@@ -69,26 +75,47 @@ def main() -> int:
 
         if not args.cargo_only:
             dashboard = ROOT / "crates/gitrun-dashboard-tauri"
-            package = json.loads((dashboard / "package.json").read_text(encoding="utf-8"))
-            lock_json = json.loads((dashboard / "package-lock.json").read_text(encoding="utf-8"))
-            tauri = json.loads((dashboard / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+            package = json.loads(
+                (dashboard / "package.json").read_text(encoding="utf-8")
+            )
+            lock_json = json.loads(
+                (dashboard / "package-lock.json").read_text(encoding="utf-8")
+            )
+            tauri = json.loads(
+                (dashboard / "src-tauri/tauri.conf.json").read_text(encoding="utf-8")
+            )
             values = {
                 "package.json": package.get("version"),
                 "package-lock.json": lock_json.get("version"),
-                "package-lock.json root package": lock_json.get("packages", {}).get("", {}).get("version"),
+                "package-lock.json root package": lock_json.get("packages", {})
+                .get("", {})
+                .get("version"),
                 "tauri.conf.json": tauri.get("version"),
             }
-            mismatches = [f"{name}={value!r} (expected {product_version})"
-                          for name, value in values.items() if value != product_version]
+            mismatches = [
+                f"{name}={value!r} (expected {product_version})"
+                for name, value in values.items()
+                if value != product_version
+            ]
             if mismatches:
-                fail("Release product-version metadata is inconsistent:\n  " + "\n  ".join(mismatches))
+                fail(
+                    "Release product-version metadata is inconsistent:\n  "
+                    + "\n  ".join(mismatches)
+                )
 
         print(
             f"Version consistency: PASS ({checked} Cargo packages; "
             f"{'Cargo-only' if args.cargo_only else 'product metadata and Cargo'}; product {product_version})"
         )
         return 0
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        json.JSONDecodeError,
+        tomllib.TOMLDecodeError,
+    ) as error:
         print(f"check-version-consistency: ERROR: {error}", file=sys.stderr)
         return 1
 

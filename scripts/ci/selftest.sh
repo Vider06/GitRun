@@ -5,7 +5,11 @@ set -euo pipefail
 source "$RUNNER_TEMP/ci-lib.sh"
 fail=0
 expect() { # name needle haystack
-  if grep -qF -- "$2" <<<"$3"; then printf '✅ %s\n' "$1"; else printf '❌ %s — expected to find: %s\n' "$1" "$2"; head -n 6 <<<"$3"; fail=1; fi
+  if grep -qF -- "$2" <<<"$3"; then printf '✅ %s\n' "$1"; else
+    printf '❌ %s — expected to find: %s\n' "$1" "$2"
+    head -n 6 <<<"$3"
+    fail=1
+  fi
 }
 ws="$GITHUB_WORKSPACE"
 
@@ -67,20 +71,33 @@ expect "property escaping" 'a%3Ab%2Cc' "$(ci_escp 'a:b,c')"
 # Exercise the shared per-job report with isolated files so the test
 # cannot pollute this job's real summary, cache data or error report.
 test_dir="$RUNNER_TEMP/gitrun-ci-report-selftest"
-rm -rf "$test_dir"; mkdir -p "$test_dir/cache-data"
-printf 'fixture\n' > "$test_dir/cache-data/item"
-saved_ci_dir="$CI_DIR"; saved_ci_steps="$CI_STEPS"; saved_ci_caches="$CI_CACHES"
-saved_ci_checks="$CI_CHECKS"; saved_ci_annot="$CI_ANNOT"; saved_ci_tails="$CI_TAILS"
-saved_ci_details="$CI_DETAILS"; saved_summary="$GITHUB_STEP_SUMMARY"
-CI_DIR="$test_dir"; CI_LOGS="$test_dir/logs"; CI_STEPS="$test_dir/steps.tsv"
-CI_CACHES="$test_dir/caches.tsv"; CI_CHECKS="$test_dir/checks.tsv"
-CI_ANNOT="$test_dir/annotations.txt"; CI_TAILS="$test_dir/tails.txt"
-CI_DETAILS="$test_dir/details.md"; GITHUB_STEP_SUMMARY="$test_dir/summary.md"
-mkdir -p "$CI_LOGS"; touch "$CI_STEPS" "$CI_CACHES" "$CI_CHECKS" "$CI_ANNOT" "$CI_TAILS" "$CI_DETAILS"
-date +%s > "$CI_DIR/t0"; date -u +'%Y-%m-%dT%H:%M:%SZ' > "$CI_DIR/started_at"
+rm -rf "$test_dir"
+mkdir -p "$test_dir/cache-data"
+printf 'fixture\n' >"$test_dir/cache-data/item"
+saved_ci_dir="$CI_DIR"
+saved_ci_steps="$CI_STEPS"
+saved_ci_caches="$CI_CACHES"
+saved_ci_checks="$CI_CHECKS"
+saved_ci_annot="$CI_ANNOT"
+saved_ci_tails="$CI_TAILS"
+saved_ci_details="$CI_DETAILS"
+saved_summary="$GITHUB_STEP_SUMMARY"
+CI_DIR="$test_dir"
+CI_LOGS="$test_dir/logs"
+CI_STEPS="$test_dir/steps.tsv"
+CI_CACHES="$test_dir/caches.tsv"
+CI_CHECKS="$test_dir/checks.tsv"
+CI_ANNOT="$test_dir/annotations.txt"
+CI_TAILS="$test_dir/tails.txt"
+CI_DETAILS="$test_dir/details.md"
+GITHUB_STEP_SUMMARY="$test_dir/summary.md"
+mkdir -p "$CI_LOGS"
+touch "$CI_STEPS" "$CI_CACHES" "$CI_CHECKS" "$CI_ANNOT" "$CI_TAILS" "$CI_DETAILS"
+date +%s >"$CI_DIR/t0"
+date -u +'%Y-%m-%dT%H:%M:%SZ' >"$CI_DIR/started_at"
 export GITRUN_JOB_STATUS=success
 ci_check error "report self-test success" true
-CI_SUPPRESS_ANNOTATIONS=1 ci_check warn "report self-test warning" false > /dev/null
+CI_SUPPRESS_ANNOTATIONS=1 ci_check warn "report self-test warning" false >/dev/null
 ci_gate error "report self-test gate" true
 ci_cache_note "report-cache" "requested-key" "restored-partial-key" "$test_dir/cache-data"
 echo "- Runtime-generated detail fixture." | ci_sum
@@ -98,15 +115,34 @@ else
   fail=1
 fi
 expect "standard report marks warning step" "| report self-test warning | warning |" "$(cat "$GITHUB_STEP_SUMMARY")"
-CI_DIR="$saved_ci_dir"; CI_STEPS="$saved_ci_steps"; CI_CACHES="$saved_ci_caches"
-CI_CHECKS="$saved_ci_checks"; CI_ANNOT="$saved_ci_annot"; CI_TAILS="$saved_ci_tails"
-CI_DETAILS="$saved_ci_details"; GITHUB_STEP_SUMMARY="$saved_summary"
+CI_DIR="$saved_ci_dir"
+CI_STEPS="$saved_ci_steps"
+CI_CACHES="$saved_ci_caches"
+CI_CHECKS="$saved_ci_checks"
+CI_ANNOT="$saved_ci_annot"
+CI_TAILS="$saved_ci_tails"
+CI_DETAILS="$saved_ci_details"
+GITHUB_STEP_SUMMARY="$saved_summary"
 unset GITRUN_JOB_STATUS
-if ci_run "intentional failure (exit code is propagated)" bash -c 'exit 7' > /dev/null; then echo "❌ ci_run swallowed a failure"; fail=1; else echo "✅ ci_run propagates failures"; fi
-if CI_LEVEL=warning ci_run "advisory failure" bash -c 'exit 7' > /dev/null; then echo "✅ advisory runs do not fail"; else echo "❌ advisory run failed"; fail=1; fi
-printf 'x' > "$RUNNER_TEMP/selftest.bin"
-if ci_tool selftest 1 "file://$RUNNER_TEMP/selftest.bin" 0000 bin > /dev/null 2>&1; then echo "❌ checksum mismatch was accepted"; fail=1; else echo "✅ checksum mismatch is rejected"; fi
+if ci_run "intentional failure (exit code is propagated)" bash -c 'exit 7' >/dev/null; then
+  echo "❌ ci_run swallowed a failure"
+  fail=1
+else echo "✅ ci_run propagates failures"; fi
+if CI_LEVEL=warning ci_run "advisory failure" bash -c 'exit 7' >/dev/null; then echo "✅ advisory runs do not fail"; else
+  echo "❌ advisory run failed"
+  fail=1
+fi
+printf 'x' >"$RUNNER_TEMP/selftest.bin"
+if ci_tool selftest 1 "file://$RUNNER_TEMP/selftest.bin" 0000 bin >/dev/null 2>&1; then
+  echo "❌ checksum mismatch was accepted"
+  fail=1
+else echo "✅ checksum mismatch is rejected"; fi
 # The self-test deliberately produced failures: they must not leak into this job's report.
-: > "$CI_ANNOT"; : > "$CI_TAILS"; : > "$CI_STEPS"
-[ "$fail" -eq 0 ] || { ci_err "CI helper self-test failed: a log parser or helper is broken"; exit 1; }
+: >"$CI_ANNOT"
+: >"$CI_TAILS"
+: >"$CI_STEPS"
+[ "$fail" -eq 0 ] || {
+  ci_err "CI helper self-test failed: a log parser or helper is broken"
+  exit 1
+}
 echo "all helper self-tests passed"

@@ -96,8 +96,7 @@ def describe_jobs(jobs: list[dict[str, Any]]) -> list[str]:
         name = job.get("name", f"job-{job.get('id', 'unknown')}")
         conclusion = job.get("conclusion")
         lines.append(
-            f"- CI job **{name}**: status={job.get('status')}, "
-            f"conclusion={conclusion}."
+            f"- CI job **{name}**: status={job.get('status')}, conclusion={conclusion}."
         )
         for step in job.get("steps", []):
             if step.get("conclusion") not in {"success", "skipped", None}:
@@ -134,9 +133,7 @@ def main() -> int:
 
     repository_path = urllib.parse.quote(repository, safe="/")
     main_ref_url = f"{api_url}/repos/{repository_path}/git/ref/heads/main"
-    main_sha = (
-        api_json(main_ref_url, token).get("object", {}).get("sha", "").lower()
-    )
+    main_sha = api_json(main_ref_url, token).get("object", {}).get("sha", "").lower()
     if not main_sha:
         raise GateError("could not resolve refs/heads/main from GitHub")
     if release_sha != main_sha:
@@ -216,18 +213,14 @@ def main() -> int:
     jobs = api_json(jobs_url, token).get("jobs", [])
     report.extend(describe_jobs(jobs))
     failed_jobs = [
-        job
-        for job in jobs
-        if job.get("conclusion") not in {"success", "skipped"}
+        job for job in jobs if job.get("conclusion") not in {"success", "skipped"}
     ]
 
     if selected_run.get("conclusion") != "success" or failed_jobs:
         report.append(
             f"- CI workflow conclusion: **{selected_run.get('conclusion')}**."
         )
-        failed_names = [
-            job.get("name", str(job.get("id"))) for job in failed_jobs
-        ]
+        failed_names = [job.get("name", str(job.get("id"))) for job in failed_jobs]
         raise GateError(
             f"exact CI run #{run_id} did not pass; unsuccessful jobs: "
             + (", ".join(failed_names) if failed_names else "workflow-level failure")
@@ -249,9 +242,7 @@ def main() -> int:
 
     run_attempt = int(selected_run.get("run_attempt", 1))
     artifact_name = f"{ARTIFACT_PREFIX}-{run_attempt}"
-    artifact_query = urllib.parse.urlencode(
-        {"name": artifact_name, "per_page": 100}
-    )
+    artifact_query = urllib.parse.urlencode({"name": artifact_name, "per_page": 100})
     artifacts_url = (
         f"{api_url}/repos/{repository_path}/actions/runs/{run_id}/artifacts?"
         f"{artifact_query}"
@@ -260,8 +251,7 @@ def main() -> int:
     matches = [
         artifact
         for artifact in artifacts
-        if artifact.get("name") == artifact_name
-        and not artifact.get("expired", False)
+        if artifact.get("name") == artifact_name and not artifact.get("expired", False)
     ]
     if len(matches) != 1:
         raise GateError(
@@ -294,7 +284,9 @@ def main() -> int:
                 )
             attestation = json.loads(archive.read(json_files[0]))
     except (zipfile.BadZipFile, json.JSONDecodeError, KeyError) as error:
-        raise GateError(f"could not decode the CI attestation archive: {error}") from error
+        raise GateError(
+            f"could not decode the CI attestation archive: {error}"
+        ) from error
 
     expected_fields = {
         "schema_version": 1,
@@ -318,11 +310,15 @@ def main() -> int:
     attested_jobs = attestation.get("jobs")
     if not isinstance(attested_jobs, dict) or not attested_jobs:
         raise GateError("attestation contains no per-job results")
-    workflow_lines = open(".github/workflows/ci.yml", encoding="utf-8").read().splitlines()
+    workflow_lines = (
+        open(".github/workflows/ci.yml", encoding="utf-8").read().splitlines()
+    )
     try:
         jobs_marker = workflow_lines.index("jobs:")
     except ValueError as error:
-        raise GateError("checked-out CI workflow has no top-level jobs section") from error
+        raise GateError(
+            "checked-out CI workflow has no top-level jobs section"
+        ) from error
     expected_job_ids = set()
     for line in workflow_lines[jobs_marker + 1 :]:
         if line and not line.startswith(" "):
@@ -358,9 +354,7 @@ def main() -> int:
     for job_id in REQUIRED_JOBS:
         details = attested_jobs.get(job_id)
         if not isinstance(details, dict) or details.get("result") != "success":
-            raise GateError(
-                f"mandatory verification job {job_id!r} did not succeed"
-            )
+            raise GateError(f"mandatory verification job {job_id!r} did not succeed")
 
     report.append("- CI job `verification-attestation`: **success**.")
     report.append(
@@ -368,9 +362,7 @@ def main() -> int:
         f"(artifact ID {matches[0].get('id')})."
     )
     report.append(f"- Per-job records validated: **{len(attested_jobs)}**.")
-    report.append(
-        "- Kani, Verus, dual-verifier gate, Miri and CI summary all passed."
-    )
+    report.append("- Kani, Verus, dual-verifier gate, Miri and CI summary all passed.")
     latest_main_sha = (
         api_json(main_ref_url, token).get("object", {}).get("sha", "").lower()
     )

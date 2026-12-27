@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check GitRun CI orchestration and mandatory preflight dependency contracts."""
+
 import re
 from pathlib import Path
 
@@ -19,6 +20,7 @@ for index, (start, name) in enumerate(job_starts):
     end = job_starts[index + 1][0] if index + 1 < len(job_starts) else len(lines)
     jobs[name] = "\n".join(lines[start:end])
 
+
 def needs_for(block):
     match = re.search(r"(?m)^    needs:(.*)$", block)
     if not match:
@@ -29,13 +31,14 @@ def needs_for(block):
     if value:
         return {value}
     result = set()
-    for line in block[match.end():].splitlines():
+    for line in block[match.end() :].splitlines():
         if not line.startswith("      - "):
             if line.strip() and not line.startswith("      "):
                 break
             continue
         result.add(line.removeprefix("      - ").strip())
     return result
+
 
 errors = []
 preflight = {"python-quality", "workflows"}
@@ -61,7 +64,9 @@ for name, block in jobs.items():
         continue
     missing = preflight - needs_for(block)
     if missing:
-        errors.append(f"{name} can start without mandatory preflight: {', '.join(sorted(missing))}")
+        errors.append(
+            f"{name} can start without mandatory preflight: {', '.join(sorted(missing))}"
+        )
 
 if not job_starts or job_starts[-1][1] != "summary":
     errors.append("summary must be the final workflow job")
@@ -69,7 +74,12 @@ elif "verification-attestation" not in needs_for(jobs["summary"]):
     errors.append("summary must wait for verification-attestation")
 
 python_job = jobs.get("python-quality", "")
-for command in ("python-quality-setup", "python-compile", "python-lint", "python-tests"):
+for command in (
+    "python-quality-setup",
+    "python-compile",
+    "python-lint",
+    "python-tests",
+):
     if f"ci-workflow.py {command}" not in python_job:
         errors.append(f"Python quality job is missing step command: {command}")
 
@@ -78,10 +88,17 @@ for command in ("actionlint", "act-dry-run", "zizmor-audit"):
     if f"ci-workflow.py {command}" not in workflow_job:
         errors.append(f"workflow preflight is missing validator: {command}")
 
-run_blocks = [i + 1 for i, line in enumerate(lines) if line.strip() in ("run: |", "run: >")]
+run_blocks = [
+    i + 1 for i, line in enumerate(lines) if line.strip() in ("run: |", "run: >")
+]
 if len(run_blocks) != 1:
-    errors.append(f"expected only the initial bootstrap run block, found {len(run_blocks)}")
-elif not any("Bootstrap (helpers, diagnostics, jq)" in line for line in lines[max(0, run_blocks[0] - 4):run_blocks[0]]):
+    errors.append(
+        f"expected only the initial bootstrap run block, found {len(run_blocks)}"
+    )
+elif not any(
+    "Bootstrap (helpers, diagnostics, jq)" in line
+    for line in lines[max(0, run_blocks[0] - 4) : run_blocks[0]]
+):
     errors.append("the only multiline run block must be the initial bootstrap")
 
 if errors:
@@ -91,7 +108,9 @@ if errors:
 
 print(f"PASS: parsed {len(jobs)} CI jobs")
 print("PASS: Python and workflow preflight wait for detect/bootstrap via cargo-lock")
-print(f"PASS: all {len(jobs) - len(exempt)} downstream jobs require both preflight checks")
+print(
+    f"PASS: all {len(jobs) - len(exempt)} downstream jobs require both preflight checks"
+)
 print("PASS: verification summary is the final job")
 print("PASS: Python quality is split into setup, compile, lint and unit-test steps")
 print("PASS: actionlint, act dry-run and zizmor are required workflow checks")

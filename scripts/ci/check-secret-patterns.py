@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Scan tracked text files for credential-shaped strings and emit GitHub SARIF findings."""
+
 from __future__ import annotations
 
 import argparse
@@ -139,7 +140,9 @@ def _scan() -> list[dict[str, Any]]:
                                 {
                                     "physicalLocation": {
                                         "artifactLocation": {
-                                            "uri": quote(Path(relative).as_posix(), safe="/.-_")
+                                            "uri": quote(
+                                                Path(relative).as_posix(), safe="/.-_"
+                                            )
                                         },
                                         "region": {
                                             "startLine": line_number,
@@ -215,7 +218,9 @@ def main() -> int:
     if args.sarif_file is not None:
         _write_sarif(args.sarif_file, results)
     if args.defer_failure:
-        print(f"Prepared SARIF report with {len(results)} finding(s); upload precedes the gate.")
+        print(
+            f"Prepared SARIF report with {len(results)} finding(s); upload precedes the gate."
+        )
         return 0
     return 1 if results else 0
 

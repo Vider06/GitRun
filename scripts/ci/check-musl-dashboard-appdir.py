@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Validate a staged GitRun musl Dashboard AppDir without executing its ELF files."""
+
 from __future__ import annotations
 
 import argparse
@@ -15,7 +16,9 @@ MACHINES = {
 
 
 def command(*args: str) -> str:
-    result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    result = subprocess.run(
+        args, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
+    )
     if result.returncode:
         raise RuntimeError(f"{' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout
@@ -50,7 +53,9 @@ def main() -> int:
 
     desktop_files = list(appdir.glob("*.desktop"))
     if [path.name for path in desktop_files] != ["GitRun.desktop"]:
-        errors.append(f"expected exactly GitRun.desktop, found {[path.name for path in desktop_files]}")
+        errors.append(
+            f"expected exactly GitRun.desktop, found {[path.name for path in desktop_files]}"
+        )
 
     apprun = appdir / "AppRun"
     if apprun.is_file():
@@ -85,15 +90,23 @@ def main() -> int:
         machine = re.search(r"^\s*Machine:\s*(.+)$", header, re.MULTILINE)
         actual_machine = machine.group(1).strip() if machine else "unknown"
         if actual_machine != expected_machine:
-            errors.append(f"{path.relative_to(appdir)} has machine {actual_machine}, expected {expected_machine}")
+            errors.append(
+                f"{path.relative_to(appdir)} has machine {actual_machine}, expected {expected_machine}"
+            )
 
-        match = re.search(r"Requesting program interpreter:\s*([^\]]+)", program_headers)
+        match = re.search(
+            r"Requesting program interpreter:\s*([^\]]+)", program_headers
+        )
         interpreter = match.group(1).strip() if match else ""
         if "ld-linux" in interpreter or "ld-2" in interpreter:
-            errors.append(f"{path.relative_to(appdir)} contains a glibc interpreter: {interpreter}")
+            errors.append(
+                f"{path.relative_to(appdir)} contains a glibc interpreter: {interpreter}"
+            )
         elif interpreter:
             if "ld-musl-" not in interpreter:
-                errors.append(f"{path.relative_to(appdir)} has an unrecognized interpreter: {interpreter}")
+                errors.append(
+                    f"{path.relative_to(appdir)} has an unrecognized interpreter: {interpreter}"
+                )
             else:
                 musl_interpreters += 1
 
@@ -110,7 +123,9 @@ def main() -> int:
         for error in errors:
             print(f"- {error}", file=sys.stderr)
         return 1
-    print(f"Musl Dashboard AppDir validation: PASS ({args.target}, {elf_count} ELF files)")
+    print(
+        f"Musl Dashboard AppDir validation: PASS ({args.target}, {elf_count} ELF files)"
+    )
     return 0
 
 

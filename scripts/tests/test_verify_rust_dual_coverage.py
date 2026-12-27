@@ -109,7 +109,10 @@ class DualVerifierCoverageTests(unittest.TestCase):
         # The gate intentionally emits GitHub ::error annotations for failing
         # fixtures. Capture both streams so unit-test cases do not create false
         # workflow annotations in the Python quality job.
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             return DUAL_COVERAGE.main()
 
     def read_report(self) -> list[dict[str, str]]:
@@ -193,7 +196,9 @@ class DualVerifierCoverageTests(unittest.TestCase):
         self.assertEqual(row["VERUS_STATUS"], "UNVERIFIED")
         self.assertEqual(row["SCOPE_STATUS"], "UNVERIFIED")
 
-    def test_planned_source_keeps_gate_closed_and_is_not_reported_as_proven(self) -> None:
+    def test_planned_source_keeps_gate_closed_and_is_not_reported_as_proven(
+        self,
+    ) -> None:
         self.write_manifest(
             [
                 (
@@ -218,7 +223,9 @@ class DualVerifierCoverageTests(unittest.TestCase):
         self.assertEqual(row["SCOPE_STATUS"], "PLANNED")
         self.assertIn("Formal coverage gate | **CLOSED**", self.summary.read_text())
 
-    def test_not_applicable_scope_is_documented_and_never_reported_as_proven(self) -> None:
+    def test_not_applicable_scope_is_documented_and_never_reported_as_proven(
+        self,
+    ) -> None:
         self.write_manifest(
             [
                 (
@@ -273,9 +280,7 @@ class DualVerifierCoverageTests(unittest.TestCase):
         self.assertIn("Formal coverage gate | **OPEN**", summary)
 
     def test_missing_source_mapping_keeps_gate_closed_and_is_reported(self) -> None:
-        (self.root / "src/other.rs").write_text(
-            "pub fn other() {}\n", encoding="utf-8"
-        )
+        (self.root / "src/other.rs").write_text("pub fn other() {}\n", encoding="utf-8")
         self.sources_mock.return_value = {"src/policy.rs", "src/other.rs"}
 
         result = self.run_gate()
@@ -288,9 +293,13 @@ class DualVerifierCoverageTests(unittest.TestCase):
         self.assertEqual(rows["src/other.rs"]["VERUS_STATUS"], "UNVERIFIED")
         self.assertEqual(rows["src/other.rs"]["SCOPE_STATUS"], "UNMAPPED")
         self.assertIn("Sources without a valid mapping | 1", self.summary.read_text())
-        self.assertIn("sources without a valid mapping", self.summary.read_text().lower())
+        self.assertIn(
+            "sources without a valid mapping", self.summary.read_text().lower()
+        )
 
-    def test_implemented_scope_requires_existing_source_connected_entrypoints(self) -> None:
+    def test_implemented_scope_requires_existing_source_connected_entrypoints(
+        self,
+    ) -> None:
         self.write_manifest(
             [
                 (

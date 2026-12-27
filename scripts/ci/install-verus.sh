@@ -40,6 +40,6 @@ if [[ ! -f "$root/installed/cargo-verus" ]]; then
 fi
 chmod +x "$root/installed/cargo-verus"
 "$root/installed/cargo-verus" --help >/dev/null
-echo "$root/installed" >> "$GITHUB_PATH"
-echo "VERUS_PATH=$root/installed/verus" >> "$GITHUB_ENV"
+echo "$root/installed" >>"$GITHUB_PATH"
+echo "VERUS_PATH=$root/installed/verus" >>"$GITHUB_ENV"
 "$root/installed/verus" --version

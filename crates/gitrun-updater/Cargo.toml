@@ -12,7 +12,11 @@ gitrun-core = { path = "../gitrun-core" }
 gitrun-platform = { path = "../gitrun-platform" }
 libc = "0.2"
 flate2 = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "blocking",
+  "rustls-tls",
+  "json",
+] }
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

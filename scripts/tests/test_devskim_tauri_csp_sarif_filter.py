@@ -24,12 +24,18 @@ def finding(
     return {
         "ruleId": rule_id,
         "message": {"text": "scanner finding"},
-        "locations": [{
-            "physicalLocation": {
-                "artifactLocation": {"uri": path},
-                "region": {"startLine": line, "startColumn": start, "endColumn": end},
+        "locations": [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": path},
+                    "region": {
+                        "startLine": line,
+                        "startColumn": start,
+                        "endColumn": end,
+                    },
+                }
             }
-        }],
+        ],
     }
 
 
@@ -52,12 +58,12 @@ class DevSkimTauriCspFilterTests(unittest.TestCase):
 
     def test_rejects_missing_or_misplaced_release_suppression_markers(self) -> None:
         fixture = [
-            f'{anchor} # {RELEASE_SUPPRESSION_MARKER}'
+            f"{anchor} # {RELEASE_SUPPRESSION_MARKER}"
             for anchor in RELEASE_LOOPBACK_ANCHORS
         ]
         with self.assertRaises(ValueError):
             release_migration_loopback_lines(fixture[:-1])
-        fixture[0] = f'ordinary HTTP operation # {RELEASE_SUPPRESSION_MARKER}'
+        fixture[0] = f"ordinary HTTP operation # {RELEASE_SUPPRESSION_MARKER}"
         with self.assertRaises(ValueError):
             release_migration_loopback_lines(fixture)
 

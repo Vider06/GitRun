@@ -37,7 +37,6 @@ request is not proof that every runner process has exited. VM-backed workloads
 are deferred by adaptive resource management until per-VM capacity probing is
 available. See [the Kitty guide](SMART_SCHEDULER.md).
 
-
 ## Docker socket access is host-level privilege
 
 Direct Docker-socket access for workflow runners is **disabled by default**. It is a repository-specific compatibility opt-in controlled by `DockerPolicy::direct_socket_enabled`.
@@ -51,7 +50,7 @@ For a repository that explicitly enables it, a Linux runner container is started
 
 **This is equivalent to granting the runner container root-equivalent access to the Docker host it runs on.** Anyone who can execute arbitrary code inside a Linux runner that holds the Docker socket can use Docker host authority.
 
-This compatibility mode is intentional for workflows that genuinely need direct Docker daemon access. It is not required for GitDockRun, the Git*Run API, or normal runner operation.
+This compatibility mode is intentional for workflows that genuinely need direct Docker daemon access. It is not required for GitDockRun, the Git\*Run API, or normal runner operation.
 
 GitRun also applies Docker-level hardening to Linux runners by default: all Linux capabilities are dropped and only `CHOWN`, `SETUID`, `SETGID`, and `DAC_OVERRIDE` are added back, and `no-new-privileges` is enabled for the hardened socket-compatibility path. **This does not remove Docker-socket privilege itself.**
 
@@ -59,7 +58,7 @@ The hardening can only be disabled through the explicit unsafe-runner configurat
 
 Windows runners are only created against configured VM-backed Docker daemons, never the local Linux daemon. They retain the common CPU/memory/network/cache policy, do not receive Linux-only filesystem/capability flags, and request Hyper-V container isolation by default for an additional Windows kernel boundary. Disabling Hyper-V isolation requires the explicit unsafe-runner gate. The VM remains the primary guest boundary for Windows runners.
 
-## Git*Run API trust boundary
+## Git\*Run API trust boundary
 
 The workflow-facing API is a closed operation set. Policy can disable operations, but workflow code cannot create new API/operation pairs.
 
@@ -173,7 +172,6 @@ Untrusted input: workflow code, workflow-visible environment variables, requeste
 
 A successful privileged request therefore requires both authenticated transport identity and authoritative workload binding; policy alone is never treated as proof of identity.
 
-
 ## Runtime-state recovery and privilege boundaries
 
 The dashboard reads security settings directly when the desktop user has permission. On protected system installs, a real `PermissionDenied` may trigger the fixed-purpose `--read-gitrun-settings-root` helper through administrator authorization; the helper validates trusted configuration and protected-file metadata and bounds the returned payload. This does not make the state directory or settings file user-readable, and authorization/helper failures remain errors rather than permission-relaxation fallbacks. See the [consolidated release history](RELEASE_HISTORY.md) and [PR #109](https://github.com/Vider06/GitRun/pull/109).
@@ -203,7 +201,6 @@ PR [#103](https://github.com/Vider06/GitRun/pull/103) merged the legacy recovery
 - The count and disposition of open GitHub Security alerts. A successful CodeQL workflow does not report that count.
 
 See the [release history](RELEASE_HISTORY.md) for the historical audit and migration summary.
-
 
 ### Future Mapping and Think
 

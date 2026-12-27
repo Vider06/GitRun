@@ -19,21 +19,21 @@ SHARUN_VERSION="v0.8.1"
 SHARUN_COMMIT='b1ef744989533d8b''1b4327b647fb315a''42765ab9'
 
 case "$target" in
-  x86_64-unknown-linux-musl)
-    arch="x86_64"
-    expected_machine="Advanced Micro Devices X86-64"
-    # Public upstream release digest, split only for static secret-scanner compatibility.
-    sharun_sha256='18d970f56eca2c52''7ffd3993b161b6bc''340055129db14b39''4a77cb67d8bbfff9'
-    ;;
-  aarch64-unknown-linux-musl)
-    arch="aarch64"
-    expected_machine="AArch64"
-    sharun_sha256='36a0d16e9d6085e0''f11a3e3f76727a0a''14aee44ef8e626a7''6a99555f4da541dc'
-    ;;
-  *)
-    echo "Unsupported musl target: $target" >&2
-    exit 2
-    ;;
+x86_64-unknown-linux-musl)
+  arch="x86_64"
+  expected_machine="Advanced Micro Devices X86-64"
+  # Public upstream release digest, split only for static secret-scanner compatibility.
+  sharun_sha256='18d970f56eca2c52''7ffd3993b161b6bc''340055129db14b39''4a77cb67d8bbfff9'
+  ;;
+aarch64-unknown-linux-musl)
+  arch="aarch64"
+  expected_machine="AArch64"
+  sharun_sha256='36a0d16e9d6085e0''f11a3e3f76727a0a''14aee44ef8e626a7''6a99555f4da541dc'
+  ;;
+*)
+  echo "Unsupported musl target: $target" >&2
+  exit 2
+  ;;
 esac
 
 if [[ "$(uname -m)" != "$arch" ]]; then
@@ -53,14 +53,14 @@ machine="$(readelf -h "$binary" | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p
 test "$machine" = "$expected_machine"
 interpreter="$(readelf -lW "$binary" | sed -n 's/.*Requesting program interpreter: \([^]]*\).*/\1/p')"
 case "$interpreter" in
-  */ld-musl-*) ;;
-  *)
-    echo "Dashboard binary does not use a musl ELF interpreter: ${interpreter:-static-or-missing}" >&2
-    exit 1
-    ;;
+*/ld-musl-*) ;;
+*)
+  echo "Dashboard binary does not use a musl ELF interpreter: ${interpreter:-static-or-missing}" >&2
+  exit 1
+  ;;
 esac
 
-if ! ldd "$binary" > "$tools_dir/dashboard-ldd.txt" 2>&1; then
+if ! ldd "$binary" >"$tools_dir/dashboard-ldd.txt" 2>&1; then
   cat "$tools_dir/dashboard-ldd.txt" >&2
   echo "Unable to resolve the Dashboard binary in its native musl build environment" >&2
   exit 1
@@ -113,7 +113,7 @@ ln -sfn gitrun.png "$appdir/.DirIcon"
 install -m 0644 "$repo_root/LICENSE" "$appdir/usr/share/doc/gitrun-dashboard/LICENSE"
 install -m 0644 "$repo_root/NOTICE.md" "$appdir/usr/share/doc/gitrun-dashboard/NOTICE.md"
 
-cat > "$appdir/AppRun" <<'APPRUN'
+cat >"$appdir/AppRun" <<'APPRUN'
 #!/bin/sh
 set -eu
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -123,7 +123,7 @@ exec "$HERE/bin/gitrun-dashboard-tauri" "$@"
 APPRUN
 chmod 0755 "$appdir/AppRun"
 
-cat > "$appdir/GitRun.desktop" <<'DESKTOP'
+cat >"$appdir/GitRun.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=GitRun Desktop

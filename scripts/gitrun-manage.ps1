@@ -27,21 +27,21 @@ function Read-ProtocolLine {
     return [System.Text.Encoding]::ASCII.GetString($bytes.ToArray())
 }
 function Write-ProtocolLine {
-    param([System.Net.Sockets.NetworkStream]$Stream,[string]$Line)
+    param([System.Net.Sockets.NetworkStream]$Stream, [string]$Line)
     $payload = [System.Text.Encoding]::ASCII.GetBytes($Line + [char]10)
-    $Stream.Write($payload,0,$payload.Length)
+    $Stream.Write($payload, 0, $payload.Length)
     $Stream.Flush()
 }
 function Read-ProtocolBytes {
-    param([System.Net.Sockets.NetworkStream]$Stream,[int]$Length)
+    param([System.Net.Sockets.NetworkStream]$Stream, [int]$Length)
     $buffer = New-Object byte[] $Length
     $offset = 0
     while ($offset -lt $Length) {
-        $read = $Stream.Read($buffer,$offset,$Length-$offset)
+        $read = $Stream.Read($buffer, $offset, $Length - $offset)
         if ($read -le 0) { throw 'Connection closed while receiving GitRun logs.' }
         $offset += $read
     }
-    return ,$buffer
+    return , $buffer
 }
 function Get-SavePath {
     param([string]$DefaultName = 'GitRun-logs.txt')
@@ -66,7 +66,7 @@ function Save-LogBytesWithDialog {
     $name = 'GitRun-logs-{0}.txt' -f (Get-Date -Format 'yyyyMMdd-HHmmss')
     $destination = Get-SavePath -DefaultName $name
     if ([string]::IsNullOrWhiteSpace($destination)) { return $false }
-    [System.IO.File]::WriteAllBytes($destination,$Bytes)
+    [System.IO.File]::WriteAllBytes($destination, $Bytes)
     Open-LogInNotepad -Path $destination
     return $true
 }
@@ -83,7 +83,7 @@ function Receive-RemoteLogFile {
     try {
         & $scpCommand.Source $RemoteSource $temporary
         if ($LASTEXITCODE -ne 0) { throw "scp failed with exit code $LASTEXITCODE." }
-        [System.IO.File]::Copy($temporary,$destination,$true)
+        [System.IO.File]::Copy($temporary, $destination, $true)
         Open-LogInNotepad -Path $destination
         Write-Host "Saved logs to $destination and opened Notepad."
     }
@@ -96,11 +96,11 @@ function Invoke-NativeClipboardCopy {
     # Clipboard contents are written, never read.
     $temporary = Join-Path $env:TEMP ('GitRun-clipboard-{0}.txt' -f [Guid]::NewGuid().ToString('N'))
     try {
-        [System.IO.File]::WriteAllBytes($temporary,$Bytes)
+        [System.IO.File]::WriteAllBytes($temporary, $Bytes)
         $powershell = Get-Command 'powershell.exe' -ErrorAction SilentlyContinue
         if ($null -eq $powershell) { $powershell = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue }
         if ($null -ne $powershell) {
-            $escapedPath = $temporary.Replace("'","''")
+            $escapedPath = $temporary.Replace("'", "''")
             $command = "Set-Clipboard -Value ([System.IO.File]::ReadAllText('$escapedPath',[System.Text.Encoding]::UTF8))"
             $setProcess = New-Object System.Diagnostics.Process
             $setProcess.StartInfo.FileName = $powershell.Source
@@ -127,7 +127,7 @@ function Invoke-NativeClipboardCopy {
         $clip.StartInfo.CreateNoWindow = $true
         [void]$clip.Start()
         try {
-            $writeTask = $clip.StandardInput.BaseStream.WriteAsync($Bytes,0,$Bytes.Length)
+            $writeTask = $clip.StandardInput.BaseStream.WriteAsync($Bytes, 0, $Bytes.Length)
             if (-not $writeTask.Wait(2000)) {
                 try { $clip.Kill() } catch {}
                 return $false
@@ -150,7 +150,7 @@ function Invoke-NativeClipboardCopy {
     }
 }
 function Handle-LogExportClient {
-    param([System.Net.Sockets.TcpClient]$Client,[string]$ExpectedToken)
+    param([System.Net.Sockets.TcpClient]$Client, [string]$ExpectedToken)
     $stream = $Client.GetStream()
     $stream.ReadTimeout = 5000
     $stream.WriteTimeout = 5000
@@ -192,14 +192,14 @@ if ($Target -notmatch '^[A-Za-z0-9._@:-]+$' -or $Target.StartsWith('-')) {
 }
 $ssh = Get-Command 'ssh.exe' -ErrorAction SilentlyContinue
 if ($null -eq $ssh) { $ssh = Get-Command 'ssh' -ErrorAction Stop }
-$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
+$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 $listener.Start()
 $localPort = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
 $remotePort = Get-Random -Minimum 41000 -Maximum 58000
 $token = [Guid]::NewGuid().ToString('N')
 $tokenFileId = [Guid]::NewGuid().ToString('N')
 $tokenFilePath = '/tmp/GitRun-logs-token-{0}.txt' -f $tokenFileId
-$forward = '127.0.0.1:{0}:127.0.0.1:{1}' -f $remotePort,$localPort # DevSkim: ignore DS162092 because the SSH tunnel must bind only to the remote and local loopback interfaces.
+$forward = '127.0.0.1:{0}:127.0.0.1:{1}' -f $remotePort, $localPort # DevSkim: ignore DS162092 because the SSH tunnel must bind only to the remote and local loopback interfaces.
 
 # Send the random token through SSH stdin into a user-owned 0600 file.
 # Keeping the token out of command-line arguments prevents other host users
@@ -209,7 +209,7 @@ $tokenStartInfo.FileName = $ssh.Source
 $tokenStartInfo.UseShellExecute = $false
 $tokenStartInfo.RedirectStandardInput = $true
 $tokenStartInfo.CreateNoWindow = $false
-$tokenStartInfo.Arguments = @('-T',$Target,('umask 077; cat > {0} && chmod 600 {0}' -f $tokenFilePath)) -join ' '
+$tokenStartInfo.Arguments = @('-T', $Target, ('umask 077; cat > {0} && chmod 600 {0}' -f $tokenFilePath)) -join ' '
 $tokenProcess = $null
 try {
     $tokenProcess = [System.Diagnostics.Process]::Start($tokenStartInfo)
@@ -229,7 +229,7 @@ $startInfo = New-Object System.Diagnostics.ProcessStartInfo
 $startInfo.FileName = $ssh.Source
 $startInfo.UseShellExecute = $false
 $startInfo.CreateNoWindow = $false
-$startInfo.Arguments = @('-o','ExitOnForwardFailure=no','-R',$forward,'-tt',$Target,$remoteCommand) -join ' '
+$startInfo.Arguments = @('-o', 'ExitOnForwardFailure=no', '-R', $forward, '-tt', $Target, $remoteCommand) -join ' '
 $sshProcess = $null
 try {
     $sshProcess = [System.Diagnostics.Process]::Start($startInfo)
@@ -237,7 +237,8 @@ try {
         if ($listener.Pending()) {
             $client = $listener.AcceptTcpClient()
             Handle-LogExportClient -Client $client -ExpectedToken $token
-        } else { Start-Sleep -Milliseconds 40 }
+        }
+        else { Start-Sleep -Milliseconds 40 }
         $sshProcess.Refresh()
     }
     $sshProcess.WaitForExit()

@@ -26,10 +26,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "deb",
-      "appimage"
-    ],
+    "targets": ["deb", "appimage"],
     "icon": [
       "icons/gitrun-icon-32.png",
       "icons/gitrun-icon-128.png",

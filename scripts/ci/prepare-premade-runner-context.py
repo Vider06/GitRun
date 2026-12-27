@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify the installer-pinned runner Dockerfile and assemble its minimal build context."""
+
 from __future__ import annotations
 
 import os
@@ -27,7 +28,9 @@ def main() -> int:
         updater,
     )
     if not ref_match or not path_match:
-        raise RuntimeError("canonical Premade runner ref/path constants are missing or malformed")
+        raise RuntimeError(
+            "canonical Premade runner ref/path constants are missing or malformed"
+        )
     pinned_ref = ref_match.group(1)
     pinned_path = path_match.group(1)
 
@@ -35,10 +38,20 @@ def main() -> int:
     premade = runner_temp / "premade-runner.Dockerfile"
     adapted = runner_temp / "premade-runner-adapted.Dockerfile"
     url = f"https://raw.githubusercontent.com/Vider06/GitRun/{pinned_ref}/{pinned_path}"
-    run([
-        "curl", "--fail", "--silent", "--show-error", "--location",
-        "--proto", "=https", url, "-o", str(premade),
-    ])
+    run(
+        [
+            "curl",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            url,
+            "-o",
+            str(premade),
+        ]
+    )
 
     source = premade.read_text(encoding="utf-8")
     for marker in (
@@ -47,7 +60,9 @@ def main() -> int:
         'ENTRYPOINT ["/entrypoint.sh"]',
     ):
         if marker not in source:
-            raise RuntimeError(f"installer-pinned Dockerfile is missing required marker: {marker}")
+            raise RuntimeError(
+                f"installer-pinned Dockerfile is missing required marker: {marker}"
+            )
 
     old_copy = "COPY Cargo.toml Cargo.lock ./\nCOPY crates ./crates"
     new_copy = (
@@ -58,7 +73,9 @@ def main() -> int:
         "COPY crates/gitrun-platform ./crates/gitrun-platform"
     )
     if old_copy not in source:
-        raise RuntimeError("installer Dockerfile workspace COPY block changed unexpectedly")
+        raise RuntimeError(
+            "installer Dockerfile workspace COPY block changed unexpectedly"
+        )
     adapted_source = source.replace(old_copy, new_copy, 1)
     if "COPY crates ./crates" in adapted_source:
         raise RuntimeError("adapted Dockerfile still copies the full crates workspace")
@@ -69,7 +86,9 @@ def main() -> int:
         "COPY crates/gitrun-platform ./crates/gitrun-platform",
     ):
         if marker not in adapted_source:
-            raise RuntimeError(f"adapted Dockerfile is missing required marker: {marker}")
+            raise RuntimeError(
+                f"adapted Dockerfile is missing required marker: {marker}"
+            )
     adapted.write_text(adapted_source, encoding="utf-8")
 
     print(f"Linting immutable installer-pinned Dockerfile: {pinned_path}@{pinned_ref}")
@@ -81,7 +100,9 @@ def main() -> int:
     shutil.rmtree(context, ignore_errors=True)
     (context / "docker/runner").mkdir(parents=True)
 
-    resources = (ROOT / "crates/gitrun-setup/src/resources.rs").read_text(encoding="utf-8")
+    resources = (ROOT / "crates/gitrun-setup/src/resources.rs").read_text(
+        encoding="utf-8"
+    )
     targets: list[str] = []
     inside_inventory = False
     for line in resources.splitlines():
@@ -97,9 +118,13 @@ def main() -> int:
                 if item in ("Cargo.toml", "Cargo.lock") or item.startswith("crates/"):
                     targets.append(item)
     if not inside_inventory:
-        raise RuntimeError("RUNNER_BUILD_FILES inventory is missing from setup resources")
+        raise RuntimeError(
+            "RUNNER_BUILD_FILES inventory is missing from setup resources"
+        )
     if not targets:
-        raise RuntimeError("RUNNER_BUILD_FILES inventory produced no build-context files")
+        raise RuntimeError(
+            "RUNNER_BUILD_FILES inventory produced no build-context files"
+        )
 
     for target in targets:
         destination = context / target
@@ -120,11 +145,15 @@ def main() -> int:
         else:
             source_path = ROOT / target
             if not source_path.is_file():
-                raise RuntimeError(f"runner build inventory references missing file: {target}")
+                raise RuntimeError(
+                    f"runner build inventory references missing file: {target}"
+                )
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_path, destination)
 
-    shutil.copy2(ROOT / "docker/runner/entrypoint.sh", context / "docker/runner/entrypoint.sh")
+    shutil.copy2(
+        ROOT / "docker/runner/entrypoint.sh", context / "docker/runner/entrypoint.sh"
+    )
     shutil.copy2(adapted, context / "Dockerfile")
 
     required = (
@@ -138,9 +167,15 @@ def main() -> int:
         "crates/gitrun-platform/src/lib.rs",
         "docker/runner/entrypoint.sh",
     )
-    missing = [item for item in required if not (context / item).is_file() or (context / item).stat().st_size == 0]
+    missing = [
+        item
+        for item in required
+        if not (context / item).is_file() or (context / item).stat().st_size == 0
+    ]
     if missing:
-        raise RuntimeError("installer runner build context is missing: " + ", ".join(missing))
+        raise RuntimeError(
+            "installer runner build context is missing: " + ", ".join(missing)
+        )
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

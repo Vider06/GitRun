@@ -60,7 +60,7 @@ This requests GitHub's force-cancellation endpoint for an entire workflow run, n
 
 The CLI also contains the fixed-purpose privileged helper used by the dashboard to read protected GitRun settings after a real permission-denied result. That helper is not a generic file-reading interface. See the [consolidated release history](../../docs/RELEASE_HISTORY.md) and [security model](../../docs/SECURITY_MODEL.md).
 
-For feature usage, start with the [main README](../../README.md); for workflow-facing APIs, see the [Git*Run API reference](../../docs/GITRUN_API.md).
+For feature usage, start with the [main README](../../README.md); for workflow-facing APIs, see the [Git\*Run API reference](../../docs/GITRUN_API.md).
 
 ## Terminal management console
 
@@ -85,7 +85,6 @@ The console uses a low-contrast dark surface, rounded panel borders, explicit fo
 On terminals at least 110 columns wide and 24 rows tall, a small **GitRun** mascot panel appears below the section list. It reuses validated ASCII sprites from the shared `src/cat/cat_states.json` catalogue. Errors map to `failed`, active work to `working`, and successful operations to `success`. When no recent operation status takes precedence, the mascot uses the selected area's existing state sprite. The mascot is status feedback, not an independent health check or a source of operational data. On narrower or shorter terminals it is hidden so navigation remains readable.
 
 In the **Logs** section, press \`c\` to copy the complete loaded Logs output—including lines outside the currently visible scrolled viewport. GitRun tries a native clipboard operation with a two-second deadline. When the console is launched from a local helper, the full loaded payload is sent through an authenticated, loopback-only SSH forward: Windows uses a short-lived STA \`Set-Clipboard\` process with a bounded \`clip.exe\` fallback, while Linux tries \`wl-copy\`, \`xclip\` or \`xsel\`. A successful native write is acknowledged; if unavailable, the helper opens a platform-native Save As dialog and launches Notepad on Windows or the default text editor on Linux. The helpers run without Administrator privileges and transfer their one-use authentication token through SSH stdin into an owner-only remote file instead of exposing it in process arguments. Start the helper with \`powershell.exe -ExecutionPolicy Bypass -File .\\scripts\\gitrun-manage.ps1 -Target user@host\` on Windows or \`bash scripts/gitrun-manage.sh --target user@host\` on Linux. In a plain SSH session, OSC 52 remains best effort and GitRun prepares a private remote \`.txt\` fallback with receive commands for both platforms. The footer shows \`c Copy logs\` only in the Logs section, the shortcut is listed in the \`?\` help screen, and operation status is displayed on its own footer line. GitRun never reads clipboard contents.
-
 
 ## JSON integrity and recovery
 

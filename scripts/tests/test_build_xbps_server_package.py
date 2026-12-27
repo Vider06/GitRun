@@ -88,7 +88,9 @@ class XbpsServerPackageTests(unittest.TestCase):
                 )
             if command[0] == "tar" and "-xOf" in command:
                 hook = command[-1]
-                body = "sv restart gitrun\n" if hook == "./INSTALL" else "sv down gitrun\n"
+                body = (
+                    "sv restart gitrun\n" if hook == "./INSTALL" else "sv down gitrun\n"
+                )
                 return SimpleNamespace(returncode=0, stdout=body, stderr="")
             if command[0] == self.args.rindex:
                 self.assertTrue(
@@ -128,15 +130,18 @@ class XbpsServerPackageTests(unittest.TestCase):
             if command[0] == "tar" and "-tf" in command:
                 return SimpleNamespace(
                     returncode=0,
-                    stdout="".join(f"{entry}\n" for entry in (
-                        "./usr/libexec/gitrun/gitrun-service",
-                        "./etc/sv/gitrun/run",
-                        "./etc/sv/gitrun/log/run",
-                        "./etc/sv/gitrun-gsr/run",
-                        "./etc/sv/gitrun-gsr/log/run",
-                        "./INSTALL",
-                        "./REMOVE",
-                    )),
+                    stdout="".join(
+                        f"{entry}\n"
+                        for entry in (
+                            "./usr/libexec/gitrun/gitrun-service",
+                            "./etc/sv/gitrun/run",
+                            "./etc/sv/gitrun/log/run",
+                            "./etc/sv/gitrun-gsr/run",
+                            "./etc/sv/gitrun-gsr/log/run",
+                            "./INSTALL",
+                            "./REMOVE",
+                        )
+                    ),
                     stderr="",
                 )
             if command[0] == "tar" and "-xOf" in command:

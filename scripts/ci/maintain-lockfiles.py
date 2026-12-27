@@ -77,7 +77,17 @@ def update_bootstrap_lock(lock_path: Path) -> None:
                 raise RuntimeError(f"bootstrap workspace member is missing: {source}")
             shutil.copytree(source, workspace / "crates" / name)
         shutil.copy2(ROOT / lock_path, workspace / "Cargo.lock")
-        run(["cargo", "update", "--workspace", "--verbose", "--manifest-path", str(manifest)], cwd=workspace)
+        run(
+            [
+                "cargo",
+                "update",
+                "--workspace",
+                "--verbose",
+                "--manifest-path",
+                str(manifest),
+            ],
+            cwd=workspace,
+        )
         shutil.copy2(workspace / "Cargo.lock", ROOT / lock_path)
 
 
@@ -88,7 +98,16 @@ def maintain_cargo_lock(path: Path) -> None:
     manifest = path.parent / "Cargo.toml"
     if not (ROOT / manifest).is_file():
         raise RuntimeError(f"no Cargo.toml beside {path}")
-    run(["cargo", "update", "--workspace", "--verbose", "--manifest-path", str(manifest)])
+    run(
+        [
+            "cargo",
+            "update",
+            "--workspace",
+            "--verbose",
+            "--manifest-path",
+            str(manifest),
+        ]
+    )
 
 
 def maintain_npm_lock(path: Path) -> None:
@@ -168,13 +187,17 @@ def main() -> int:
                 errors.append(f"{path}: {error}")
 
         changed = [
-            path for path, content in originals.items()
+            path
+            for path, content in originals.items()
             if (ROOT / path).read_bytes() != content
         ]
         if errors:
             for path, content in originals.items():
                 (ROOT / path).write_bytes(content)
-            raise RuntimeError("one or more lockfiles could not be maintained:\n  " + "\n  ".join(errors))
+            raise RuntimeError(
+                "one or more lockfiles could not be maintained:\n  "
+                + "\n  ".join(errors)
+            )
 
         if args.mode == "check":
             for path, content in originals.items():

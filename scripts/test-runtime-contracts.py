@@ -9,7 +9,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-binary = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/debug/gitrun").resolve()
+binary = Path(
+    sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/debug/gitrun"
+).resolve()
 
 if not binary.is_file() or not os.access(binary, os.X_OK):
     raise SystemExit(f"GitRun binary missing or not executable: {binary}")
@@ -22,7 +24,9 @@ version = subprocess.run(
     check=True,
 ).stdout.strip()
 if version != f"GitRun {expected}":
-    raise SystemExit(f"Version contract failed: expected GitRun {expected}, got {version}")
+    raise SystemExit(
+        f"Version contract failed: expected GitRun {expected}, got {version}"
+    )
 
 with tempfile.TemporaryDirectory(prefix="gitrun-watchdog-") as temporary:
     base = Path(temporary)
@@ -70,7 +74,9 @@ with tempfile.TemporaryDirectory(prefix="gitrun-watchdog-") as temporary:
             (state / "gitrun-autoscaler.pid").write_text(str(child.pid) + "\n")
             time.sleep(11)
             if child.poll() is not None:
-                raise RuntimeError("test child exited before watchdog observed it alive")
+                raise RuntimeError(
+                    "test child exited before watchdog observed it alive"
+                )
 
             child.terminate()
             try:
@@ -107,7 +113,9 @@ with tempfile.TemporaryDirectory(prefix="gitrun-watchdog-") as temporary:
                             file=sys.stderr,
                         )
                 print(watchdog_log.read_text(errors="replace"), file=sys.stderr)
-                raise RuntimeError("GSR watchdog did not persist the expected crash event")
+                raise RuntimeError(
+                    "GSR watchdog did not persist the expected crash event"
+                )
         finally:
             if child is not None and child.poll() is None:
                 child.kill()

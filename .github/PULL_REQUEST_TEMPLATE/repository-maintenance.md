@@ -4,7 +4,7 @@ Describe the repository-wide consistency or maintenance improvement.
 
 ## Changes
 
-- 
+-
 
 ## Compatibility and risk
 

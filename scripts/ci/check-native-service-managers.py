@@ -5,6 +5,7 @@ This check validates the OpenRC (Alpine) and runit (Void) resources shipped
 with GitRun, their setup integration, and their release-package wiring. It
 does not claim to replace distro-native lifecycle tests on real hosts.
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -29,24 +30,53 @@ SHELL_FILES = (
 
 REQUIRED = {
     "packaging/openrc/gitrun": (
-        "#!/sbin/openrc-run", "supervisor=supervise-daemon",
-        "command_args_foreground=\"scheduler\"", "respawn_delay=",
-        "output_log=", "start_pre()", "need net docker",
+        "#!/sbin/openrc-run",
+        "supervisor=supervise-daemon",
+        'command_args_foreground="scheduler"',
+        "respawn_delay=",
+        "output_log=",
+        "start_pre()",
+        "need net docker",
     ),
     "packaging/openrc/gitrun-gsr": (
-        "#!/sbin/openrc-run", "supervisor=supervise-daemon",
-        "command_args_foreground=\"gsr-watchdog\"", "respawn_delay=",
-        "output_log=", "start_pre()", "need gitrun",
+        "#!/sbin/openrc-run",
+        "supervisor=supervise-daemon",
+        'command_args_foreground="gsr-watchdog"',
+        "respawn_delay=",
+        "output_log=",
+        "start_pre()",
+        "need gitrun",
     ),
-    "packaging/runit/gitrun/run": ("exec /usr/libexec/gitrun/gitrun-service scheduler",),
-    "packaging/runit/gitrun-gsr/run": ("exec /usr/libexec/gitrun/gitrun-service gsr-watchdog",),
+    "packaging/runit/gitrun/run": (
+        "exec /usr/libexec/gitrun/gitrun-service scheduler",
+    ),
+    "packaging/runit/gitrun-gsr/run": (
+        "exec /usr/libexec/gitrun/gitrun-service gsr-watchdog",
+    ),
     "packaging/runit/gitrun/log/run": ("exec svlogd", "/var/log/gitrun/gitrun"),
     "packaging/runit/gitrun-gsr/log/run": ("exec svlogd", "/var/log/gitrun/gitrun-gsr"),
-    "packaging/apk-post-upgrade": ("rc-service", "status", "restart",),
-    "packaging/apk-pre-remove": ("rc-service", "stop", "rc-update del",),
+    "packaging/apk-post-upgrade": (
+        "rc-service",
+        "status",
+        "restart",
+    ),
+    "packaging/apk-pre-remove": (
+        "rc-service",
+        "stop",
+        "rc-update del",
+    ),
     "packaging/xbps/INSTALL": ('"${ACTION:-}"', '"${UPDATE:-no}"', "sv restart"),
-    "packaging/xbps/REMOVE": ('"${ACTION:-}"', '"${UPDATE:-no}"', "sv down", '"/etc/sv/$service"'),
-    "packaging/gitrun-service": ("/etc/gitrun/gitrun.env", "GITHUB_TOKEN|GITRUN_*", "exec \"$executable\""),
+    "packaging/xbps/REMOVE": (
+        '"${ACTION:-}"',
+        '"${UPDATE:-no}"',
+        "sv down",
+        '"/etc/sv/$service"',
+    ),
+    "packaging/gitrun-service": (
+        "/etc/gitrun/gitrun.env",
+        "GITHUB_TOKEN|GITRUN_*",
+        'exec "$executable"',
+    ),
 }
 
 
@@ -71,14 +101,22 @@ def main() -> int:
             fail(f"missing service-manager resource: {relative}", errors)
             continue
         result = subprocess.run(
-            ["sh", "-n", str(path)], cwd=ROOT, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            ["sh", "-n", str(path)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
         )
         if result.returncode:
             fail(f"{relative}: shell syntax failed: {result.stderr.strip()}", errors)
         mode = subprocess.run(
-            ["git", "ls-files", "--stage", "--", relative], cwd=ROOT,
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            ["git", "ls-files", "--stage", "--", relative],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
         )
         if mode.returncode or not mode.stdout.strip():
             fail(f"{relative}: file is not tracked by git", errors)
@@ -106,9 +144,12 @@ def main() -> int:
 
     setup = read("crates/gitrun-setup/src/lib.rs", errors)
     for symbol in (
-        "resources::GITRUN_SERVICE", "resources::OPENRC_GITRUN",
-        "resources::OPENRC_GITRUN_GSR", "resources::RUNIT_GITRUN_RUN",
-        "resources::RUNIT_GITRUN_LOG_RUN", "resources::RUNIT_GITRUN_GSR_RUN",
+        "resources::GITRUN_SERVICE",
+        "resources::OPENRC_GITRUN",
+        "resources::OPENRC_GITRUN_GSR",
+        "resources::RUNIT_GITRUN_RUN",
+        "resources::RUNIT_GITRUN_LOG_RUN",
+        "resources::RUNIT_GITRUN_GSR_RUN",
         "resources::RUNIT_GITRUN_GSR_LOG_RUN",
     ):
         if symbol not in setup:
@@ -121,12 +162,14 @@ def main() -> int:
         install_body = install_block[1].split("fn start_gitrun_services", 1)[0]
         start_body = start_block[1].split("fn stop_gitrun_services", 1)[0]
         if "ensure_runit_service_link(service)" in install_body:
-            fail("runit links must not be enabled while setup is still writing resources", errors)
+            fail(
+                "runit links must not be enabled while setup is still writing resources",
+                errors,
+            )
         if "ensure_runit_service_link(service)" not in start_body:
             fail("runit links must be created in the service-start phase", errors)
         if "/etc/init.d/gitrun" not in install_body or "/etc/sv" not in install_body:
             fail("setup must install native OpenRC and runit service trees", errors)
-
 
     # Systemd remains a first-class service manager on Debian, Fedora, Arch,
     # openSUSE and other systemd-based distributions; do not infer it from the
@@ -145,7 +188,9 @@ def main() -> int:
         "trusted_service_manager_binary",
     ):
         if marker not in platform:
-            fail(f"gitrun-platform: missing systemd service contract {marker!r}", errors)
+            fail(
+                f"gitrun-platform: missing systemd service contract {marker!r}", errors
+            )
 
     # The same action contract must be available to all supported native
     # managers, including the status probe used by updater diagnostics.
@@ -158,16 +203,25 @@ def main() -> int:
 
     launcher = read("packaging/gitrun-service", errors)
     if 'exec "$executable" "$@"' not in launcher:
-        fail("native service launcher must dispatch to the canonical GitRun CLI", errors)
+        fail(
+            "native service launcher must dispatch to the canonical GitRun CLI", errors
+        )
     if "gitrun-recovery" in launcher:
-        fail("native service launcher must not invoke the separate Recovery application", errors)
+        fail(
+            "native service launcher must not invoke the separate Recovery application",
+            errors,
+        )
 
     release = read(".github/workflows/release.yml", errors)
     for marker in (
-        "packaging/openrc/gitrun", "packaging/openrc/gitrun-gsr",
-        "packaging/apk-post-upgrade", "packaging/apk-pre-remove",
-        "packaging/runit/gitrun/run", "packaging/runit/gitrun-gsr/run",
-        "packaging/xbps/INSTALL", "packaging/xbps/REMOVE",
+        "packaging/openrc/gitrun",
+        "packaging/openrc/gitrun-gsr",
+        "packaging/apk-post-upgrade",
+        "packaging/apk-pre-remove",
+        "packaging/runit/gitrun/run",
+        "packaging/runit/gitrun-gsr/run",
+        "packaging/xbps/INSTALL",
+        "packaging/xbps/REMOVE",
     ):
         if marker not in release:
             fail(f"release workflow does not package {marker}", errors)
@@ -177,7 +231,9 @@ def main() -> int:
         for error in errors:
             print(f"- {error}", file=sys.stderr)
         return 1
-    print("Native service-manager contracts: PASS (OpenRC, runit, setup lifecycle and package wiring)")
+    print(
+        "Native service-manager contracts: PASS (OpenRC, runit, setup lifecycle and package wiring)"
+    )
     return 0
 
 

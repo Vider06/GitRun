@@ -53,6 +53,7 @@ Report security issues privately through GitHub's security reporting mechanism r
 ## Operational checklist
 
 Before production:
+
 1. Create a dedicated least-privilege GitHub credential.
 2. Restrict access to the GitRun host.
 3. Enable ephemeral runners for untrusted workloads.
@@ -62,7 +63,6 @@ Before production:
 
 GitRun is intended for administrators managing repositories they trust. It is not an open public runner service.
 
-
 ## GLib / RUSTSEC-2024-0429
 
 GitRun's Linux Tauri 2 stack currently resolves the GTK3 bindings to `glib 0.18.5`. The advisory affects that release, while the published fix is `glib >= 0.20.0`; moving the existing Tauri 2 GTK3 stack to that API level is not a compatible point update. Tauri's GTK4/WebKitGTK 6 migration is part of the Tauri 3 line, which is not used here.
@@ -71,10 +71,9 @@ GitRun therefore pins the byte-identical backport of the upstream `VariantStrIte
 
 Revisit and remove this pin as soon as either an official `glib 0.18.6` containing the backport is released or GitRun migrates to a stable GTK4/WebKitGTK 6 stack.
 
+## Git\*Run API and local IPC
 
-## Git*Run API and local IPC
-
-The workflow-facing Git*Run API is a closed set of explicit operations transported over the local Unix socket at `/run/gitrun/api.sock` by default. The socket path may be changed with `GITRUN_API_SOCKET`. The API launcher does not execute privileged work itself: it sends a structured request containing GitHub workflow identity to the host-side authorization boundary.
+The workflow-facing Git\*Run API is a closed set of explicit operations transported over the local Unix socket at `/run/gitrun/api.sock` by default. The socket path may be changed with `GITRUN_API_SOCKET`. The API launcher does not execute privileged work itself: it sends a structured request containing GitHub workflow identity to the host-side authorization boundary.
 
 GSR validates the API/operation contract, effective repository policy, resource restrictions and the existing command policy before an authorized operation reaches `gitrun-exe`. The private GSR-to-executor envelope uses HMAC-SHA256, random nonces, timestamp validation and replay protection.
 

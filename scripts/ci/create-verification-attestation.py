@@ -40,9 +40,7 @@ def main() -> int:
 
         result = details.get("result")
         if result not in {"success", "failure", "cancelled", "skipped"}:
-            raise SystemExit(
-                f"job {job_id!r} has an unknown result: {result!r}"
-            )
+            raise SystemExit(f"job {job_id!r} has an unknown result: {result!r}")
 
         outputs = details.get("outputs", {})
         jobs[job_id] = {

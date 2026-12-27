@@ -16,12 +16,12 @@ GitRun's Tauri Dashboard is therefore built inside the target musl distribution.
 
 The experiment builds all four combinations so that the library payload from one musl distribution is not assumed to be interchangeable with the other:
 
-| Architecture | Build environment | AppImage artifact suffix |
-| --- | --- | --- |
-| x86_64 | Alpine Linux 3.24 / musl | x86_64-alpine-musl |
-| aarch64 | Alpine Linux 3.24 / musl | aarch64-alpine-musl |
-| x86_64 | Void Linux musl | x86_64-void-musl |
-| aarch64 | Void Linux musl | aarch64-void-musl |
+| Architecture | Build environment        | AppImage artifact suffix |
+| ------------ | ------------------------ | ------------------------ |
+| x86_64       | Alpine Linux 3.24 / musl | x86_64-alpine-musl       |
+| aarch64      | Alpine Linux 3.24 / musl | aarch64-alpine-musl      |
+| x86_64       | Void Linux musl          | x86_64-void-musl         |
+| aarch64      | Void Linux musl          | aarch64-void-musl        |
 
 Arch Linux is a GNU/glibc target and continues to use the existing GNU AppImage. This experiment does not create an Arch-musl build.
 

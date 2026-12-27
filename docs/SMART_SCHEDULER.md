@@ -65,7 +65,6 @@ The PR #83 source-head checks are historical evidence for the 1.5.0 implementati
 
 The <!-- gitrun-version:start -->1.9.1<!-- gitrun-version:end --> source target includes the guarded legacy recovery path from [PR #103](https://github.com/Vider06/GitRun/pull/103) and the protected security-settings read path from [PR #109](https://github.com/Vider06/GitRun/pull/109); real desktop privilege/install flows, repair on the target legacy host, provisioning and recovery on real KVM/VirtualBox hosts, a complete authorized disconnect API request, and migration of customized/pre-existing runner images still require environment-specific validation. See the [consolidated release history](RELEASE_HISTORY.md#gitrun-162--protected-dashboard-settings) for the 1.6.2 source-line summary and verification boundary.
 
-
 ## Queue-aware evaluation introduced in 1.7.0
 
 The `gitrun-smart-scheduler::queueing` module provides three deliberately small primitives:
@@ -75,7 +74,6 @@ The `gitrun-smart-scheduler::queueing` module provides three deliberately small 
 - **Bounded runner-floor evaluator:** finds the smallest candidate floor meeting a configured modeled-wait target within the explicit growth cap. If the target cannot be met, it retains the deterministic floor. The result is advisory and does not authorize creation of runners.
 
 This release does not silently switch production scaling to MPC or to Erlang-C. Queue estimates are sensitive to their assumptions; bursty arrivals, variable job durations, runner startup delays and host contention must be evaluated with replay/simulation. All live capacity changes remain subject to the deterministic scheduler, hard runner maxima, CPU/RAM budgets, resource-pressure backpressure, explicit opt-in and shadow-mode gates. The module has no external dependencies and is bounded to 100,000 replay jobs and 10,000 modeled runners.
-
 
 ## Future Mapping and Think (1.7.0)
 

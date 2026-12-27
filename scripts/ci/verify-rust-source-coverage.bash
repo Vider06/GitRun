@@ -11,8 +11,8 @@ test -f Cargo.toml
 metadata="$(mktemp)"
 package_manifests="$(mktemp)"
 trap 'rm -f "$metadata" "$package_manifests"' EXIT
-cargo metadata --locked --no-deps --format-version 1 > "$metadata"
-python3 - "$metadata" > "$package_manifests" <<'PY'
+cargo metadata --locked --no-deps --format-version 1 >"$metadata"
+python3 - "$metadata" >"$package_manifests" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -28,7 +28,7 @@ if (("${#rust_files[@]}" == 0)); then
   exit 1
 fi
 
-: > "$inventory"
+: >"$inventory"
 failures=0
 printf 'Discovered %s tracked Rust source files.\n' "${#rust_files[@]}"
 
@@ -36,7 +36,10 @@ for file in "${rust_files[@]}"; do
   manifest=""
   dir="$(dirname "$file")"
   while [[ "$dir" != "." && "$dir" != "/" ]]; do
-    if [[ -f "$dir/Cargo.toml" ]]; then manifest="$dir/Cargo.toml"; break; fi
+    if [[ -f "$dir/Cargo.toml" ]]; then
+      manifest="$dir/Cargo.toml"
+      break
+    fi
     dir="$(dirname "$dir")"
   done
   if [[ -z "$manifest" && -f Cargo.toml ]]; then
@@ -82,15 +85,15 @@ for file in "${rust_files[@]}"; do
   fi
 
   case "$file" in
-    */tests/*|tests/*) role=test ;;
-    */benches/*|benches/*) role=benchmark ;;
-    */examples/*|examples/*) role=example ;;
-    */build.rs|build.rs) role=build-script ;;
-    */src/bin/*|src/main.rs|src/lib.rs) role=target-root ;;
-    verification/*) role=verification-harness ;;
-    *) role=module ;;
+  */tests/* | tests/*) role=test ;;
+  */benches/* | benches/*) role=benchmark ;;
+  */examples/* | examples/*) role=example ;;
+  */build.rs | build.rs) role=build-script ;;
+  */src/bin/* | src/main.rs | src/lib.rs) role=target-root ;;
+  verification/*) role=verification-harness ;;
+  *) role=module ;;
   esac
-  printf 'INVENTORIED\t%s\t%s\t%s\n' "$file" "$manifest" "$role" >> "$inventory"
+  printf 'INVENTORIED\t%s\t%s\t%s\n' "$file" "$manifest" "$role" >>"$inventory"
 done
 
 inventoried="$(grep -c '^INVENTORIED' "$inventory" || true)"
@@ -105,7 +108,7 @@ inventoried="$(grep -c '^INVENTORIED' "$inventory" || true)"
   echo
   echo "Every tracked \`.rs\` file is mapped to a real Cargo workspace package (or the explicit Kani verification entrypoint). Workspace formatting is checked once by the CI rust-lint job; the standalone Kani entrypoint is checked individually here. Cargo type-checking, Clippy and tests run at package/target level in their existing jobs."
   echo
-} >> "$summary"
+} >>"$summary"
 
 cat "$inventory"
 if ((failures > 0)); then

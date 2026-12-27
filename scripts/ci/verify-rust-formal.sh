@@ -89,7 +89,7 @@ phase=preflight
 record_result() {
   local source="$1"
   local status="$2"
-  printf '%s\t%s\n' "$source" "$status" >> "$results"
+  printf '%s\t%s\n' "$source" "$status" >>"$results"
 }
 
 proof_failures=0
@@ -98,13 +98,14 @@ record_kani_diagnostic() {
   local step="$1" command_text="$2" exit_code="$3" output="$4"
   local log="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/logs/kani-${step//[^A-Za-z0-9_.-]/_}.log"
   mkdir -p "$(dirname "$log")"
-  printf '%s\n' "$output" > "$log"
+  printf '%s\n' "$output" >"$log"
   python3 scripts/ci/ci-job-report.py diagnostic \
     --step "$step" --command "$command_text" --exit-code "$exit_code" --log-file "$log"
 }
 
 run_kani_command() {
-  local label="$1"; shift
+  local label="$1"
+  shift
   local rc=0
   local log="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/logs/kani-live-${label//[^A-Za-z0-9_.-]/_}.log"
   local -a pipeline_status
@@ -118,11 +119,11 @@ run_kani_command() {
   pipeline_status=("${PIPESTATUS[@]}")
   set -e
 
-  if (( pipeline_status[0] == 0 && pipeline_status[1] == 0 )); then
+  if ((pipeline_status[0] == 0 && pipeline_status[1] == 0)); then
     return 0
   fi
   rc="${pipeline_status[0]}"
-  if (( rc == 0 )); then
+  if ((rc == 0)); then
     rc="${pipeline_status[1]}"
   fi
   record_kani_diagnostic "$label" "$*" "$rc" "$(cat "$log")"
@@ -255,7 +256,7 @@ PY
 trap finish_formal_report EXIT
 
 mkdir -p "$(dirname "$results")"
-: > "$results"
+: >"$results"
 
 if ! command -v timeout >/dev/null 2>&1; then
   echo "GNU timeout is required to bound individual Kani proof targets." >&2
@@ -358,7 +359,7 @@ fi
 
 echo "Kani version: $kani_version"
 mkdir -p "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci"
-printf 'Kani\t%s\n' "$kani_version" >> "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/tools.tsv"
+printf 'Kani\t%s\n' "$kani_version" >>"${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/tools.tsv"
 echo "Required production proof harnesses: ${required_harnesses[*]}"
 echo "Total source proof annotations: $proof_count"
 

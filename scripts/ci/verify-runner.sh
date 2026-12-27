@@ -4,33 +4,59 @@ set -euo pipefail
 # shellcheck disable=SC1090,SC1091
 source "$RUNNER_TEMP/ci-lib.sh"
 chk_platform() {
-  [ "$RUNNER_OS" = Linux ] || { echo "RUNNER_OS=$RUNNER_OS (Linux required)"; return 1; }
-  [ "$(ci_arch)" != unknown ] || { echo "unsupported architecture $RUNNER_ARCH"; return 1; }
+  [ "$RUNNER_OS" = Linux ] || {
+    echo "RUNNER_OS=$RUNNER_OS (Linux required)"
+    return 1
+  }
+  [ "$(ci_arch)" != unknown ] || {
+    echo "unsupported architecture $RUNNER_ARCH"
+    return 1
+  }
   echo "$RUNNER_OS/$RUNNER_ARCH on $RUNNER_NAME"
 }
 chk_dirs() {
   local d
   for d in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$RUNNER_TOOL_CACHE"; do
-    if [ ! -d "$d" ] || [ ! -w "$d" ]; then echo "$d is missing or not writable"; return 1; fi
+    if [ ! -d "$d" ] || [ ! -w "$d" ]; then
+      echo "$d is missing or not writable"
+      return 1
+    fi
   done
   echo "workspace, temp and tool cache are writable"
 }
 chk_exec_temp() {
   local f="$RUNNER_TEMP/exec-probe.sh"
-  printf '#!/bin/sh\nexit 0\n' > "$f"; chmod +x "$f"
-  if "$f"; then rm -f "$f"; echo "RUNNER_TEMP allows execution"; else rm -f "$f"; echo "RUNNER_TEMP is mounted noexec: rustup and build scripts will fail"; return 1; fi
+  printf '#!/bin/sh\nexit 0\n' >"$f"
+  chmod +x "$f"
+  if "$f"; then
+    rm -f "$f"
+    echo "RUNNER_TEMP allows execution"
+  else
+    rm -f "$f"
+    echo "RUNNER_TEMP is mounted noexec: rustup and build scripts will fail"
+    return 1
+  fi
 }
 chk_cmds() {
   local c miss=()
   for c in "$@"; do command -v "$c" >/dev/null 2>&1 || miss+=("$c"); done
-  if [ "${#miss[@]}" -gt 0 ]; then echo "missing: ${miss[*]}"; return 1; fi
+  if [ "${#miss[@]}" -gt 0 ]; then
+    echo "missing: ${miss[*]}"
+    return 1
+  fi
   echo "all present"
 }
 
 chk_host() {
   local code
-  code="$(curl -sS -o /dev/null --connect-timeout 5 --max-time 10 -w '%{http_code}' "https://$1/" 2>&1)" || { echo "unreachable: $1"; return 1; }
-  [ "$code" != 000 ] || { echo "unreachable: $1"; return 1; }
+  code="$(curl -sS -o /dev/null --connect-timeout 5 --max-time 10 -w '%{http_code}' "https://$1/" 2>&1)" || {
+    echo "unreachable: $1"
+    return 1
+  }
+  [ "$code" != 000 ] || {
+    echo "unreachable: $1"
+    return 1
+  }
   echo "$1 → HTTP $code"
 }
 chk_repo_api() {
@@ -43,21 +69,39 @@ chk_rate() {
 chk_clock() {
   local d skew
   d="$(curl -sI --max-time 10 https://api.github.com | tr -d '\r' | awk -F': ' 'tolower($1)=="date"{print $2}')"
-  [ -n "$d" ] || { echo "no Date header received"; return 1; }
-  skew=$(( $(date +%s) - $(date -d "$d" +%s) ))
-  [ "${skew#-}" -le 120 ] || { echo "clock skew ${skew}s (TLS and cache signatures may fail)"; return 1; }
+  [ -n "$d" ] || {
+    echo "no Date header received"
+    return 1
+  }
+  skew=$(($(date +%s) - $(date -d "$d" +%s)))
+  [ "${skew#-}" -le 120 ] || {
+    echo "clock skew ${skew}s (TLS and cache signatures may fail)"
+    return 1
+  }
   echo "clock skew ${skew}s"
 }
 chk_docker() {
-  command -v docker >/dev/null 2>&1 || { echo "Docker CLI not installed: the docker job will be skipped on this runner"; return 1; }
-  [ -S /var/run/docker.sock ] || { echo "Docker socket unavailable"; return 1; }
-  docker info >/dev/null 2>&1 || { echo "Docker daemon not accessible to this user"; return 1; }
+  command -v docker >/dev/null 2>&1 || {
+    echo "Docker CLI not installed: the docker job will be skipped on this runner"
+    return 1
+  }
+  [ -S /var/run/docker.sock ] || {
+    echo "Docker socket unavailable"
+    return 1
+  }
+  docker info >/dev/null 2>&1 || {
+    echo "Docker daemon not accessible to this user"
+    return 1
+  }
   docker --version
 }
 chk_ghenv() {
   local v
   for v in GITHUB_REPOSITORY GITHUB_SHA GITHUB_WORKSPACE RUNNER_NAME RUNNER_TEMP RUNNER_TOOL_CACHE; do
-    [ -n "${!v:-}" ] || { echo "$v is empty"; return 1; }
+    [ -n "${!v:-}" ] || {
+      echo "$v is empty"
+      return 1
+    }
   done
   echo "GitHub Actions environment is usable"
 }

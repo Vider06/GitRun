@@ -1,4 +1,4 @@
-# Git*Run API reference — <!-- gitrun-version:start -->1.9.1<!-- gitrun-version:end -->
+# Git\*Run API reference — <!-- gitrun-version:start -->1.9.1<!-- gitrun-version:end -->
 
 GitRun exposes a closed set of workflow-facing APIs. These are named executables, not a generic shell wrapper.
 
@@ -166,12 +166,11 @@ The public workflow API does not expose this channel key.
 
 The API is an authorization boundary, not a replacement for host isolation. A Linux runner that already has Docker socket access retains host-level Docker authority. See [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
-
 ## Verification and deployment boundaries
 
 The CI result linked from PR [#83](https://github.com/Vider06/GitRun/pull/83) is historical evidence for the 1.5.0 source-head checks only. It does not certify later recovery/version-alignment commits or prove an end-to-end adversarial test of every API operation.
 
-PR [#103](https://github.com/Vider06/GitRun/pull/103) changed recovery diagnostics and repair of the host runtime/systemd installation; it does not change the closed Git*Run API operation set described above. Follow the [release history](RELEASE_HISTORY.md) and check the exact workflow results for the commit being deployed. The complete authorized disconnect API path and real host/hypervisor lifecycle tests remain environment-specific verification obligations.
+PR [#103](https://github.com/Vider06/GitRun/pull/103) changed recovery diagnostics and repair of the host runtime/systemd installation; it does not change the closed Git\*Run API operation set described above. Follow the [release history](RELEASE_HISTORY.md) and check the exact workflow results for the commit being deployed. The complete authorized disconnect API path and real host/hypervisor lifecycle tests remain environment-specific verification obligations.
 
 ### GitDispatchRun
 

@@ -11,7 +11,10 @@ ci_need convert imagemagick
 
 shopt -s nullglob
 icons=(crates/gitrun-dashboard-tauri/src-tauri/icons/*.png)
-[ "${#icons[@]}" -gt 0 ] || { ci_err "No Tauri PNG icons found"; exit 1; }
+[ "${#icons[@]}" -gt 0 ] || {
+  ci_err "No Tauri PNG icons found"
+  exit 1
+}
 
 for icon in "${icons[@]}"; do
   tmp="$(mktemp --suffix=.png)"

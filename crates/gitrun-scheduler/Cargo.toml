@@ -17,7 +17,11 @@ gitrun-updater = { path = "../gitrun-updater" }
 gitrun-setup = { path = "../gitrun-setup" }
 base64 = "0.23"
 libc = "0.2"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "blocking",
+  "rustls-tls",
+  "json",
+] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = "0.4"

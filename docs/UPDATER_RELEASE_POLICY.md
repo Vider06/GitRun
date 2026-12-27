@@ -7,10 +7,10 @@ GitRun 1.9.1 and later use signed release classifications and one shared operato
 Every new release is published initially as a Pre-Release.
 
 | Classification | Manifest value | GitHub prerelease |
-|---|---|---:|
-| Pre | `pre` | `true` |
-| Full | `full` | `false` |
-| Security | `security` | `false` |
+| -------------- | -------------- | ----------------: |
+| Pre            | `pre`          |            `true` |
+| Full           | `full`         |           `false` |
+| Security       | `security`     |           `false` |
 
 A Full release should consolidate the fixes since the preceding Full release, including security fixes already published separately.
 
@@ -26,10 +26,10 @@ The manifest signature covers the classification. The updater cross-checks the s
 
 The updater crate owns persistence for the single shared preference. The CLI calls its API directly; the TUI and desktop GUI reach the same state through `gitrun-management`, which delegates to the updater crate.
 
-| Policy | Stored value | Eligible types |
-|---|---|---|
-| Security updates only | `security_only` | Security |
-| Security + Full | `security_full` | Security, Full |
+| Policy                | Stored value        | Eligible types      |
+| --------------------- | ------------------- | ------------------- |
+| Security updates only | `security_only`     | Security            |
+| Security + Full       | `security_full`     | Security, Full      |
 | Security + Full + Pre | `security_full_pre` | Security, Full, Pre |
 
 The default is `security_full`; Pre releases require explicit opt-in. Security releases remain eligible under every policy.

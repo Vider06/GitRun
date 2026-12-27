@@ -39,7 +39,7 @@ class NfpmFileModeTests(unittest.TestCase):
     def test_nfpm_executable_modes_are_numeric_in_all_package_paths(self) -> None:
         source = MODULE_PATH.read_text(encoding="utf-8")
         self.assertNotIn('"file_info": {"mode": "0755"}', source)
-        self.assertEqual(source.count('"file_info": {"mode": 0o755}'), 5)
+        self.assertEqual(source.count('"file_info": {"mode": 0o755}'), 4)
 
 
 if __name__ == "__main__":

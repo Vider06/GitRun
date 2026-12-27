@@ -129,6 +129,12 @@ def install(src, dst, mode):
     dst.chmod(mode)
 
 
+def archive_has_entry(listing, name):
+    """Match archive entries whether tar prints a root name with './' or not."""
+    return any(entry.rstrip("/") in (name, "./" + name) or entry.rstrip("/").endswith("/" + name)
+               for entry in listing)
+
+
 def target_info():
     target = os.environ["TARGET"]
     values = {
@@ -345,9 +351,9 @@ def server_build():
                     raise RuntimeError(
                         "APK package missing OpenRC resource: " + required
                     )
-            if not any(x.endswith("/.pre-deinstall") for x in listing):
+            if not archive_has_entry(listing, ".pre-deinstall"):
                 raise RuntimeError("APK package missing pre-deinstall hook")
-            if not any(x.endswith("/.post-upgrade") for x in listing):
+            if not archive_has_entry(listing, ".post-upgrade"):
                 raise RuntimeError("APK package missing post-upgrade hook")
             if any(re.search(r"(^|/)(etc|usr/lib)/systemd/", x) for x in listing):
                 raise RuntimeError(

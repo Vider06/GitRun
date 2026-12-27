@@ -59,6 +59,7 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
  let name=safe_name(name)?; let bytes=parse_size(size)?;
  std::fs::create_dir_all(root).map_err(|e|format!("create storage root: {e}"))?;
  let root_meta=std::fs::symlink_metadata(root).map_err(|e|e.to_string())?;
+ output("chmod",&["0700",root.to_str().ok_or("non-UTF8 storage root")?])?;
  if !root_meta.is_dir()||root_meta.file_type().is_symlink(){return Err("runner storage root must be a real directory".into());}
  let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 storage root")?])?;
  let expected=match backend{Backend::Xfs=>"xfs",Backend::Btrfs=>"btrfs"};
@@ -171,14 +172,14 @@ pub fn cleanup(backend:Backend,path:&Path)->Result<(),String>{
    let root_s=root.to_str().ok_or("non-UTF8 root")?;let path_s=canonical.to_str().ok_or("non-UTF8 runner path")?;
    let subvol=output("btrfs",&["inspect-internal","rootid",path_s])?.parse::<u64>().map_err(|_|"invalid Btrfs subvolume ID")?;
    let qgroup=format!("1/{}",qgroup_id(&name));
-   output("btrfs",&["qgroup","remove",&format!("0/{subvol}"),&qgroup,root_s])?;
+   let _=output("btrfs",&["qgroup","remove",&format!("0/{subvol}"),&qgroup,root_s]);
    output("btrfs",&["subvolume","delete",path_s])?;
    let _=output("btrfs",&["qgroup","destroy",&qgroup,root_s]);
   },
   Backend::Xfs=>{
    let id=qgroup_id(&name);let project=format!("gitrun-{id}");
    let mount=mountpoint(&root)?;let mount_s=mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
-   output("xfs_quota",&["-x","-c",&format!("project -C {project}"),mount_s])?;
+   let _=output("xfs_quota",&["-x","-c",&format!("project -C {project}"),mount_s]);
    std::fs::remove_dir_all(&canonical).map_err(|e|format!("remove XFS runner home: {e}"))?;
    remove_registry_entry(Path::new("/etc/projects"),&format!("{id}:"))?;
    remove_registry_entry(Path::new("/etc/projid"),&format!("{project}:"))?;
@@ -186,6 +187,27 @@ pub fn cleanup(backend:Backend,path:&Path)->Result<(),String>{
  }
  Ok(())
 }
+pub fn cleanup_orphans(root:&Path,live_names:&std::collections::HashSet<String>)->Result<usize,String>{
+ if !cfg!(target_os="linux"){return Ok(0);}
+ if !root.exists(){return Ok(0);}
+ let root=root.canonicalize().map_err(|e|format!("canonicalize runner storage root: {e}"))?;
+ let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 root")?])?;
+ let backend=match fs.as_str(){"xfs"=>Backend::Xfs,"btrfs"=>Backend::Btrfs,_=>return Err(format!("refusing orphan cleanup on unsupported filesystem {fs}"))};
+ let entries=std::fs::read_dir(&root).map_err(|e|format!("read runner storage root: {e}"))?;
+ let mut removed=0usize;
+ for entry in entries {
+  let entry=entry.map_err(|e|format!("read runner storage entry: {e}"))?;
+  let file_type=entry.file_type().map_err(|e|e.to_string())?;
+  if !file_type.is_dir() || file_type.is_symlink(){continue;}
+  let Some(name)=entry.file_name().to_str().map(str::to_owned) else {continue;};
+  let Ok(name)=safe_name(&name) else {continue;};
+  if live_names.contains(&name){continue;}
+  cleanup(backend,&entry.path()).map_err(|e|format!("cleanup orphaned runner-home {name}: {e}"))?;
+  removed+=1;
+ }
+ Ok(removed)
+}
+
 pub fn cleanup_registered(root:&Path,name:&str)->Result<(),String>{
  let name=safe_name(name)?;let root=root.canonicalize().map_err(|e|format!("canonicalize runner storage root: {e}"))?;
  let path=root.join(&name);if !path.exists(){return Ok(());}

@@ -2633,6 +2633,16 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     Ok(())
 }
 
+/// Remove quota-backed runner-home directories whose managed containers no longer exist.
+/// This runs once at scheduler startup, before reconciliation can create new runners.
+#[cfg(not(any(kani, verus)))]
+pub fn cleanup_orphaned_runner_homes_on(host:&DockerHost)->Result<usize>{
+    if !matches!(host,DockerHost::Local){return Ok(0);}
+    let output=run_checked_on(host,&["ps","-a","--filter","label=gitrun.runner=true","--format","{{.Names}}"])?;
+    let live_names:HashSet<String>=output.lines().map(str::trim).filter(|name|!name.is_empty()).map(str::to_owned).collect();
+    crate::runner_home_storage::cleanup_orphans(Path::new("/var/lib/gitrun/runner-homes"),&live_names).map_err(DockerError::Command)
+}
+
 /// Verifies that a Docker daemon is reachable and reports a minimal
 /// server-version/API attestation before a VM becomes routable.
 #[cfg(not(any(kani, verus)))]

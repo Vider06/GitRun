@@ -84,18 +84,13 @@ GitDockRun's dock-only lifecycle marker is stored in a dedicated per-container c
 
 Linux runner containers mount their root filesystem read-only by default. Writable state is explicitly provided through:
 
-- a bounded `tmpfs`, XFS project-quota directory, or Btrfs qgroup-limited subvolume at `/home/runner/actions-runner`;
-- a 256 MiB tmpfs at `/tmp`;
-- a small tmpfs at `/run/gitrun`;
-- a mounted package-manager cache volume;
-
-- a per-runner size-limited tmpfs at `/home/runner/actions-runner`, bounded by `GITRUN_RUNNER_HOME_SIZE` and the container memory limit;
+- a bounded tmpfs, XFS project-quota directory, or Btrfs qgroup-limited subvolume at `/home/runner/actions-runner`;
 - a 256 MiB tmpfs at `/tmp`;
 - a small tmpfs at `/run/gitrun`;
 - a mounted package-manager cache volume;
 - the optional Docker socket and GitRun API socket mounts when their policies allow them.
 
-This is a read-only-root sandbox for normal Linux runner containers. The runner-home tmpfs remains writable as an explicit bounded mount; its configured size is enforced by the kernel and its pages count against the container memory limit. GitRun rejects disk-backed Docker local volumes for runner homes until a per-runner quota-capable backend is available. Workflows needing to mutate the base operating-system filesystem should use a prepared runner image from the Premade ecosystem rather than relying on `apt install`-style mutation. Disabling the read-only root requires the explicit unsafe-runner gate.
+The selected runner-home backend enforces `GITRUN_RUNNER_HOME_SIZE` independently for each Linux runner. XFS requires project quota accounting and enforcement on the local Docker host filesystem; Btrfs requires qgroup support. GitRun verifies the applied hard limit before starting the container, cleans the storage when the container is removed, and performs a startup sweep for quota-backed directories whose managed containers no longer exist. Docker named volumes are rejected because their local driver does not provide a per-volume capacity limit. The bounded tmpfs backend remains the safe default and charges its pages against the container memory limit. Workflows needing to mutate the base operating-system filesystem should use a prepared runner image from the Premade ecosystem rather than relying on apt install-style mutation. Disabling the read-only root requires the explicit unsafe-runner gate.
 
 Windows runners are always routed to configured VM-backed Docker daemons; GitRun never silently falls back to the local Linux daemon for a Windows workload. They receive the common CPU, memory, network and cache policy and request Hyper-V container isolation by default. Linux-only read-only-root/tmpfs/PID/capability primitives are not silently emulated. Disabling Hyper-V container isolation requires the explicit unsafe-runner gate. The VM remains the primary guest boundary for Windows runners.
 

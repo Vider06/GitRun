@@ -424,6 +424,17 @@ def security_regression():
             ],
         ),
         (
+            "Updater atomic restore private-file regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "atomic_replace_restores_file",
+            ],
+        ),
+        (
             "Updater private temporary-file regression tests",
             [
                 "cargo",

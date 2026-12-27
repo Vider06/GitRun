@@ -280,6 +280,8 @@ def run_cargo_group(commands):
                     + "\n"
                 )
     return not failed
+
+
 def rust_lint():
     common = [
         "--workspace",

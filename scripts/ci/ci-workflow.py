@@ -354,6 +354,17 @@ def rust_lint():
 def security_regression():
     tests = [
         (
+            "Quota-backed runner-home storage regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "runner_home_storage::tests",
+            ],
+        ),
+        (
             "Scheduler DockRegistry regression tests",
             [
                 "cargo",

@@ -205,13 +205,7 @@ fn run_on(host: &DockerHost, args: &[&str]) -> Result<Output> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn run_on_with_env(
-    host: &DockerHost,
-    args: &[&str],
-    env_overrides: &[(String, String)],
-) -> Result<Output> {
-    let mut command = Command::new("/usr/bin/docker");
-
+fn apply_docker_host_environment(command: &mut Command, host: &DockerHost) {
     // A Docker context inherited from the scheduler environment must never
     // override the host selected explicitly by GitRun.
     command.env_remove("DOCKER_CONTEXT");
@@ -221,6 +215,7 @@ fn run_on_with_env(
             // Local means the host Docker socket, not whichever context the
             // service environment happened to inherit.
             command
+                .env_remove("DOCKER_TLS")
                 .env_remove("DOCKER_TLS_VERIFY")
                 .env_remove("DOCKER_CERT_PATH")
                 .env("DOCKER_HOST", "unix:///var/run/docker.sock");
@@ -230,6 +225,7 @@ fn run_on_with_env(
             // scheduler's environment. TLS is enabled only by RemoteTls,
             // whose endpoint and certificate directory are explicit.
             command
+                .env_remove("DOCKER_TLS")
                 .env_remove("DOCKER_TLS_VERIFY")
                 .env_remove("DOCKER_CERT_PATH")
                 .env("DOCKER_HOST", addr);
@@ -237,10 +233,20 @@ fn run_on_with_env(
         DockerHost::RemoteTls { endpoint, cert_dir } => {
             command
                 .env("DOCKER_HOST", endpoint)
+                .env("DOCKER_TLS", "1")
                 .env("DOCKER_TLS_VERIFY", "1")
                 .env("DOCKER_CERT_PATH", cert_dir);
         }
     }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn run_on_with_env(
+    host: &DockerHost,
+    args: &[&str],
+    env_overrides: &[(String, String)],
+) -> Result<Output> {
+    let mut command = Command::new("/usr/bin/docker");
 
     // Secret values travel in the Docker CLI process environment, not its
     // argv. Linux exposes argv through /proc/<pid>/cmdline to local observers
@@ -248,6 +254,10 @@ fn run_on_with_env(
     for (name, value) in env_overrides {
         command.env(name, value);
     }
+
+    // Apply trusted endpoint and TLS configuration last. GitVault values must
+    // never be able to redirect or reconfigure the privileged Docker client.
+    apply_docker_host_environment(&mut command, host);
 
     let command_name = args.first().copied().unwrap_or("command");
     #[cfg(unix)]
@@ -2116,6 +2126,10 @@ fn validate_secret_env(secret_env: &[(String, String)]) -> Result<()> {
             || name.starts_with("ACTIONS_")
             || name.starts_with("GIT_CONFIG_")
             || name.starts_with("GITRUN_GSR_")
+            // These names configure the host-side Docker client itself, not
+            // the runner workload. Never accept them from repository Vault.
+            || name.starts_with("DOCKER_")
+            || name.starts_with("BUILDKIT_")
             // GitVault values are passed to Docker before the entrypoint starts.
             // The dynamic loader processes LD_* variables before the root
             // entrypoint can unset them; LD_AUDIT can load a shared object into
@@ -3920,6 +3934,14 @@ mod tests {
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
             "GIT_SSH_COMMAND",
+            "DOCKER_HOST",
+            "DOCKER_CONTEXT",
+            "DOCKER_TLS",
+            "DOCKER_TLS_VERIFY",
+            "DOCKER_CERT_PATH",
+            "DOCKER_API_VERSION",
+            "DOCKER_DEFAULT_PLATFORM",
+            "BUILDKIT_HOST",
             "PYTHONPATH",
             "PYTHONHOME",
             "NODE_OPTIONS",
@@ -3944,6 +3966,72 @@ mod tests {
         }
         assert!(validate_secret_env(&[("DEPLOY_KEY".into(), "secret".into())]).is_ok());
         assert!(validate_secret_env(&[("DEPLOY_KEY".into(), "bad\0value".into())]).is_err());
+    }
+
+    #[test]
+    fn trusted_docker_endpoint_overrides_untrusted_process_environment() {
+        let mut command = Command::new("/usr/bin/docker");
+        command
+            .env("DOCKER_HOST", "tcp://attacker.invalid:2375")
+            .env("DOCKER_CONTEXT", "attacker-context")
+            .env("DOCKER_TLS", "0")
+            .env("DOCKER_TLS_VERIFY", "0")
+            .env("DOCKER_CERT_PATH", "/tmp/attacker-certs");
+
+        apply_docker_host_environment(&mut command, &DockerHost::Local);
+        let env: HashMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            env.get("DOCKER_HOST").and_then(Option::as_deref),
+            Some("unix:///var/run/docker.sock")
+        );
+        for name in [
+            "DOCKER_CONTEXT",
+            "DOCKER_TLS",
+            "DOCKER_TLS_VERIFY",
+            "DOCKER_CERT_PATH",
+        ] {
+            assert_eq!(env.get(name), Some(&None), "{name} must be removed");
+        }
+
+        let mut remote_tls = Command::new("/usr/bin/docker");
+        remote_tls.env("DOCKER_HOST", "tcp://attacker.invalid:2375");
+        apply_docker_host_environment(
+            &mut remote_tls,
+            &DockerHost::RemoteTls {
+                endpoint: "tcp://trusted.example:2376".into(),
+                cert_dir: "/etc/gitrun/docker-certs".into(),
+            },
+        );
+        let env: HashMap<_, _> = remote_tls
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env.get("DOCKER_HOST").and_then(Option::as_deref),
+            Some("tcp://trusted.example:2376")
+        );
+        assert_eq!(
+            env.get("DOCKER_TLS_VERIFY").and_then(Option::as_deref),
+            Some("1")
+        );
+        assert_eq!(
+            env.get("DOCKER_CERT_PATH").and_then(Option::as_deref),
+            Some("/etc/gitrun/docker-certs")
+        );
     }
 
     #[test]

@@ -393,8 +393,8 @@ def act_dry_run():
  event_name=os.getenv("GITHUB_EVENT_NAME","")
  if not event_path.is_file():raise RuntimeError("GitHub event payload is unavailable for act dry-run")
  if event_name not in ("pull_request","push","workflow_dispatch"):raise RuntimeError("unsupported GitHub event for act dry-run: "+event_name)
- args=[str(executable),"-n",event_name,"-W",".github/workflows/ci.yml","--eventpath",str(event_path),"--platform","ubuntu-24.04=catthehacker/ubuntu:act-24.04","--platform","ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04","--var","GITRUN_RUNNER_MODE=github-hosted","--var","GITRUN_CI_FULL_RUN=true"]
- if not run_logged("act GitHub Actions planning-only dry run ("+event_name+")",args):raise SystemExit(1)
+ args=[str(executable),"-n",event_name,"-W",".github/workflows/ci.yml","--eventpath",str(event_path),"--pull=false","--platform","ubuntu-24.04=catthehacker/ubuntu:act-24.04","--platform","ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04","--var","GITRUN_RUNNER_MODE=github-hosted","--var","GITRUN_CI_FULL_RUN=true"]
+ if not run_logged("act GitHub Actions planning-only dry run ("+event_name+")",args,timeout=120):raise SystemExit(1)
 def actionlint():
  arch=os.getenv("RUNNER_ARCH","X64").lower()
  assets={"x64":("https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz","8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"),"arm64":("https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz","325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6")}
@@ -968,26 +968,35 @@ def rust_headless():
  failed|=not run_logged("Compile every workspace crate and target without the Dashboard GUI",["cargo","check","--locked","--workspace","--exclude","gitrun-dashboard-tauri","--all-targets"])
  failed|=not run_logged("Headless workspace dependency graph excludes Tauri and WebKitGTK",[sys.executable,"scripts/ci/check-headless-dependencies.py"])
  if failed:raise SystemExit(1)
-def run_logged(label,args,cwd=ROOT,advisory=False,env=None):
+def run_logged(label,args,cwd=ROOT,advisory=False,env=None,timeout=None):
  started=time.monotonic();slug=re.sub(r"[^A-Za-z0-9._-]","_",label)
  logdir=Path(os.getenv("CI_LOGS",Path(os.getenv("RUNNER_TEMP",tempfile.gettempdir()))/"gitrun-ci"/"logs"));logdir.mkdir(parents=True,exist_ok=True)
  print(f"::group::▶ {label}")
  print("+"," ".join(map(str,args)))
- p=subprocess.run(list(map(str,args)),cwd=cwd,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,check=False)
- output=p.stdout or "";print(output,end="" if output.endswith("\n") or not output else "\n")
+ timed_out=False
+ try:
+  p=subprocess.run(list(map(str,args)),cwd=cwd,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,check=False,timeout=timeout)
+  output=p.stdout or "";returncode=p.returncode
+ except subprocess.TimeoutExpired as exc:
+  timed_out=True
+  output=exc.stdout or ""
+  if isinstance(output,bytes):output=output.decode("utf-8",errors="replace")
+  returncode=124
+ print(output,end="" if output.endswith("\\n") or not output else "\\n")
  (logdir/(slug+".log")).write_text(output,encoding="utf-8")
  elapsed=int(time.monotonic()-started);print("::endgroup::")
  steps=os.getenv("CI_STEPS")
  if steps:
-  with open(steps,"a",encoding="utf-8") as f:f.write(f"{label}\t{'ok' if p.returncode==0 else ('warn' if advisory else 'fail')}\t{elapsed}\n")
- if p.returncode:
+  with open(steps,"a",encoding="utf-8") as f:f.write(f"{label}\\t{'ok' if returncode==0 else ('warn' if advisory else 'fail')}\\t{elapsed}\\n")
+ if returncode:
   tail=output.splitlines()[-40:]
-  print("\n".join(tail))
-  print(f"::{('warning' if advisory else 'error')} title={label}::exit code {p.returncode}")
+  print("\\n".join(tail))
+  detail=f"timed out after {timeout}s" if timed_out else f"exit code {returncode}"
+  print(f"::{('warning' if advisory else 'error')} title={label}::{detail}")
   target=os.getenv("CI_TAILS")
   if target and not advisory:
-   with open(target,"a",encoding="utf-8") as f:f.write(f"### {label} (exit {p.returncode})\n"+"\n".join(output.splitlines()[-25:])+"\n")
- return p.returncode==0
+   with open(target,"a",encoding="utf-8") as f:f.write(f"### {label} ({detail})\\n"+"\\n".join(output.splitlines()[-25:])+"\\n")
+ return returncode==0
 def python_quality_files():
  files=run(["git","ls-files","-z","*.py"],capture=True).stdout.split("\0")
  files=[x for x in files if x]

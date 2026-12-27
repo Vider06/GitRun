@@ -628,7 +628,16 @@ fn managed_disk_directory_at(home: &Path) -> Result<PathBuf> {
             "VM disk storage requires a non-writable, non-symlink service home".into(),
         ));
     }
+    // HOME is an operator-controlled service setting, but it must still
+    // resolve to the account running this process rather than another user's
+    // otherwise-private directory.
+    let effective_uid = unsafe { libc::geteuid() };
     let owner = home_metadata.uid();
+    if owner != effective_uid {
+        return Err(VmError::InvalidConfig(
+            "VM disk storage home is not owned by the GitRun service account".into(),
+        ));
+    }
     let mut current = fs::canonicalize(home)?;
     for (index, component) in [".local", "share", "gitrun", "vm-disks"].iter().enumerate() {
         current.push(component);

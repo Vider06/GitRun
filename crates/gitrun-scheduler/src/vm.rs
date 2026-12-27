@@ -943,7 +943,10 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
     }
     ensure_clone_path_safe(config, &clone)?;
-    write_managed_disk_identity(config, &clone)?;
+    if let Err(error) = write_managed_disk_identity(config, &clone) {
+        let _ = fs::remove_file(&clone);
+        return Err(error);
+    }
     Ok((clone, true))
 }
 

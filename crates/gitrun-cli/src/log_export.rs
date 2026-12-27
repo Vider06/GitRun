@@ -294,8 +294,15 @@ mod linux {
     }
 
     fn automatic_download_dir() -> io::Result<PathBuf> {
-        if env::var_os("HOME").is_some_and(|home| !home.is_empty()) {
-            let downloads = home_dir().join("Downloads");
+        let home = env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from);
+        automatic_download_dir_for(home)
+    }
+
+    fn automatic_download_dir_for(home: Option<PathBuf>) -> io::Result<PathBuf> {
+        if let Some(home) = home {
+            let downloads = home.join("Downloads");
             fs::create_dir_all(&downloads)?;
             return Ok(downloads);
         }
@@ -751,9 +758,9 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn automatic_export_directory_is_private() {
+    fn automatic_export_directory_is_private_without_home() {
         use std::{fs, os::unix::fs::PermissionsExt};
-        let directory = super::linux::private_temporary_export_dir().unwrap();
+        let directory = super::linux::automatic_download_dir_for(None).unwrap();
         let mode = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(
             mode & 0o077,

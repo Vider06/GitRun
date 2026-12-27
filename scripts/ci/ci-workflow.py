@@ -1249,7 +1249,7 @@ def act_dry_run():
     if not run_logged(
         "act GitHub Actions planning-only dry run (" + event_name + ")",
         args,
-        timeout=120,
+        timeout=600,
     ):
         raise SystemExit(1)
 

@@ -67,18 +67,28 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
         if let Some(image) = &manifest.runner_image {
             if image.reference.contains('/') {
                 // Registry-qualified images retain signed-manifest and digest verification.
-                match gitrun_updater::update_runner_image(image) {
-                    Ok(()) => match configured_config_file() {
-                        Some(path) => match gitrun_updater::pin_runner_image(path, image) {
-                            Ok(()) => runner_image = image.reference.clone(),
-                            Err(error) => {
-                                report.runner_image_error = Some(error.to_string());
+                match digest_qualified_runner_image(image) {
+                    Ok(pinned_image) => match gitrun_updater::update_runner_image(&pinned_image) {
+                        Ok(()) => match configured_config_file() {
+                            Some(path) => {
+                                match gitrun_updater::pin_runner_image(path, &pinned_image) {
+                                    Ok(()) => runner_image = pinned_image.reference.clone(),
+                                    Err(error) => {
+                                        report.runner_image_error = Some(error.to_string());
+                                        runner_image_ready = false;
+                                    }
+                                }
+                            }
+                            None => {
+                                report.runner_image_error = Some(
+                                    "runner image updated but no GitRun config file is available to pin it"
+                                        .into(),
+                                );
                                 runner_image_ready = false;
                             }
                         },
-                        None => {
-                            report.runner_image_error =
-                                    Some("runner image updated but no GitRun config file is available to pin it".into());
+                        Err(error) => {
+                            report.runner_image_error = Some(error.to_string());
                             runner_image_ready = false;
                         }
                     },
@@ -176,6 +186,67 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
     }
 
     Ok(report)
+}
+
+/// Return the only registry reference that may be used after signed metadata
+/// has been accepted. Never reconcile using the mutable tag from the manifest.
+fn digest_qualified_runner_image(
+    image: &gitrun_updater::RunnerImage,
+) -> Result<gitrun_updater::RunnerImage, UpdateError> {
+    image.validate()?;
+    let mut pinned = image.clone();
+    if pinned.reference.rsplit_once('@').is_none() {
+        pinned.reference = format!("{}@{}", pinned.reference, pinned.digest);
+    }
+    pinned.validate()?;
+    Ok(pinned)
+}
+
+#[cfg(test)]
+mod runner_image_pinning_tests {
+    use super::digest_qualified_runner_image;
+    use gitrun_updater::RunnerImage;
+
+    fn image(reference: &str) -> RunnerImage {
+        RunnerImage {
+            reference: reference.into(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            minimum_version: "1.0.0".into(),
+        }
+    }
+
+    #[test]
+    fn registry_image_is_digest_qualified_before_reconciliation() {
+        let pinned = digest_qualified_runner_image(&image("ghcr.io/vider06/gitrun-runner:stable"))
+            .expect("valid signed image metadata");
+        assert_eq!(
+            pinned.reference,
+            format!(
+                "ghcr.io/vider06/gitrun-runner:stable@sha256:{}",
+                "a".repeat(64)
+            )
+        );
+    }
+
+    #[test]
+    fn matching_digest_qualified_reference_is_preserved() {
+        let reference = format!(
+            "ghcr.io/vider06/gitrun-runner:stable@sha256:{}",
+            "a".repeat(64)
+        );
+        let pinned = digest_qualified_runner_image(&image(&reference))
+            .expect("matching immutable reference");
+        assert_eq!(pinned.reference, reference);
+    }
+
+    #[test]
+    fn mismatched_digest_qualified_reference_is_rejected() {
+        let reference = format!(
+            "ghcr.io/vider06/gitrun-runner:stable@sha256:{}",
+            "b".repeat(64)
+        );
+        assert!(digest_qualified_runner_image(&image(&reference)).is_err());
+    }
 }
 
 fn update_gitrun_from_manifest(

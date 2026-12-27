@@ -3,11 +3,16 @@
 
 from __future__ import annotations
 
+import email.utils
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +21,74 @@ ROOT = Path(__file__).resolve().parents[2]
 def run(command: list[str], *, cwd: Path = ROOT) -> None:
     subprocess.run(command, cwd=cwd, check=True)
 
+
+def fetch_pinned_file(
+    url: str,
+    destination: Path,
+    *,
+    attempts: int = 5,
+    timeout: int = 30,
+    sleep=time.sleep,
+    opener=urllib.request.urlopen,
+) -> None:
+    """Fetch an immutable HTTPS file, retrying transient failures only."""
+    if attempts < 1:
+        raise ValueError("attempts must be at least one")
+    if not url.startswith("https://"):
+        raise RuntimeError("Pinned download URL must use HTTPS")
+
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.name + ".download")
+    for attempt in range(1, attempts + 1):
+        started = time.monotonic()
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "GitRun-CI/1.0", "Accept": "text/plain"})
+            with opener(request, timeout=timeout) as response:
+                final_url = response.geturl()
+                if not final_url.startswith("https://"):
+                    raise RuntimeError("Pinned download redirected away from HTTPS")
+                status = getattr(response, "status", 200)
+                headers = response.headers
+                body = response.read()
+            if status < 200 or status >= 300:
+                raise RuntimeError(f"unexpected HTTP status {status}")
+            if not body:
+                raise RuntimeError("server returned an empty response body")
+            temporary.write_bytes(body)
+            temporary.replace(destination)
+            print(f"Pinned Dockerfile download succeeded: HTTP {status}; attempt {attempt}/{attempts}; elapsed={time.monotonic()-started:.2f}s; server={headers.get('Server','unknown')}; via={headers.get('Via','none')}; request-id={headers.get('X-GitHub-Request-Id','unavailable')}")
+            return
+        except urllib.error.HTTPError as error:
+            status = error.code
+            retryable = status == 429 or 500 <= status <= 599
+            headers = error.headers or {}
+            detail = f"HTTP {status}; attempt {attempt}/{attempts}; request-id={headers.get('X-GitHub-Request-Id','unavailable')}; server={headers.get('Server','unknown')}; via={headers.get('Via','none')}"
+            if not retryable or attempt == attempts:
+                raise RuntimeError(f"Pinned Dockerfile download failed ({detail})") from error
+            delay = min(16, 2 ** (attempt - 1))
+            retry_after = headers.get("Retry-After")
+            if retry_after:
+                try:
+                    delay = max(0, min(60, int(retry_after)))
+                except ValueError:
+                    try:
+                        retry_at = email.utils.parsedate_to_datetime(retry_after)
+                        if retry_at.tzinfo is None:
+                            retry_at = retry_at.replace(tzinfo=timezone.utc)
+                        delay = max(0, min(60, int((retry_at-datetime.now(timezone.utc)).total_seconds())))
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            print(f"::warning::Transient pinned Dockerfile failure ({detail}); retrying in {delay}s")
+            sleep(delay)
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            if attempt == attempts:
+                raise RuntimeError(f"Pinned Dockerfile download failed after {attempts} attempts: {type(error).__name__}: {error}") from error
+            delay = min(16, 2 ** (attempt - 1))
+            print(f"::warning::Transient pinned Dockerfile network failure; attempt {attempt}/{attempts}; {type(error).__name__}: {error}; retrying in {delay}s")
+            sleep(delay)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 def main() -> int:
     updater = (ROOT / "crates/gitrun-updater/src/lib.rs").read_text(encoding="utf-8")
@@ -38,20 +111,7 @@ def main() -> int:
     premade = runner_temp / "premade-runner.Dockerfile"
     adapted = runner_temp / "premade-runner-adapted.Dockerfile"
     url = f"https://raw.githubusercontent.com/Vider06/GitRun/{pinned_ref}/{pinned_path}"
-    run(
-        [
-            "curl",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            url,
-            "-o",
-            str(premade),
-        ]
-    )
+    fetch_pinned_file(url, premade)
 
     source = premade.read_text(encoding="utf-8")
     for marker in (

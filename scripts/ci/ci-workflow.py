@@ -687,6 +687,27 @@ def rust_source_inventory():
         raise SystemExit(1)
 
 
+def restore_zip_executable_permissions(infos, destination):
+    """Restore Unix executable bits recorded in ZIP metadata after extraction."""
+    destination = Path(destination).resolve()
+    restored = []
+    for info in infos:
+        if info.is_dir():
+            continue
+        mode = (info.external_attr >> 16) & 0o777
+        executable_bits = mode & 0o111
+        if not executable_bits:
+            continue
+        target = (destination / info.filename).resolve()
+        if target != destination and destination not in target.parents:
+            raise RuntimeError(f"Unsafe path in Verus archive: {info.filename}")
+        if not target.is_file():
+            continue
+        target.chmod(target.stat().st_mode | executable_bits)
+        restored.append(target)
+    return restored
+
+
 def install_verus():
     version = "0.2026.11.22.1ce6a59"
     archive_name = f"verus-{version}-x86-linux.zip"
@@ -721,6 +742,7 @@ def install_verus():
 
     with zipfile.ZipFile(download) as z:
         z.extractall(root)
+        restore_zip_executable_permissions(z.infolist(), root)
     extracted = root / "verus-x86-linux"
     if not extracted.is_dir():
         raise RuntimeError("Unexpected Verus archive layout")
@@ -728,10 +750,19 @@ def install_verus():
     extracted.rename(installed)
     verus = installed / "verus"
     cargo_verus = installed / "cargo-verus"
-    if not cargo_verus.is_file():
-        raise RuntimeError("Verus archive is missing cargo-verus integration binary")
-    verus.chmod(0o755)
-    cargo_verus.chmod(0o755)
+    rust_verify = installed / "rust_verify"
+    required_binaries = (verus, cargo_verus, rust_verify)
+    missing = [path.name for path in required_binaries if not path.is_file()]
+    if missing:
+        raise RuntimeError(
+            "Verus archive is missing required executable(s): " + ", ".join(missing)
+        )
+    # ZIP extraction may discard Unix mode bits; restore executable access
+    # explicitly for all entrypoints, including rust_verify invoked by verus.
+    for binary in required_binaries:
+        binary.chmod(binary.stat().st_mode | 0o111)
+        if not os.access(binary, os.X_OK):
+            raise RuntimeError(f"Verus executable permission was not restored: {binary}")
     if not run_logged("Validate cargo-verus integration", [str(cargo_verus), "--help"]):
         raise SystemExit(1)
     ghfile("GITHUB_PATH", str(installed) + "\n")

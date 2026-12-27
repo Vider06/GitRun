@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs,
-    io::Write,
+    io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
@@ -2994,6 +2994,111 @@ fn validate_runtime_directory_path(directory: &Path) -> Result<(), SetupError> {
 /// Security policy is consumed by the root scheduler to authorize privileged
 /// workflow operations. Never make this file desktop-user-owned or writable:
 /// grant only read access through the desktop user's primary group.
+/// Replace a legacy file with a fresh inode populated from one bounded,
+/// stable snapshot. The parent must already be root-owned and non-writable by
+/// untrusted users. Renaming the new inode revokes access through descriptors
+/// opened against the old inode.
+#[cfg(not(any(kani, verus)))]
+fn publish_root_owned_snapshot(
+    path: &Path,
+    expected_legacy_uid: Option<u32>,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    max_bytes: u64,
+) -> Result<(), SetupError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let parent = path.parent().ok_or_else(|| {
+        SetupError::Command("trusted file path has no parent directory".into())
+    })?;
+    validate_root_owned_directory_chain(parent)?;
+
+    let path_before = fs::symlink_metadata(path)?;
+    if path_before.file_type().is_symlink()
+        || !path_before.is_file()
+        || path_before.nlink() != 1
+        || expected_legacy_uid.is_some_and(|expected| path_before.uid() != expected)
+    {
+        return Err(SetupError::Command(
+            "legacy trusted file must be a regular, single-link file owned by the expected identity"
+                .into(),
+        ));
+    }
+
+    let mut source_options = fs::OpenOptions::new();
+    source_options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    let source = source_options.open(path)?;
+    let before = source.metadata()?;
+    if !before.is_file()
+        || before.nlink() != 1
+        || before.dev() != path_before.dev()
+        || before.ino() != path_before.ino()
+        || before.len() > max_bytes
+    {
+        return Err(SetupError::Command(
+            "legacy trusted file changed identity or exceeds the migration size limit".into(),
+        ));
+    }
+
+    let mut snapshot = Vec::with_capacity(before.len() as usize);
+    (&source).take(max_bytes + 1).read_to_end(&mut snapshot)?;
+    let after = source.metadata()?;
+    if snapshot.len() as u64 > max_bytes
+        || before.dev() != after.dev()
+        || before.ino() != after.ino()
+        || before.len() != after.len()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(SetupError::Command(
+            "legacy trusted file changed while its migration snapshot was read".into(),
+        ));
+    }
+
+    let nonce = generate_setup_nonce()?;
+    let temporary = parent.join(format!(".gitrun-migrate-{nonce}.tmp"));
+    let mut destination_options = fs::OpenOptions::new();
+    destination_options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let mut destination = destination_options.open(&temporary)?;
+    let result = (|| {
+        destination.write_all(&snapshot)?;
+        destination.sync_all()?;
+        run_command(
+            Command::new("/usr/bin/chown")
+                .arg(format!("{uid}:{gid}"))
+                .arg(&temporary),
+        )?;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
+        let staged = fs::symlink_metadata(&temporary)?;
+        if staged.file_type().is_symlink()
+            || !staged.is_file()
+            || staged.uid() != uid
+            || staged.gid() != gid
+            || staged.permissions().mode() & 0o777 != mode
+        {
+            return Err(SetupError::Command(
+                "new trusted file inode failed ownership/permission verification".into(),
+            ));
+        }
+        fs::rename(&temporary, path)?;
+        fs::File::open(parent)?.sync_all()?;
+        Ok::<(), SetupError>(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
 #[cfg(not(any(kani, verus)))]
 pub fn secure_system_settings_file(
     path: &Path,
@@ -3006,25 +3111,18 @@ pub fn secure_system_settings_file(
     })?;
     validate_root_owned_directory_chain(parent)?;
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 {
         return Err(SetupError::Command(
-            "GitRun security settings must be a regular, non-symlink file".into(),
+            "GitRun security settings must be a regular, single-link, non-symlink file".into(),
         ));
     }
 
     let (mode, expected_gid) = if let Some(uid) = desktop_uid {
-        let gid = primary_gid_for_uid(uid)?;
-        run_command(
-            Command::new("/usr/bin/chown")
-                .arg(format!("0:{gid}"))
-                .arg(path),
-        )?;
-        (0o640, gid)
+        (0o640, primary_gid_for_uid(uid)?)
     } else {
-        run_command(Command::new("/usr/bin/chown").arg("0:0").arg(path))?;
         (0o600, 0)
     };
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    publish_root_owned_snapshot(path, Some(metadata.uid()), 0, expected_gid, mode, 1024 * 1024)?;
 
     let final_metadata = fs::symlink_metadata(path)?;
     if final_metadata.file_type().is_symlink()
@@ -3053,14 +3151,13 @@ pub fn secure_system_config_file(path: &Path, _desktop_uid: Option<u32>) -> Resu
     validate_root_owned_directory_chain(parent)?;
 
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 {
         return Err(SetupError::Command(
-            "system config must be a regular, non-symlink file".into(),
+            "system config must be a regular, single-link, non-symlink file".into(),
         ));
     }
 
-    run_command(Command::new("/usr/bin/chown").arg("0:0").arg(path))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    publish_root_owned_snapshot(path, Some(metadata.uid()), 0, 0, 0o600, 1024 * 1024)?;
 
     let final_metadata = fs::symlink_metadata(path)?;
     if final_metadata.file_type().is_symlink()

@@ -217,17 +217,34 @@ pub fn provision(
 
             let setup = (|| {
                 let root_string = root.to_str().ok_or("non-UTF8 root")?;
-                if let Err(enable_error) = output("btrfs", &["quota", "enable", root_string]) {
-                    let already_enabled = output(
-                        "btrfs",
-                        &["quota", "status", root_string],
-                    )
-                    .is_ok_and(|status| {
-                        status.to_ascii_lowercase().contains("status: on")
-                    });
-                    if !already_enabled {
-                        return Err(format!("enable Btrfs qgroup quotas: {enable_error}"));
+                let status_before = output("btrfs", &["quota", "status", root_string])
+                    .unwrap_or_default();
+                let was_enabled = status_before
+                    .to_ascii_lowercase()
+                    .contains("status: on");
+                if !was_enabled {
+                    if let Err(enable_error) =
+                        output("btrfs", &["quota", "enable", root_string])
+                    {
+                        let already_enabled = output(
+                            "btrfs",
+                            &["quota", "status", root_string],
+                        )
+                        .is_ok_and(|status| {
+                            status.to_ascii_lowercase().contains("status: on")
+                        });
+                        if !already_enabled {
+                            return Err(format!("enable Btrfs qgroup quotas: {enable_error}"));
+                        }
                     }
+                    // Enabling qgroups starts the initial accounting scan. Limits
+                    // must not be trusted until that scan has completed.
+                    output("btrfs", &["quota", "rescan", "-w", root_string])?;
+                } else if status_before
+                    .to_ascii_lowercase()
+                    .contains("rescan status: running")
+                {
+                    output("btrfs", &["quota", "rescan", "-w", root_string])?;
                 }
 
                 let subvolume_id = output(

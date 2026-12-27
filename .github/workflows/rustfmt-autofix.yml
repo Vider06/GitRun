@@ -60,11 +60,13 @@ jobs:
           echo "  TOML/Taplo: $toml"
           echo "  PowerShell/PSScriptAnalyzer: $powershell"
 
-      - name: Set up Node.js for Prettier
+      - name: Verify Node.js for Prettier
         if: steps.detect.outputs.prettier == 'true'
-        uses: actions/setup-node@1e60f620b9541d7f3b4e8e4c3a2f6f7a8b9c0d1e
-        with:
-          node-version: 22
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
 
       - name: Apply Prettier to all supported tracked files
         if: steps.detect.outputs.prettier == 'true'

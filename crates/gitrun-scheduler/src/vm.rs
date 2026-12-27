@@ -1346,7 +1346,11 @@ mod tests {
         let config = sample_vm("padded-tls-path", "/vms/base.qcow2");
         let exact_path = config.docker_tls_cert_dir.clone();
 
-        for padded_path in [format!(" {exact_path}"), format!("{exact_path} "), format!("\\t{exact_path}")] {
+        for padded_path in [
+            format!(" {exact_path}"),
+            format!("{exact_path} "),
+            format!("\t{exact_path}"),
+        ] {
             let mut padded = config.clone();
             padded.docker_tls_cert_dir = padded_path;
             assert!(

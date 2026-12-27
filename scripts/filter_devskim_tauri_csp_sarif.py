@@ -191,17 +191,26 @@ def is_vendor_bundle_notice(
 
 
 def filter_sarif(
-    data: dict[str, Any], release_loopback_lines: set[int] | None = None
+    data: dict[str, Any],
+    release_loopback_lines: set[int] | None = None,
+    vendor_bundle_lines: dict[str, int] | None = None,
 ) -> int:
     """Remove only known false positives in-place; preserve all other results."""
     removed = 0
     for run in data.get("runs", []):
         kept = []
         for result in run.get("results", []):
-            if is_tauri_ipc_csp_false_positive(result) or (
-                release_loopback_lines is not None
-                and is_release_migration_loopback_fixture(
-                    result, release_loopback_lines
+            if (
+                is_tauri_ipc_csp_false_positive(result)
+                or (
+                    vendor_bundle_lines is not None
+                    and is_vendor_bundle_notice(result, vendor_bundle_lines)
+                )
+                or (
+                    release_loopback_lines is not None
+                    and is_release_migration_loopback_fixture(
+                        result, release_loopback_lines
+                    )
                 )
             ):
                 removed += 1
@@ -227,7 +236,13 @@ def main() -> None:
             "Tauri CSP changed: re-review the DevSkim exception before updating its guard."
         )
 
-    vendor_source = Path(VENDOR_BUNDLE_TARGET).read_text(encoding="utf-8").splitlines()\n    try:\n        allowed_vendor_lines = vendor_bundle_notice_lines(vendor_source)\n    except ValueError as error:\n        raise SystemExit(str(error)) from error\n\n    data = json.loads(SARIF_PATH.read_text(encoding="utf-8"))
+    vendor_source = Path(VENDOR_BUNDLE_TARGET).read_text(encoding="utf-8").splitlines()
+    try:
+        allowed_vendor_lines = vendor_bundle_notice_lines(vendor_source)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+
+    data = json.loads(SARIF_PATH.read_text(encoding="utf-8"))
     release_findings = []
     for run in data.get("runs", []):
         for result in run.get("results", []):
@@ -244,7 +259,9 @@ def main() -> None:
                         )
                     )
     print(f"DevSkim release.yml findings before filtering: {release_findings}")
-    removed = filter_sarif(data, allowed_release_lines, allowed_vendor_lines)
+    removed = filter_sarif(
+        data, allowed_release_lines, allowed_vendor_lines
+    )
     if removed:
         # DevSkim's container may create a root-owned, read-only SARIF file.
         # Write a sibling file then atomically replace its directory entry.

@@ -3488,6 +3488,7 @@ fn get_runner_home_storage_status() -> Result<serde_json::Value, String> {
         "storage_root": root.display().to_string(),
         "filesystem": status.filesystem,
         "supported": status.supported,
+        "quota_enabled": status.quota_enabled,
         "xfs_quota_tool": status.xfs_quota_tool,
         "btrfs_tool": status.btrfs_tool,
         "detail": status.detail,

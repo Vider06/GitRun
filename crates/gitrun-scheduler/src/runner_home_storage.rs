@@ -5,7 +5,7 @@ use std::{path::{Path,PathBuf},process::Command};
 pub enum Backend { Xfs, Btrfs }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub struct Status { pub filesystem:String, pub supported:bool, pub xfs_quota_tool:bool, pub btrfs_tool:bool, pub detail:String }
+pub struct Status { pub filesystem:String, pub supported:bool, pub quota_enabled:bool, pub xfs_quota_tool:bool, pub btrfs_tool:bool, pub detail:String }
 
 fn output(program:&str,args:&[&str])->Result<String,String>{
  let out=Command::new(program).args(args).output().map_err(|e|format!("start {program}: {e}"))?;
@@ -31,18 +31,29 @@ fn command_exists(program:&str)->bool{
  Command::new("sh").args(["-c","command -v \"$1\" >/dev/null 2>&1","sh",program]).status().is_ok_and(|s|s.success())
 }
 pub fn inspect(root:&Path)->Status{
- let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().unwrap_or("/var/lib/gitrun")]).unwrap_or_else(|e|format!("unknown ({e})"));
+ let root_s=root.to_str().unwrap_or("/var/lib/gitrun");
+ let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root_s]).unwrap_or_else(|e|format!("unknown ({e})"));
  let xfs_quota_tool=command_exists("xfs_quota");
  let btrfs_tool=command_exists("btrfs");
- let supported=match fs.as_str(){"xfs"=>xfs_quota_tool,"btrfs"=>btrfs_tool,_=>false};
+ let quota_enabled=match fs.as_str(){
+  "xfs" if xfs_quota_tool=>output("xfs_quota",&["-x","-c","state -p",root_s]).is_ok_and(|report|{
+   let lower=report.to_ascii_lowercase();lower.contains("accounting: on")&&lower.contains("enforcement: on")
+  }),
+  "btrfs" if btrfs_tool=>output("btrfs",&["quota","status",root_s]).is_ok_and(|report|report.to_ascii_lowercase().contains("status: on")),
+  _=>false,
+ };
+ let supported=matches!(fs.as_str(),"xfs"|"btrfs")&&quota_enabled;
  let detail=match fs.as_str(){
   "xfs" if !xfs_quota_tool=>"XFS detected, but xfs_quota is unavailable".into(),
+  "xfs" if !quota_enabled=>"XFS project quota accounting/enforcement is not enabled on the storage filesystem".into(),
   "btrfs" if !btrfs_tool=>"Btrfs detected, but btrfs-progs is unavailable".into(),
-  "xfs"|"btrfs"=>"Filesystem and quota utility detected; per-runner enforcement is verified during provisioning".into(),
+  "btrfs" if !quota_enabled=>"Btrfs qgroup quotas are not enabled on the storage filesystem".into(),
+  "xfs"|"btrfs"=>"Filesystem, quota tooling and filesystem-wide enforcement are available; each runner limit is verified at provisioning".into(),
   _=>format!("XFS or Btrfs is required; detected {fs}")
  };
- Status{filesystem:fs,supported,xfs_quota_tool,btrfs_tool,detail}
+ Status{filesystem:fs,supported,quota_enabled,xfs_quota_tool,btrfs_tool,detail}
 }
+
 pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf,String>{
  if !cfg!(target_os="linux"){return Err("quota-backed runner homes require Linux".into());}
  let name=safe_name(name)?; let bytes=parse_size(size)?;
@@ -73,7 +84,7 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
     let fields:Vec<&str>=row.split_whitespace().collect();
     if fields.get(3).and_then(|v|v.parse::<u64>().ok())!=Some(bytes){return Err("Btrfs hard referenced-byte quota does not match the requested limit".into());}
     Ok(())})();
-   if let Err(e)=setup{let _=Command::new("btrfs").args(["subvolume","delete",path.to_str().unwrap_or("")]).status();return Err(e);}
+   if let Err(e)=setup{let qgroup=format!("1/{}",qgroup_id(&name));let _=Command::new("btrfs").args(["subvolume","delete",path.to_str().unwrap_or("")]).status();let _=Command::new("btrfs").args(["qgroup","destroy",&qgroup,root.to_str().unwrap_or("")]).status();return Err(e);}
   },
   Backend::Xfs=>{
    std::fs::create_dir(&path).map_err(|e|format!("create XFS runner directory: {e}"))?;
@@ -89,7 +100,7 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
    append_registry(projects,&project_line)?; if let Err(error)=append_registry(projids,&projid_line){let _=remove_registry_entry(projects,&format!("{id}:"));let _=std::fs::remove_dir(&path);return Err(error);}
    let mount_s=root_mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
    let setup=(||{output("xfs_quota",&["-x","-c",&format!("project -s {project}"),"-c",&format!("limit -p bhard={bytes} {project}"),mount_s])?;let report=output("xfs_quota",&["-x","-c","report -p -n -b",mount_s])?;let id_text=id.to_string();let row=report.lines().find(|line|line.split_whitespace().next()==Some(id_text.as_str())).ok_or("XFS project is absent from quota report")?;let fields:Vec<&str>=row.split_whitespace().collect();let hard_kib=fields.get(3).ok_or("XFS quota report omitted the hard block limit")?.parse::<u64>().map_err(|_|"XFS hard quota report is not numeric")?;if hard_kib.checked_mul(1024)!=Some(bytes){return Err("XFS hard quota does not match the requested byte limit".into());}Ok(())})();
-   if let Err(e)=setup{let _=remove_registry_entry(projects,&format!("{id}:"));let _=remove_registry_entry(projids,&format!("{project}:"));let _=std::fs::remove_dir(&path);return Err(e);}
+   if let Err(e)=setup{let _=output("xfs_quota",&["-x","-c",&format!("project -C {project}"),root_mount.to_str().unwrap_or("/")]);let _=remove_registry_entry(projects,&format!("{id}:"));let _=remove_registry_entry(projids,&format!("{project}:"));let _=std::fs::remove_dir(&path);return Err(e);}
   }
  }
  output("chown",&["1000:1000",path.to_str().ok_or("non-UTF8 runner path")?])?;

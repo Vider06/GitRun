@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the real CLI/GSR watchdog process-exit recovery contract."""
-import os,subprocess,tempfile,time,shutil,sys
+import os,subprocess,tempfile,time,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 binary=Path(sys.argv[1] if len(sys.argv)>1 else ROOT/"target/debug/gitrun").resolve()

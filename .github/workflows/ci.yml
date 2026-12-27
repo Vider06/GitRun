@@ -354,6 +354,8 @@ jobs:
         run: python3 scripts/ci/check-secret-patterns.py --sarif-file "$GITHUB_WORKSPACE/gitrun-secret-patterns.sarif" --fail-on-findings
       - name: actionlint (syntax, expressions, shell in run blocks)
         run: python3 scripts/ci/ci-workflow.py actionlint
+      - name: act (GitHub Actions planning-only dry run)
+        run: python3 scripts/ci/ci-workflow.py act-dry-run
       - name: zizmor (security audit)
         run: python3 scripts/ci/ci-workflow.py zizmor-audit
       - *report
@@ -1347,8 +1349,14 @@ jobs:
     steps:
       - *checkout
       - *boot
-      - name: Compile, lint and test tracked Python files
-        run: python3 scripts/ci/ci-workflow.py python-quality
+      - name: Prepare isolated Python quality environment
+        run: python3 scripts/ci/ci-workflow.py python-quality-setup
+      - name: Compile every tracked Python file
+        run: python3 scripts/ci/ci-workflow.py python-compile
+      - name: Lint Python with Python 3.11 compatibility
+        run: python3 scripts/ci/ci-workflow.py python-lint
+      - name: Run Python unit tests
+        run: python3 scripts/ci/ci-workflow.py python-tests
       - *report
       - *job_result
       - *logs

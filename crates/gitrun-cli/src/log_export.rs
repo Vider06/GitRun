@@ -280,12 +280,12 @@ mod linux {
                     Ok(output) if output.status.success() => {
                         let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                         if value.is_empty() {
-                            (None, true)
+                            (None, true, false)
                         } else {
                             (Some(PathBuf::from(value)), false, false)
                         }
                     }
-                    _ => (None, true),
+                    _ => (None, true, false),
                 };
             }
         }
@@ -300,8 +300,11 @@ mod linux {
             return Ok(downloads);
         }
 
-        // HOME-less sessions must not place predictable filenames in shared
-        // temporary storage. mkdir is atomic and mode 0700 is applied at creation.
+        private_temporary_export_dir()
+    }
+
+    fn private_temporary_export_dir() -> io::Result<PathBuf> {
+        // mkdir is atomic and mode 0700 is applied at creation.
         use std::os::unix::fs::DirBuilderExt;
         for _ in 0..16 {
             let directory = env::temp_dir().join(format!(
@@ -736,7 +739,7 @@ mod tests {
     #[test]
     fn home_less_automatic_export_directory_is_private() {
         use std::{fs, os::unix::fs::PermissionsExt};
-        let directory = super::linux::automatic_download_dir().unwrap();
+        let directory = super::linux::private_temporary_export_dir().unwrap();
         let mode = fs::metadata(&directory).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "temporary export directory must not be accessible to group/other");
         // This helper uses HOME when present; only remove a directory it created

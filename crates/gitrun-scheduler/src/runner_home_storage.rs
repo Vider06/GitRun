@@ -61,6 +61,7 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
  std::fs::create_dir_all(root).map_err(|e|format!("create storage root: {e}"))?;
  let root_meta=std::fs::symlink_metadata(root).map_err(|e|e.to_string())?;
  if !root_meta.is_dir()||root_meta.file_type().is_symlink(){return Err("runner storage root must be a real directory".into());}
+ output("chown",&["0:0",root.to_str().ok_or("non-UTF8 storage root")?])?;
  output("chmod",&["0700",root.to_str().ok_or("non-UTF8 storage root")?])?;
  let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 storage root")?])?;
  let expected=match backend{Backend::Xfs=>"xfs",Backend::Btrfs=>"btrfs"};

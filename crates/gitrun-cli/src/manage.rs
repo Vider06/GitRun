@@ -2174,7 +2174,8 @@ fn execute_action(terminal: &mut ManagementTerminal, state: &mut State) -> Resul
         (2, 0) => app_read("runners", json!({ "force_refresh": true })).map(|v| ("Live runner pool".into(),v)),
         (2, 1) => app_read("host_resources", json!({ "force_refresh": true })).map(|v| ("Host resource snapshot".into(),v)),
         (2, 2) => app_read("config", json!({})).map(|v| ("Runner configuration".into(),v)),
-        (2, 4) => app_read("runner_home_storage_status", json!({})).map(|v| ("Runner-home quota storage".into(),v)),
+        (2, 4) => app_read("runner_home_storage_status", json!({}))
+            .map(|value| ("Runner-home quota storage".into(), value)),
         (3, 0) => app_read("kitty", json!({})).map(|v| ("Kitty runtime".into(),v)),
         (3, 1) => edit_kitty(terminal).map(|v| ("Kitty settings saved".into(),v)),
         (3, 2) => app_read("host_resources", json!({ "force_refresh": true })).map(|v| ("Host resources".into(),v)),

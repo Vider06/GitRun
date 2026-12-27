@@ -17,6 +17,17 @@ SPEC.loader.exec_module(PACKAGING)
 
 
 class NfpmFileModeTests(unittest.TestCase):
+    def test_apk_maintainer_scripts_resolve_to_existing_absolute_paths(self) -> None:
+        for name in ("apk-pre-remove", "apk-post-upgrade"):
+            path = Path(PACKAGING.packaging_script(name))
+            self.assertTrue(path.is_absolute())
+            self.assertTrue(path.is_file())
+
+    def test_musl_targets_declare_musl_without_redundant_apk_override(self) -> None:
+        source = MODULE_PATH.read_text(encoding="utf-8")
+        self.assertIn('"depends": [base_dep]', source)
+        self.assertNotIn('"apk": {"depends": ["musl"]}', source)
+
     def test_executable_file_mode_is_emitted_as_yaml_integer(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             config_path = Path(temporary) / "nfpm.yaml"

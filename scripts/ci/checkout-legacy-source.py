@@ -11,15 +11,14 @@ APPROVED_COMMIT = "7dd195d9853d39754fd9ec8df67f8cdec52ff98d"
 
 
 def git(*args, cwd=None, capture=False):
-    return subprocess.run(
+    result = subprocess.run(
         ["git", *args],
         cwd=cwd,
         check=True,
         text=True,
         stdout=subprocess.PIPE if capture else None,
-    ).stdout.strip() if capture else subprocess.run(
-        ["git", *args], cwd=cwd, check=True, text=True
     )
+    return result.stdout.strip() if capture else ""
 
 
 def main():
@@ -28,12 +27,16 @@ def main():
     repository = os.environ.get("GITHUB_REPOSITORY")
     if not repository or "/" not in repository:
         raise RuntimeError("GITHUB_REPOSITORY is missing or invalid")
-    destination = Path(sys.argv[1]).resolve()
+    destination = Path(sys.argv[1]).absolute()
     if destination.exists():
-        raise RuntimeError("Legacy checkout destination already exists: " + str(destination))
+        raise RuntimeError(
+            "Legacy checkout destination already exists: " + str(destination)
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "--quiet", str(destination)], check=True)
-    git("remote", "add", "origin", f"https://github.com/{repository}.git", cwd=destination)
+    git(
+        "remote", "add", "origin", f"https://github.com/{repository}.git", cwd=destination
+    )
     git(
         "fetch",
         "--quiet",
@@ -44,7 +47,10 @@ def main():
         cwd=destination,
     )
     resolved = git(
-        "rev-parse", f"refs/tags/{LEGACY_TAG}^{{commit}}", cwd=destination, capture=True
+        "rev-parse",
+        f"refs/tags/{LEGACY_TAG}^{{commit}}",
+        cwd=destination,
+        capture=True,
     )
     if resolved != APPROVED_COMMIT:
         raise RuntimeError(

@@ -1276,24 +1276,34 @@ def verify_runner():
  def host(name):
   req=urllib.request.Request("https://"+name+"/",method="HEAD")
   try:
-   with urllib.request.urlopen(req,timeout=10) as response:code=response.status
-  except urllib.error.HTTPError as exc:code=exc.code
-  if not code:raise RuntimeError("unreachable: "+name)
+   with urllib.request.urlopen(req, timeout=10) as response:
+    code = response.status
+  except urllib.error.HTTPError as exc:
+   code = exc.code
+  if not code:
+   raise RuntimeError("unreachable: " + name)
   return f"HTTP {code}"
  def repo_api():
   req=urllib.request.Request("https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"],headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"})
-  with urllib.request.urlopen(req,timeout=20) as response:response.read(1)
+  with urllib.request.urlopen(req, timeout=20) as response:
+   response.read(1)
   return "repository readable with the job token"
  def rate_limit():
   req=urllib.request.Request("https://api.github.com/rate_limit",headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]})
-  with urllib.request.urlopen(req,timeout=20) as response:data=json.load(response)
-  core=data["resources"]["core"];return f"API quota {core['remaining']}/{core['limit']} left"
+  with urllib.request.urlopen(req, timeout=20) as response:
+   data = json.load(response)
+  core = data["resources"]["core"]
+  return f"API quota {core['remaining']}/{core['limit']} left"
  def clock():
   req=urllib.request.Request("https://api.github.com",method="HEAD")
-  with urllib.request.urlopen(req,timeout=10) as response:date=response.headers.get("Date")
-  if not date:raise RuntimeError("no Date header received")
-  remote=email.utils.parsedate_to_datetime(date).timestamp();skew=int(time.time()-remote)
-  if abs(skew)>120:raise RuntimeError(f"clock skew {skew}s (TLS and cache signatures may fail)")
+  with urllib.request.urlopen(req, timeout=10) as response:
+   date = response.headers.get("Date")
+  if not date:
+   raise RuntimeError("no Date header received")
+  remote = email.utils.parsedate_to_datetime(date).timestamp()
+  skew = int(time.time() - remote)
+  if abs(skew) > 120:
+   raise RuntimeError(f"clock skew {skew}s (TLS and cache signatures may fail)")
   return f"clock skew {skew}s"
  def docker_check():
   if not shutil.which("docker"):raise RuntimeError("Docker CLI not installed: docker job will be skipped")

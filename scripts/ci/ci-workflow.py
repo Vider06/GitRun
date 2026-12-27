@@ -762,7 +762,9 @@ def install_verus():
     for binary in required_binaries:
         binary.chmod(binary.stat().st_mode | 0o111)
         if not os.access(binary, os.X_OK):
-            raise RuntimeError(f"Verus executable permission was not restored: {binary}")
+            raise RuntimeError(
+                f"Verus executable permission was not restored: {binary}"
+            )
     if not run_logged("Validate cargo-verus integration", [str(cargo_verus), "--help"]):
         raise SystemExit(1)
     ghfile("GITHUB_PATH", str(installed) + "\n")

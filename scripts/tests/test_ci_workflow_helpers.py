@@ -21,6 +21,7 @@ SPEC.loader.exec_module(CI)
 class VerusArchivePermissionTests(unittest.TestCase):
     def test_executable_mode_is_restored_from_zip_metadata(self) -> None:
         import zipfile
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             archive_path = root / "verus.zip"
@@ -32,13 +33,16 @@ class VerusArchivePermissionTests(unittest.TestCase):
             extracted.mkdir()
             with zipfile.ZipFile(archive_path) as archive:
                 archive.extractall(extracted)
-                restored = CI.restore_zip_executable_permissions(archive.infolist(), extracted)
+                restored = CI.restore_zip_executable_permissions(
+                    archive.infolist(), extracted
+                )
             binary = extracted / "verus-x86-linux/rust_verify"
             self.assertIn(binary, restored)
             self.assertTrue(binary.stat().st_mode & 0o111)
 
     def test_non_executable_zip_member_stays_non_executable(self) -> None:
         import zipfile
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             archive_path = root / "verus.zip"
@@ -50,8 +54,11 @@ class VerusArchivePermissionTests(unittest.TestCase):
             extracted.mkdir()
             with zipfile.ZipFile(archive_path) as archive:
                 archive.extractall(extracted)
-                restored = CI.restore_zip_executable_permissions(archive.infolist(), extracted)
+                restored = CI.restore_zip_executable_permissions(
+                    archive.infolist(), extracted
+                )
             self.assertEqual(restored, [])
+
 
 class CacheNoteTests(unittest.TestCase):
     def test_cache_note_accepts_path_objects(self) -> None:

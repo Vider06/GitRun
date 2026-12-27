@@ -9,7 +9,9 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import Mock
 
-MODULE_PATH = Path(__file__).resolve().parents[1] / "ci" / "prepare-premade-runner-context.py"
+MODULE_PATH = (
+    Path(__file__).resolve().parents[1] / "ci" / "prepare-premade-runner-context.py"
+)
 SPEC = importlib.util.spec_from_file_location("premade_runner_context", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 FETCH = importlib.util.module_from_spec(SPEC)
@@ -38,14 +40,19 @@ class PinnedDockerfileFetchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "Dockerfile"
             unavailable = urllib.error.HTTPError(
-                "https://raw.githubusercontent.com/example", 503, "Unavailable",
-                {"X-GitHub-Request-Id": "failure-id"}, None
+                "https://raw.githubusercontent.com/example",
+                503,
+                "Unavailable",
+                {"X-GitHub-Request-Id": "failure-id"},
+                None,
             )
             opener = Mock(side_effect=[unavailable, Response()])
             sleeps = Mock()
             FETCH.fetch_pinned_file(
-                "https://raw.githubusercontent.com/example", destination,
-                opener=opener, sleep=sleeps,
+                "https://raw.githubusercontent.com/example",
+                destination,
+                opener=opener,
+                sleep=sleeps,
             )
             self.assertEqual(destination.read_bytes(), b"FROM scratch\n")
             self.assertEqual(opener.call_count, 2)
@@ -61,8 +68,10 @@ class PinnedDockerfileFetchTests(unittest.TestCase):
             sleeps = Mock()
             with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
                 FETCH.fetch_pinned_file(
-                    "https://raw.githubusercontent.com/example", destination,
-                    opener=opener, sleep=sleeps,
+                    "https://raw.githubusercontent.com/example",
+                    destination,
+                    opener=opener,
+                    sleep=sleeps,
                 )
             opener.assert_called_once()
             sleeps.assert_not_called()

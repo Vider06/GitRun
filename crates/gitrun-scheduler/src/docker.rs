@@ -1814,7 +1814,7 @@ pub fn rename_container(from: &str, to: &str) -> Result<()> {
 pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
     let resolved_runner_name = match run_on(host, &["inspect", "-f", "{{.Name}}", name_or_id]) {
         Ok(output) if output.status.success() => Some(String::from_utf8_lossy(&output.stdout).trim().trim_start_matches('/').to_owned()),
-        _ => None,
+        _ => Some(name_or_id.to_owned()),
     };
     // Resolve deterministic home/control volume names before removing the container.
     // Callers may pass an immutable container ID, so deriving volume names

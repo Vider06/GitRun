@@ -83,7 +83,7 @@ export async function renderGeneral() {
   const generation = window.__gitrunNavigationGeneration;
   content.innerHTML =
     '<div class="loading-state"><span class="loader"></span><p>Loading runner settings and health checks…</p></div>';
-  let config, health, vmConfigs, decisions, updaterSettings, updaterInfo;
+  let config, health, vmConfigs, decisions, updaterSettings, updaterInfo, runnerHomeStorage;
   try {
     [config, health, vmConfigs, decisions, updaterSettings, updaterInfo, runnerHomeStorage] =
       await Promise.all([

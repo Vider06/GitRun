@@ -73,21 +73,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -d '' files < <(
-            git ls-files -z | while IFS= read -r -d '' file; do
-              case "$file" in
-                .github/workflows/*) continue ;;
-              esac
-              case "${file##*.}" in
-                js|jsx|mjs|cjs|ts|tsx|mts|cts|json|jsonc|yml|yaml|md|mdx|css|scss|less|html|htm|graphql|gql)
-                  printf '%s\\0' "$file"
-                  ;;
-              esac
-            done
-          )
-          if (("${#files[@]}" > 0)); then
-            npm exec --yes --package=prettier@3.6.2 -- prettier --write --ignore-unknown "${files[@]}"
-          fi
+          git ls-files -z -- . ':(exclude).github/workflows/**' |
+            xargs -0 -r npm exec --yes --package=prettier@3.6.2 -- prettier --write --ignore-unknown
 
       - name: Prepare Python formatter
         if: steps.detect.outputs.python == 'true'

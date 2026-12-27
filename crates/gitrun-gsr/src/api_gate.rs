@@ -11,7 +11,7 @@ use vstd::prelude::{verus_spec, verus_verify};
 #[cfg(not(any(kani, verus)))]
 use gitrun_core::{
     api_policy::{parse_boolean_argument, validate_arguments, GitRunApi, GitRunOperation},
-    command_policy::{validate_simple_shell_command, CommandPolicy, Decision},
+    command_policy::{parse_simple_command, CommandPolicy, Decision},
     settings::EffectiveRepositorySettings,
     GitRunSettings,
 };
@@ -480,7 +480,7 @@ fn authorize_dock(
                     arguments,
                     "command",
                 )?;
-                validate_simple_shell_command(command).map_err(|detail| {
+                let argv = parse_simple_command(command).map_err(|detail| {
                     ApiGateError::PolicyDenied {
                         reason: detail.into(),
                     }
@@ -498,7 +498,7 @@ fn authorize_dock(
                         reason: "GitDockRun Execute requires an enabled command whitelist".into(),
                     });
                 }
-                if let Decision::Denied { reason } = policy.evaluate(command) {
+                if let Decision::Denied { reason } =\n                    policy.evaluate_invocation(&argv[0], &argv[1..])\n                {
                     return Err(ApiGateError::CommandDenied { reason });
                 }
             }

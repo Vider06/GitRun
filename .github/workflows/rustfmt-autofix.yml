@@ -1,4 +1,4 @@
-name: Repository format autofix
+name: Repository formatting
 
 on:
   pull_request:
@@ -164,12 +164,12 @@ jobs:
           PUSH_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
-          if git diff --quiet --exit-code; then
-            echo "All detected source files are already formatted."
+          git add -u
+          if git diff --cached --quiet --exit-code; then
+            echo "No formatting changes detected; skipping commit and push."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u
           git commit -m "style: format repository sources"
           git push origin "HEAD:$PUSH_BRANCH"

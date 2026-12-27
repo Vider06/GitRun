@@ -3585,6 +3585,52 @@ fn run_command(command: &mut Command) -> Result<(), UpdateError> {
 #[cfg(test)]
 #[cfg(not(any(kani, verus)))]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn private_new_file_is_mode_0600_at_inode_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-updater-private-create-{}-{}",
+            std::process::id(),
+            super::SystemTime::now()
+                .duration_since(super::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("secret.tmp");
+        let file = super::create_private_new_file(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        drop(file);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_copy_is_private_while_created_and_preserves_final_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-updater-private-copy-{}-{}",
+            std::process::id(),
+            super::SystemTime::now()
+                .duration_since(super::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("source.json");
+        let destination = root.join("backup.json");
+        std::fs::write(&source, b"{\\"credential\\":\\"private\\"}").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o640)).unwrap();
+        super::copy_file_durable(&source, &destination).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), std::fs::read(&source).unwrap());
+        assert_eq!(
+            std::fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn premade_dockerfile_rejects_encoded_dot_segments_before_url_construction() {
         let commit = "0123456789abcdef0123456789abcdef01234567";

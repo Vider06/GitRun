@@ -393,7 +393,7 @@ def act_dry_run():
  event_name=os.getenv("GITHUB_EVENT_NAME","")
  if not event_path.is_file():raise RuntimeError("GitHub event payload is unavailable for act dry-run")
  if event_name not in ("pull_request","push","workflow_dispatch"):raise RuntimeError("unsupported GitHub event for act dry-run: "+event_name)
- args=[str(executable),"-n",event_name,"-W",".github/workflows/ci.yml","--eventpath",str(event_path),"--var","GITRUN_RUNNER_MODE=github-hosted","--var","GITRUN_CI_FULL_RUN=true"]
+ args=[str(executable),"-n",event_name,"-W",".github/workflows/ci.yml","--eventpath",str(event_path),"--platform","ubuntu-24.04=catthehacker/ubuntu:act-24.04","--platform","ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04","--var","GITRUN_RUNNER_MODE=github-hosted","--var","GITRUN_CI_FULL_RUN=true"]
  if not run_logged("act GitHub Actions planning-only dry run ("+event_name+")",args):raise SystemExit(1)
 def actionlint():
  arch=os.getenv("RUNNER_ARCH","X64").lower()

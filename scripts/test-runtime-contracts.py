@@ -39,7 +39,9 @@ with tempfile.TemporaryDirectory(prefix="gitrun-watchdog-") as temporary:
 
     def set_config_value(contents: str, key: str, value: Path) -> str:
         lines = contents.splitlines()
-        matches = [index for index, line in enumerate(lines) if line.startswith(f"{key}=")]
+        matches = [
+            index for index, line in enumerate(lines) if line.startswith(f"{key}=")
+        ]
         if len(matches) != 1:
             raise RuntimeError(
                 f"Expected exactly one {key} entry in config example, found {len(matches)}"

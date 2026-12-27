@@ -36,8 +36,19 @@ with tempfile.TemporaryDirectory(prefix="gitrun-watchdog-") as temporary:
     logs.mkdir()
 
     config = (ROOT / "config/config.example.env").read_text()
-    config = config.replace("GITRUN_STATE_DIR=", "GITRUN_STATE_DIR=" + str(state))
-    config = config.replace("GITRUN_LOG_DIR=", "GITRUN_LOG_DIR=" + str(logs))
+
+    def set_config_value(contents: str, key: str, value: Path) -> str:
+        lines = contents.splitlines()
+        matches = [index for index, line in enumerate(lines) if line.startswith(f"{key}=")]
+        if len(matches) != 1:
+            raise RuntimeError(
+                f"Expected exactly one {key} entry in config example, found {len(matches)}"
+            )
+        lines[matches[0]] = f"{key}={value}"
+        return "\n".join(lines) + "\n"
+
+    config = set_config_value(config, "GITRUN_STATE_DIR", state)
+    config = set_config_value(config, "GITRUN_LOG_DIR", logs)
     envfile = base / "gitrun.env"
     envfile.write_text(config)
     env = os.environ.copy()

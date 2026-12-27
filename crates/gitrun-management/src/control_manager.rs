@@ -42,6 +42,7 @@ mod action_allowlist_spec {
                 || action@ == "repo_detail"@
                 || action@ == "repo_bootstrap"@
                 || action@ == "config"@
+                || action@ == "runner_home_storage_status"@
                 || action@ == "gitrun_settings"@
                 || action@ == "security_summary"@
                 || action@ == "vault_secrets"@

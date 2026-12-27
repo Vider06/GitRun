@@ -5,7 +5,7 @@ use std::{path::{Path,PathBuf},process::Command};
 pub enum Backend { Xfs, Btrfs }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub struct Status { pub filesystem:String, pub supported:bool, pub detail:String }
+pub struct Status { pub filesystem:String, pub supported:bool, pub xfs_quota_tool:bool, pub btrfs_tool:bool, pub detail:String }
 
 fn output(program:&str,args:&[&str])->Result<String,String>{
  let out=Command::new(program).args(args).output().map_err(|e|format!("start {program}: {e}"))?;
@@ -27,10 +27,21 @@ fn mountpoint(path:&Path)->Result<PathBuf,String>{
  let raw=output("findmnt",&["-n","-o","TARGET","--target",path.to_str().ok_or("non-UTF8 storage path")?])?;
  let p=PathBuf::from(raw); if !p.is_absolute(){return Err("filesystem mountpoint is not absolute".into());} Ok(p)
 }
+fn command_exists(program:&str)->bool{
+ Command::new("sh").args(["-c","command -v \"$1\" >/dev/null 2>&1","sh",program]).status().is_ok_and(|s|s.success())
+}
 pub fn inspect(root:&Path)->Status{
  let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().unwrap_or("/var/lib/gitrun")]).unwrap_or_else(|e|format!("unknown ({e})"));
- let supported=matches!(fs.as_str(),"xfs"|"btrfs");
- Status{filesystem:fs.clone(),supported,detail:if supported{"quota-backed runner homes available".into()}else{format!("XFS or Btrfs is required; detected {fs}")}}
+ let xfs_quota_tool=command_exists("xfs_quota");
+ let btrfs_tool=command_exists("btrfs");
+ let supported=match fs.as_str(){"xfs"=>xfs_quota_tool,"btrfs"=>btrfs_tool,_=>false};
+ let detail=match fs.as_str(){
+  "xfs" if !xfs_quota_tool=>"XFS detected, but xfs_quota is unavailable".into(),
+  "btrfs" if !btrfs_tool=>"Btrfs detected, but btrfs-progs is unavailable".into(),
+  "xfs"|"btrfs"=>"Filesystem and quota utility detected; per-runner enforcement is verified during provisioning".into(),
+  _=>format!("XFS or Btrfs is required; detected {fs}")
+ };
+ Status{filesystem:fs,supported,xfs_quota_tool,btrfs_tool,detail}
 }
 pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf,String>{
  if !cfg!(target_os="linux"){return Err("quota-backed runner homes require Linux".into());}

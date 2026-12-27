@@ -3476,6 +3476,25 @@ fn get_config() -> Result<Config, String> {
     load_config()
 }
 
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg(not(any(kani, verus)))]
+fn get_runner_home_storage_status() -> Result<serde_json::Value, String> {
+    let config = load_config()?;
+    let root = Path::new("/var/lib/gitrun/runner-homes");
+    let status = gitrun_scheduler::runner_home_storage::inspect(root);
+    Ok(serde_json::json!({
+        "configured_backend": config.runner_home_backend,
+        "configured_size": config.runner_home_size,
+        "storage_root": root.display().to_string(),
+        "filesystem": status.filesystem,
+        "supported": status.supported,
+        "xfs_quota_tool": status.xfs_quota_tool,
+        "btrfs_tool": status.btrfs_tool,
+        "detail": status.detail,
+        "local_docker_only": true
+    }))
+}
+
 #[cfg(not(any(kani, verus)))]
 fn command_success_with_timeout(program: &str, args: &[&str], timeout: Duration) -> bool {
     let Ok(mut child) = std::process::Command::new(program)
@@ -4488,6 +4507,7 @@ pub fn management_read(action: &str, args: serde_json::Value) -> Result<serde_js
             &args, "repo",
         )?)?),
         "config" => management_value(get_config()?),
+        "runner_home_storage_status" => get_runner_home_storage_status(),
         "gitrun_settings" => management_value(get_gitrun_settings()?),
         "security_summary" => management_value(get_security_runtime_summary()?),
         "vault_secrets" => management_value(list_vault_secrets()?),
@@ -4698,6 +4718,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         list_pending_hypervisor_decisions,
         respond_hypervisor_decision,
         get_config,
+        get_runner_home_storage_status,
         get_security_runtime_summary,
         get_dashboard_health,
         get_kitty_dashboard_data,

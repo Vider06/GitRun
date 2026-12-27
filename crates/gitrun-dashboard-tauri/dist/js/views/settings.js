@@ -85,7 +85,7 @@ export async function renderGeneral() {
     '<div class="loading-state"><span class="loader"></span><p>Loading runner settings and health checks…</p></div>';
   let config, health, vmConfigs, decisions, updaterSettings, updaterInfo;
   try {
-    [config, health, vmConfigs, decisions, updaterSettings, updaterInfo] =
+    [config, health, vmConfigs, decisions, updaterSettings, updaterInfo, runnerHomeStorage] =
       await Promise.all([
         invoke("get_config"),
         invoke("get_dashboard_health"),
@@ -93,6 +93,7 @@ export async function renderGeneral() {
         invoke("list_pending_hypervisor_decisions"),
         invoke("get_updater_settings"),
         invoke("get_updater_info", { check: false }),
+        invoke("get_runner_home_storage_status"),
       ]);
   } catch (error) {
     if (generation !== window.__gitrunNavigationGeneration) return;
@@ -246,7 +247,7 @@ export async function renderGeneral() {
     (config.runner_home_backend === "xfs" ? "selected" : "") +
     '>XFS project quota</option><option value="btrfs" ' +
     (config.runner_home_backend === "btrfs" ? "selected" : "") +
-    '>Btrfs subvolume quota</option></select><p class="field-hint">Disk quotas require the local Docker host storage root to use the selected filesystem with quota tools enabled; remote Docker hosts are unsupported.</p></div>><div class="field"><label for="gtuu-timezone">Scheduled update timezone</label><select id="gtuu-timezone"><option value="utc" ' +
+    '>Btrfs subvolume quota</option></select><p class="field-hint">Disk quotas require the local Docker host storage root to use the selected filesystem with quota tools enabled; remote Docker hosts are unsupported.</p></div><div class="field"><label for="gtuu-timezone">Scheduled update timezone</label><select id="gtuu-timezone"><option value="utc" ' +
     (config.gtuu_schedule_timezone === "utc" ? "selected" : "") +
     '>UTC</option><option value="local" ' +
     (config.gtuu_schedule_timezone === "local" ? "selected" : "") +
@@ -257,6 +258,9 @@ export async function renderGeneral() {
     '><span><strong>Prefer ephemeral runner containers</strong>Changes affect subsequent runner creation and reconciliation.</span></label><label class="checkbox-row"><input id="runner-disable-update" type="checkbox" ' +
     (config.runner_disable_update ? "checked" : "") +
     '><span><strong>Disable the runner self-update mechanism</strong>GitRun GTUU remains responsible for updating permanent runner images.</span></label><div class="toolbar"><span class="field-hint">Backend validation remains authoritative.</span><button class="btn btn-primary" id="save-capacity-settings">Save capacity settings</button></div></div>' +
+    '<section class="section panel panel-pad"><div class="section-heading"><h2>Runner-home quota storage</h2>' +
+    pill(runnerHomeStorage.supported ? "Filesystem supported" : "Needs attention", runnerHomeStorage.supported ? "good" : "warn") +
+    '</div><div class="form-grid"><div class="field"><label>Configured backend</label><div class="kv"><strong>' + esc(runnerHomeStorage.configured_backend || "Unknown") + '</strong><small>Limit: ' + esc(runnerHomeStorage.configured_size || "Unknown") + '</small></div></div><div class="field"><label>Detected filesystem</label><div class="kv"><strong>' + esc(runnerHomeStorage.filesystem || "Unknown") + '</strong><small>' + esc(runnerHomeStorage.storage_root || "Storage root unavailable") + '</small></div></div><div class="field"><label>Quota tooling</label><div class="kv"><strong>XFS: ' + (runnerHomeStorage.xfs_quota_tool ? "available" : "missing") + ' · Btrfs: ' + (runnerHomeStorage.btrfs_tool ? "available" : "missing") + '</strong><small>Local Docker host only</small></div></div></div><p class="field-hint">' + esc(runnerHomeStorage.detail || "Storage status unavailable") + '</p><p class="field-hint">Filesystem detection is a host capability check; enforcement is verified for each runner during provisioning.</p></section>' +
     '<div class="section panel panel-pad"><div class="section-heading"><h2>Pending hypervisor decisions</h2><span class="pill ' +
     ((decisions || []).length ? "warn" : "good") +
     '">' +

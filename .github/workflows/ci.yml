@@ -260,7 +260,7 @@ jobs:
   # ───────────────────────────────────────────────────────── ci-selftest ──
   ci-selftest:
     name: CI helper self-test
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -280,7 +280,7 @@ jobs:
   repository:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     name: Repository hygiene and syntax
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     runs-on: *runner
     timeout-minutes: 60
     outputs: *job_outputs
@@ -313,7 +313,7 @@ jobs:
   workflows:
     name: Workflow lint and security audit
     needs: cargo-lock
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.workflows == 'true') }}
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60
     permissions:
@@ -362,7 +362,7 @@ jobs:
   # ───────────────────────────────────────────────────────────────── shell ──
   shell:
     name: Shell validation
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.shell == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -379,7 +379,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── powershell ──
   powershell:
     name: PowerShell validation
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.powershell == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -415,7 +415,7 @@ jobs:
   # ────────────────────────────────────────────────────────────── frontend ──
   frontend:
     name: JavaScript, TypeScript and CSS validation
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.node == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -479,7 +479,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── audit-node ──
   audit-node:
     name: npm dependency audit
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.node == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -504,7 +504,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── rust-lint ──
   rust-lint:
     name: Rust lint (fmt, clippy, docs)
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -623,7 +623,7 @@ jobs:
   # ───────────────────────────────────────────── security-hardening gate ──
   security-hardening:
     name: Security hardening regression gate
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -657,7 +657,7 @@ jobs:
   # ───────────────────────────────────────────── GSR watchdog lifecycle ──
   gsr-watchdog:
     name: GSR watchdog lifecycle and failure detection
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -689,7 +689,7 @@ jobs:
   # ───────────────────────────────────────────── runtime contract gate ──
   runtime-contracts:
     name: Runtime contracts and configuration integration
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -723,7 +723,7 @@ jobs:
   # ───────────────────────────────────────── standalone systemd unit gate ──
   systemd-verify:
     name: systemd-analyze unit verification
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -742,7 +742,7 @@ jobs:
   # ─────────────────────────────── Linux product target build matrix ──
   platform-target-check:
     name: Server + updater · ${{ matrix.target }}
-    needs: [cargo-lock, rust-build]
+    needs: [cargo-lock, rust-build, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -822,7 +822,7 @@ jobs:
   # ───────────────────────────────────────────── Linux platform contracts ──
   release-package-certification:
     name: Release Server package certification · ${{ matrix.target }}
-    needs: [cargo-lock, rust-lint, platform-target-check]
+    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -887,7 +887,7 @@ jobs:
 
   migration-package-certification:
     name: Conditional legacy migration package certification
-    needs: [cargo-lock, rust-lint, platform-target-check]
+    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -939,7 +939,7 @@ jobs:
 
   release-dashboard-package-certification:
     name: Release Desktop GNU package certification · ${{ matrix.arch }}
-    needs: [tauri, tauri-arm64]
+    needs: [tauri, tauri-arm64, python-quality, workflows]
     if: ${{ needs.tauri.result == 'success' && needs.tauri-arm64.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1003,7 +1003,7 @@ jobs:
 
   release-dashboard-musl-build-certification:
     name: Release Desktop musl build certification · ${{ matrix.target }}
-    needs: [cargo-lock, rust-lint, frontend]
+    needs: [cargo-lock, rust-lint, frontend, python-quality, workflows]
     if: ${{ needs.cargo-lock.outputs.tauri == 'true' && needs.rust-lint.result == 'success' && needs.frontend.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -1089,7 +1089,7 @@ jobs:
 
   release-dashboard-musl-package-certification:
     name: Release Desktop musl package certification · ${{ matrix.arch }}
-    needs: [release-dashboard-musl-build-certification]
+    needs: [release-dashboard-musl-build-certification, python-quality, workflows]
     if: ${{ needs.release-dashboard-musl-build-certification.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1157,7 +1157,7 @@ jobs:
 
   release-inputs-certification:
     name: Release shared metadata and input certification
-    needs: [cargo-lock]
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1193,6 +1193,8 @@ jobs:
   release-asset-assembly-certification:
     name: Final Release asset assembly and exact inventory
     needs:
+      - python-quality
+      - workflows
       - release-inputs-certification
       - release-package-certification
       - migration-package-certification
@@ -1201,7 +1203,7 @@ jobs:
       - release-dashboard-musl-package-certification
       - formal-verification
       - miri
-    if: ${{ always() && needs.release-inputs-certification.result == 'success' && needs.release-package-certification.result == 'success' && needs.migration-package-certification.result == 'success' && needs.release-dashboard-package-certification.result == 'success' && needs.release-dashboard-musl-build-certification.result == 'success' && needs.release-dashboard-musl-package-certification.result == 'success' && needs.formal-verification.result == 'success' && needs.miri.result == 'success' }}
+    if: ${{ always() && needs.release-inputs-certification.result == 'success' && needs.release-package-certification.result == 'success' && needs.migration-package-certification.result == 'success' && needs.release-dashboard-package-certification.result == 'success' && needs.release-dashboard-musl-build-certification.result == 'success' && needs.release-dashboard-musl-package-certification.result == 'success' && needs.formal-verification.result == 'success' && needs.miri.result == 'success'  && needs.python-quality.result == 'success' && needs.workflows.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
     permissions:
@@ -1264,7 +1266,7 @@ jobs:
       - *logs
   platform-compatibility:
     name: Linux platform and updater target contracts
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1296,7 +1298,7 @@ jobs:
   # ───────────────────────────────────────────── multi-distro contracts ──
   native-service-manager-contracts:
     name: OpenRC and runit service-manager contracts
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1314,7 +1316,7 @@ jobs:
 
   multi-distro-contracts:
     name: Multi-distro portability contracts
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1337,7 +1339,7 @@ jobs:
   python-quality:
     name: Python quality checks
     needs: [cargo-lock]
-    if: ${{ needs.cargo-lock.result == 'success' && needs.cargo-lock.outputs.python == 'true' }}
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60
     outputs: *job_outputs
@@ -1352,7 +1354,7 @@ jobs:
 
   miri:
     name: Miri interpreter · pure updater regression
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ needs.cargo-lock.result == 'success' && needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1382,7 +1384,7 @@ jobs:
       - *logs
   rust-source-inventory:
     name: Rust source inventory
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ needs.cargo-lock.result == 'success' && needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1412,7 +1414,7 @@ jobs:
 
   kani-formal-verification:
     name: Kani production proofs
-    needs: [rust-source-inventory]
+    needs: [rust-source-inventory, python-quality, workflows]
     if: ${{ needs.rust-source-inventory.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1451,7 +1453,7 @@ jobs:
 
   verus-formal-verification:
     name: Verus production proofs
-    needs: [rust-source-inventory]
+    needs: [rust-source-inventory, python-quality, workflows]
     if: ${{ needs.rust-source-inventory.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1494,10 +1496,12 @@ jobs:
   formal-verification:
     name: Dual-verifier source assurance gate
     needs:
+      - python-quality
+      - workflows
       - rust-source-inventory
       - kani-formal-verification
       - verus-formal-verification
-    if: ${{ always() && needs.rust-source-inventory.result == 'success' }}
+    if: ${{ always() && needs.rust-source-inventory.result == 'success'  && needs.python-quality.result == 'success' && needs.workflows.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
     outputs: *job_outputs
@@ -1544,7 +1548,7 @@ jobs:
   # ───────────────────────────────────────────── release contracts ──
   release-contracts:
     name: Server, Desktop and migration release contracts
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1564,7 +1568,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── rust-test ──
   rust-test:
     name: Rust tests
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1592,7 +1596,7 @@ jobs:
   # ──────────────────────────────────────────────────────────── rust-build ──
   rust-build:
     name: Rust release build
-    needs: [cargo-lock, rust-test]
+    needs: [cargo-lock, rust-test, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1631,7 +1635,7 @@ jobs:
   # ─────────────────────────────────────────────────────────── audit-rust ──
   audit-osv:
     name: OSV dependency vulnerability audit
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1649,7 +1653,7 @@ jobs:
 
   audit-rust:
     name: Cargo audit and deny
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1685,7 +1689,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────── tauri ──
   tauri:
     name: Tauri GUI build and package
-    needs: [cargo-lock, rust-lint, frontend]
+    needs: [cargo-lock, rust-lint, frontend, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.tauri == 'true' && needs.rust-lint.result == 'success' && needs.frontend.result == 'success') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1752,7 +1756,7 @@ jobs:
   # ───────────────────────────────────────────── native ARM64 Dashboard ──
   tauri-arm64:
     name: Tauri GUI build and package · ARM64
-    needs: [cargo-lock, rust-lint, frontend]
+    needs: [cargo-lock, rust-lint, frontend, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.tauri == 'true' && needs.rust-lint.result == 'success' && needs.frontend.result == 'success') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -1828,7 +1832,7 @@ jobs:
 
   tauri-recovery:
     name: Tauri GitRun Recovery GUI build and test
-    needs: [cargo-lock, rust-lint, frontend]
+    needs: [cargo-lock, rust-lint, frontend, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.tauri == 'true' && needs.rust-lint.result == 'success' && needs.frontend.result == 'success') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1869,7 +1873,7 @@ jobs:
   # ────────────────────────────────────────────────────────────── docker ──
   docker:
     name: Docker and Compose validation
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.docker == 'true') }}
     runs-on: *runner
     timeout-minutes: 60

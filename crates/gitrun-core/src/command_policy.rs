@@ -966,14 +966,10 @@ mod tests {
             user_whitelist: PatternList::new(true, vec!["cargo build --release".into()]),
         };
 
-        // Direct command form and the supervisor's path/argv form both match,
-        // including additional trailing arguments.
+        // Direct command strings use their first token as the executable;
+        // every following token is an operational argument.
         assert_eq!(
             policy.evaluate("cargo build --release --locked"),
-            Decision::Allowed
-        );
-        assert_eq!(
-            policy.evaluate("/usr/bin/cargo cargo build --release --locked"),
             Decision::Allowed
         );
         assert_eq!(
@@ -981,18 +977,64 @@ mod tests {
             Decision::Allowed
         );
 
+        // Structured exec authorization receives the executable pathname and
+        // argv[1..]. A repeated executable name is a real argument and cannot
+        // be guessed away by comparing it to the executable basename.
+        assert_eq!(
+            policy.evaluate_invocation(
+                "/usr/bin/cargo",
+                &["build".into(), "--release".into(), "--locked".into()]
+            ),
+            Decision::Allowed
+        );
+        assert!(matches!(
+            policy.evaluate_invocation(
+                "/usr/bin/cargo",
+                &["cargo".into(), "build".into(), "--release".into()]
+            ),
+            Decision::Denied { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate("cargo cargo build --release"),
+            Decision::Denied { .. }
+        ));
         assert!(matches!(
             policy.evaluate("cargo test"),
             Decision::Denied { .. }
         ));
+
         // The whitelisted phrase appearing later in another executable's
         // arguments must not authorize that executable.
         assert!(matches!(
-            policy.evaluate("/usr/bin/python python malicious.py cargo build --release"),
+            policy.evaluate("/usr/bin/python malicious.py cargo build --release"),
             Decision::Denied { .. }
         ));
         assert!(matches!(
             policy.evaluate("echo cargo build --release"),
+            Decision::Denied { .. }
+        ));
+    }
+
+    #[test]
+    fn structured_whitelist_never_uses_argv0_as_an_operational_argument() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::new(true, vec!["cargo build".into()]),
+        };
+
+        // The supervisor passes only argv[1..]. A tracee-controlled argv[0]
+        // such as "build" cannot satisfy the required operational prefix.
+        assert!(matches!(
+            policy.evaluate_invocation("/usr/bin/cargo", &[]),
+            Decision::Denied { .. }
+        ));
+        assert_eq!(
+            policy.evaluate_invocation("/usr/bin/cargo", &["build".into()]),
+            Decision::Allowed
+        );
+        assert!(matches!(
+            policy.evaluate_invocation("/usr/bin/cargo", &["test".into()]),
             Decision::Denied { .. }
         ));
     }

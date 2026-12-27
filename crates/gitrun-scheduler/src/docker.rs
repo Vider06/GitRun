@@ -2025,6 +2025,8 @@ pub struct RunnerSpec<'a> {
 #[cfg(not(any(kani, verus)))]
 pub enum RunnerHomeBackend {
     Tmpfs,
+    Xfs,
+    Btrfs,
     Volume,
 }
 
@@ -2035,6 +2037,8 @@ impl RunnerHomeBackend {
     /// `create_runner_on` independently fails closed for `Volume`.
     pub fn from_config_str(value: &str) -> Self {
         match value {
+            "xfs" => Self::Xfs,
+            "btrfs" => Self::Btrfs,
             "volume" => Self::Volume,
             _ => Self::Tmpfs,
         }
@@ -2045,6 +2049,7 @@ impl RunnerHomeBackend {
 fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()> {
     match backend {
         RunnerHomeBackend::Tmpfs => Ok(()),
+        RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs => Ok(()),
         RunnerHomeBackend::Volume => Err(DockerError::Command(
             "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use the bounded tmpfs backend until quota enforcement is available".into(),
         )),
@@ -2454,23 +2459,12 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
                     ),
                 ]);
             }
+            RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs => {
+                let path = runner_home_path.as_ref().expect("quota storage provisioned above");
+                args.extend(["--mount".into(), format!("type=bind,source={},target=/home/runner/actions-runner", path.display())]);
+            }
             RunnerHomeBackend::Volume => {
-                // Docker creates this named volume automatically on `run`
-                // if it doesn't exist yet — no separate `volume create`
-                // step needed. One volume per runner container, named
-                // after it, so cleanup in `remove_container_on` can find
-                // it deterministically. `size=` isn't meaningful for a
-                // disk-backed local-driver volume the way it is for
-                // tmpfs, so `runner_home_size` is intentionally not
-                // applied here — disk space is bounded by the host
-                // filesystem, not this setting.
-                args.extend([
-                    "--mount".into(),
-                    format!(
-                        "type=volume,source={},target=/home/runner/actions-runner",
-                        home_volume_name(spec.name)
-                    ),
-                ]);
+                return Err(DockerError::Command("unbounded Docker named-volume runner homes are disabled; choose tmpfs, xfs or btrfs".into()));
             }
         }
         args.extend([
@@ -2592,16 +2586,23 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     // only variable names are visible in the process listing.
     append_env_passthrough_args(&mut args, spec.secret_env, &mut forwarded_env);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    match run_checked_on_with_env(host, &arg_refs, &forwarded_env) {
-        Ok(_) => {}
+    let docker_result = match run_checked_on_with_env(host, &arg_refs, &forwarded_env) {
+        Ok(_) => Ok(()),
         Err(DockerError::Command(detail)) if missing_network_error(&detail, spec.network) => {
-            // The bridge may be removed between the initial validation and
-            // Docker's container create. Recreate/validate it once, then retry
-            // only this request; repeated failure is returned to reconciliation.
             ensure_runner_network(host, spec.network, !spec.is_windows)?;
-            run_checked_on_with_env(host, &arg_refs, &forwarded_env)?;
+            run_checked_on_with_env(host, &arg_refs, &forwarded_env).map(|_| ())
         }
-        Err(error) => return Err(error),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = docker_result {
+        if let Some(path) = runner_home_path.as_ref() {
+            let backend = if spec.home_backend == RunnerHomeBackend::Xfs { crate::runner_home_storage::Backend::Xfs } else { crate::runner_home_storage::Backend::Btrfs };
+            let cleanup = crate::runner_home_storage::cleanup(backend, path);
+            if let Err(cleanup_error) = cleanup {
+                return Err(DockerError::Command(format!("{error}; runner-home rollback failed: {cleanup_error}")));
+            }
+        }
+        return Err(error);
     }
     Ok(())
 }
@@ -3902,7 +3903,30 @@ mod tests {
 
     #[test]
     fn docker_env_passthrough_keeps_secret_values_out_of_argv() {
-        let mut args = vec![
+        let mut runner_home_path: Option<PathBuf> = None;
+    if matches!(spec.home_backend, RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs) {
+        if !matches!(host, DockerHost::Local) {
+            return Err(DockerError::Command("XFS/Btrfs runner-home quotas require the Docker daemon and quota filesystem on the same local host".into()));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let backend = if spec.home_backend == RunnerHomeBackend::Xfs {
+                crate::runner_home_storage::Backend::Xfs
+            } else {
+                crate::runner_home_storage::Backend::Btrfs
+            };
+            let path = crate::runner_home_storage::provision(
+                backend,
+                Path::new("/var/lib/gitrun/runner-homes"),
+                spec.name,
+                spec.runner_home_size,
+            ).map_err(DockerError::Command)?;
+            runner_home_path = Some(path);
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err(DockerError::Command("XFS/Btrfs runner-home quotas require Linux".into()));
+    }
+    let mut args = vec![
             "run".to_owned(),
             "-e".to_owned(),
             "RUNNER_TOKEN".to_owned(),

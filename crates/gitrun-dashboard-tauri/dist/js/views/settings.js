@@ -240,11 +240,13 @@ export async function renderGeneral() {
     esc(config.container_pids_limit) +
     '" placeholder="512"></div><div class="field"><label for="runner-home-size">Runner home size</label><input id="runner-home-size" value="' +
     esc(config.runner_home_size) +
-    '" placeholder="8g"></div><div class="field"><label for="runner-home-backend">Runner home storage</label><select id="runner-home-backend"><option value="volume" ' +
-    (config.runner_home_backend === "volume" ? "selected" : "") +
-    '>Docker volume (isolated)</option><option value="tmpfs" ' +
+    '" placeholder="8g"></div><div class="field"><label for="runner-home-backend">Runner home storage</label><select id="runner-home-backend"><option value="tmpfs" ' +
     (config.runner_home_backend === "tmpfs" ? "selected" : "") +
-    '>tmpfs</option></select></div><div class="field"><label for="gtuu-timezone">Scheduled update timezone</label><select id="gtuu-timezone"><option value="utc" ' +
+    '>tmpfs (RAM, bounded)</option><option value="xfs" ' +
+    (config.runner_home_backend === "xfs" ? "selected" : "") +
+    '>XFS project quota</option><option value="btrfs" ' +
+    (config.runner_home_backend === "btrfs" ? "selected" : "") +
+    '>Btrfs subvolume quota</option></select><p class="field-hint">Disk quotas require the local Docker host storage root to use the selected filesystem with quota tools enabled; remote Docker hosts are unsupported.</p></div>><div class="field"><label for="gtuu-timezone">Scheduled update timezone</label><select id="gtuu-timezone"><option value="utc" ' +
     (config.gtuu_schedule_timezone === "utc" ? "selected" : "") +
     '>UTC</option><option value="local" ' +
     (config.gtuu_schedule_timezone === "local" ? "selected" : "") +

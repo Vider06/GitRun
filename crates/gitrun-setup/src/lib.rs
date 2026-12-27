@@ -701,9 +701,199 @@ fn cleanup_user_application_data() -> Result<(), SetupError> {
 
     for home in homes {
         for relative in RELATIVE_PATHS {
-            remove_path_if_present(&home.join(relative))?;
+            // Account-controlled home paths are never handed to a privileged
+            // path-based recursive remover. Walk from pinned directory handles
+            // and reject symlinks in every component instead.
+            remove_path_beneath_home(&home, relative)?;
         }
     }
+    Ok(())
+}
+
+
+/// Remove one GitRun-owned path beneath an account home without following any
+/// symlink. Every ancestor is opened relative to an already-pinned directory
+/// descriptor, and recursive deletion remains relative to those descriptors.
+/// This avoids intermediate-symlink escapes and pathname check/use races.
+#[cfg(not(any(kani, verus)))]
+fn remove_path_beneath_home(home: &Path, relative: &str) -> Result<(), SetupError> {
+    use std::{
+        ffi::{CStr, CString},
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::ffi::OsStrExt,
+        },
+        path::Component,
+    };
+
+    fn io_error() -> std::io::Error {
+        std::io::Error::last_os_error()
+    }
+
+    fn open_dir_at(parent: std::os::fd::RawFd, name: &CStr) -> std::io::Result<OwnedFd> {
+        let fd = unsafe {
+            libc::openat(
+                parent,
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if fd < 0 {
+            Err(io_error())
+        } else {
+            Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        }
+    }
+
+    fn open_absolute_dir(path: &Path) -> std::io::Result<OwnedFd> {
+        let slash = CString::new("/").expect("literal has no NUL");
+        let root_fd = unsafe {
+            libc::open(
+                slash.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if root_fd < 0 {
+            return Err(io_error());
+        }
+        let mut current = unsafe { OwnedFd::from_raw_fd(root_fd) };
+        for component in path.components() {
+            match component {
+                Component::RootDir | Component::CurDir => continue,
+                Component::Normal(part) => {
+                    let name = CString::new(part.as_bytes())
+                        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+                    current = open_dir_at(current.as_raw_fd(), &name)?;
+                }
+                Component::ParentDir | Component::Prefix(_) => {
+                    return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+                }
+            }
+        }
+        Ok(current)
+    }
+
+    fn remove_entry_at(parent: std::os::fd::RawFd, name: &CStr) -> std::io::Result<()> {
+        let mut metadata: libc::stat = unsafe { std::mem::zeroed() };
+        let stat_result = unsafe {
+            libc::fstatat(
+                parent,
+                name.as_ptr(),
+                &mut metadata,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if stat_result != 0 {
+            let error = io_error();
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(error);
+        }
+
+        if (metadata.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+            let directory = match open_dir_at(parent, name) {
+                Ok(directory) => directory,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            remove_directory_contents(directory.as_raw_fd())?;
+            let result = unsafe { libc::unlinkat(parent, name.as_ptr(), libc::AT_REMOVEDIR) };
+            if result != 0 {
+                let error = io_error();
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+            }
+        } else {
+            // unlinkat removes a symlink itself; it never follows its target.
+            let result = unsafe { libc::unlinkat(parent, name.as_ptr(), 0) };
+            if result != 0 {
+                let error = io_error();
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_directory_contents(directory_fd: std::os::fd::RawFd) -> std::io::Result<()> {
+        let duplicate = unsafe { libc::dup(directory_fd) };
+        if duplicate < 0 {
+            return Err(io_error());
+        }
+        let stream = unsafe { libc::fdopendir(duplicate) };
+        if stream.is_null() {
+            unsafe { libc::close(duplicate) };
+            return Err(io_error());
+        }
+        let result = (|| {
+            loop {
+                // readdir owns its storage until the next call; copy each name
+                // before performing filesystem operations.
+                let entry = unsafe { libc::readdir(stream) };
+                if entry.is_null() {
+                    break;
+                }
+                let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+                if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                    continue;
+                }
+                let owned_name = CString::new(name.to_bytes())
+                    .expect("directory entry names cannot contain NUL");
+                remove_entry_at(directory_fd, &owned_name)?;
+            }
+            Ok(())
+        })();
+        unsafe { libc::closedir(stream) };
+        result
+    }
+
+    let mut components = Vec::new();
+    for component in Path::new(relative).components() {
+        match component {
+            Component::Normal(part) => components.push(part.to_owned()),
+            _ => return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into()),
+        }
+    }
+    let Some(leaf) = components.pop() else {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput).into());
+    };
+    let leaf = CString::new(leaf.as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+
+    let mut current = match open_absolute_dir(home) {
+        Ok(directory) => directory,
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT) | Some(libc::ENOTDIR) | Some(libc::ELOOP)
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for component in components {
+        let name = CString::new(component.as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        current = match open_dir_at(current.as_raw_fd(), &name) {
+            Ok(directory) => directory,
+            // A missing/non-directory/symlink ancestor means the application
+            // path is absent or unsafe. In either case, do not traverse it.
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOENT) | Some(libc::ENOTDIR) | Some(libc::ELOOP)
+                ) =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+    }
+    remove_entry_at(current.as_raw_fd(), &leaf)?;
     Ok(())
 }
 
@@ -3328,6 +3518,62 @@ fn validate_env_file_value(key: &str, value: &str) -> Result<(), String> {
 #[cfg(not(any(kani, verus)))]
 mod tests {
     use gitrun_platform::PackageManager;
+
+    #[cfg(unix)]
+    #[test]
+    fn account_cleanup_rejects_symlink_ancestors_without_touching_external_data() {
+        use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("gitrun-uninstall-symlink-{nonce}"));
+        let home = root.join("home");
+        let outside = root.join("outside");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(outside.join("gitrun")).unwrap();
+        let sentinel = outside.join("gitrun/keep.txt");
+        fs::write(&sentinel, "must survive").unwrap();
+        symlink(&outside, home.join(".config")).unwrap();
+
+        remove_path_beneath_home(&home, ".config/gitrun").unwrap();
+
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "must survive");
+        assert!(fs::symlink_metadata(home.join(".config")).unwrap().file_type().is_symlink());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_cleanup_unlinks_leaf_symlink_without_following_target() {
+        use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("gitrun-uninstall-leaf-link-{nonce}"));
+        let home = root.join("home");
+        let outside = root.join("outside.txt");
+        fs::create_dir_all(home.join(".config")).unwrap();
+        fs::write(&outside, "must survive").unwrap();
+        symlink(&outside, home.join(".config/gitrun")).unwrap();
+
+        remove_path_beneath_home(&home, ".config/gitrun").unwrap();
+
+        assert_eq!(fs::read_to_string(outside).unwrap(), "must survive");
+        assert!(fs::symlink_metadata(home.join(".config/gitrun")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_cleanup_recursively_removes_real_gitrun_directory() {
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("gitrun-uninstall-tree-{nonce}"));
+        let home = root.join("home");
+        fs::create_dir_all(home.join(".config/gitrun/nested")).unwrap();
+        fs::write(home.join(".config/gitrun/nested/state"), "gitrun").unwrap();
+
+        remove_path_beneath_home(&home, ".config/gitrun").unwrap();
+
+        assert!(!home.join(".config/gitrun").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn non_systemd_service_wrapper_loads_environment_and_dispatches_to_gitrun_cli() {

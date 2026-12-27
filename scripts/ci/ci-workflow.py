@@ -982,20 +982,20 @@ def run_logged(label,args,cwd=ROOT,advisory=False,env=None,timeout=None):
   output=exc.stdout or ""
   if isinstance(output,bytes):output=output.decode("utf-8",errors="replace")
   returncode=124
- print(output,end="" if output.endswith("\\n") or not output else "\\n")
+ print(output,end="" if output.endswith("\n") or not output else "\n")
  (logdir/(slug+".log")).write_text(output,encoding="utf-8")
  elapsed=int(time.monotonic()-started);print("::endgroup::")
  steps=os.getenv("CI_STEPS")
  if steps:
-  with open(steps,"a",encoding="utf-8") as f:f.write(f"{label}\\t{'ok' if returncode==0 else ('warn' if advisory else 'fail')}\\t{elapsed}\\n")
+  with open(steps,"a",encoding="utf-8") as f:f.write(f"{label}\t{'ok' if returncode==0 else ('warn' if advisory else 'fail')}\t{elapsed}\n")
  if returncode:
   tail=output.splitlines()[-40:]
-  print("\\n".join(tail))
+  print("\n".join(tail))
   detail=f"timed out after {timeout}s" if timed_out else f"exit code {returncode}"
   print(f"::{('warning' if advisory else 'error')} title={label}::{detail}")
   target=os.getenv("CI_TAILS")
   if target and not advisory:
-   with open(target,"a",encoding="utf-8") as f:f.write(f"### {label} ({detail})\\n"+"\\n".join(output.splitlines()[-25:])+"\\n")
+   with open(target,"a",encoding="utf-8") as f:f.write(f"### {label} ({detail})\n"+"\n".join(output.splitlines()[-25:])+"\n")
  return returncode==0
 def python_quality_files():
  files=run(["git","ls-files","-z","*.py"],capture=True).stdout.split("\0")

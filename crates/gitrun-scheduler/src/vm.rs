@@ -844,8 +844,12 @@ fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(&manifest)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
+    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+    if let Err(error) = result {
+        drop(file);
+        let _ = fs::remove_file(&manifest);
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -897,7 +901,10 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
     }
     ensure_clone_path_safe(config, &clone)?;
-    write_managed_disk_identity(config, &clone)?;
+    if let Err(error) = write_managed_disk_identity(config, &clone) {
+        let _ = fs::remove_file(&clone);
+        return Err(error);
+    }
     Ok((clone, true))
 }
 
@@ -1491,6 +1498,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_vm_disk_identity_record_binds_vm_name_and_base_image() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = temp_state_dir("managed-disk-identity-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let base_dir = temp_state_dir("managed-disk-identity-base");
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let base = base_dir.join("base.qcow2");
+        std::fs::write(&base, b"authorized base").unwrap();
+        let config = sample_vm("identity-vm", base.to_str().unwrap());
+        let disk = managed_disk_path_at(&config, "qcow2", &home).unwrap();
+        std::fs::write(&disk, b"managed disk").unwrap();
+        std::fs::set_permissions(&disk, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert!(verify_managed_disk_identity(&config, &disk).is_err());
+        write_managed_disk_identity(&config, &disk).unwrap();
+        assert!(verify_managed_disk_identity(&config, &disk).is_ok());
+
+        let mut different_vm = config.clone();
+        different_vm.name = "different-vm".into();
+        assert!(verify_managed_disk_identity(&different_vm, &disk).is_err());
+
+        let mut different_base = config.clone();
+        different_base.base_disk_image.push_str(".replacement");
+        assert!(verify_managed_disk_identity(&different_base, &disk).is_err());
+
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(base_dir);
     }
 
     #[cfg(unix)]

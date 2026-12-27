@@ -68,12 +68,26 @@ jobs:
           node --version
           npm --version
 
-      - name: Apply Prettier to all supported tracked files
+      - name: Apply Prettier outside GitHub workflows
         if: steps.detect.outputs.prettier == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          npm exec --yes --package=prettier@3.6.2 -- prettier --write --ignore-unknown .
+          mapfile -d '' files < <(
+            git ls-files -z | while IFS= read -r -d '' file; do
+              case "$file" in
+                .github/workflows/*) continue ;;
+              esac
+              case "${file##*.}" in
+                js|jsx|mjs|cjs|ts|tsx|mts|cts|json|jsonc|yml|yaml|md|mdx|css|scss|less|html|htm|graphql|gql)
+                  printf '%s\\0' "$file"
+                  ;;
+              esac
+            done
+          )
+          if (("${#files[@]}" > 0)); then
+            npm exec --yes --package=prettier@3.6.2 -- prettier --write --ignore-unknown "${files[@]}"
+          fi
 
       - name: Prepare Python formatter
         if: steps.detect.outputs.python == 'true'

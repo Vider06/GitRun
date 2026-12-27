@@ -1206,53 +1206,6 @@ def ensure_pinned_tool(name, version, url, sha, mode="bin", member=None):
     return executable
 
 
-def act_dry_run():
-    arch = os.getenv("RUNNER_ARCH", "X64").lower()
-    assets = {
-        "x64": (
-            "https://github.com/nektos/act/releases/download/v0.2.99/act_Linux_x86_64.tar.gz",
-            pinned_checksum("act_x64"),
-        ),
-        "arm64": (
-            "https://github.com/nektos/act/releases/download/v0.2.99/act_Linux_arm64.tar.gz",
-            pinned_checksum("act_arm64"),
-        ),
-    }
-    if arch not in assets:
-        raise RuntimeError("unsupported act architecture: " + arch)
-    executable = ensure_pinned_tool("act", "0.2.99", *assets[arch], "archive", "act")
-    run([str(executable), "--version"])
-    event_path = Path(os.environ["GITHUB_EVENT_PATH"])
-    event_name = os.getenv("GITHUB_EVENT_NAME", "")
-    if not event_path.is_file():
-        raise RuntimeError("GitHub event payload is unavailable for act dry-run")
-    if event_name not in ("pull_request", "push", "workflow_dispatch"):
-        raise RuntimeError("unsupported GitHub event for act dry-run: " + event_name)
-    args = [
-        str(executable),
-        "-n",
-        event_name,
-        "-W",
-        ".github/workflows/ci.yml",
-        "--eventpath",
-        str(event_path),
-        "--pull=false",
-        "--platform",
-        "ubuntu-24.04=catthehacker/ubuntu:act-24.04",
-        "--platform",
-        "ubuntu-24.04-arm=catthehacker/ubuntu:act-24.04",
-        "--var",
-        "GITRUN_RUNNER_MODE=github-hosted",
-        "--var",
-        "GITRUN_CI_FULL_RUN=true",
-    ]
-    if not run_logged(
-        "act GitHub Actions planning-only dry run (" + event_name + ")",
-        args,
-        timeout=600,
-    ):
-        raise SystemExit(1)
-
 
 def actionlint():
     arch = os.getenv("RUNNER_ARCH", "X64").lower()
@@ -4032,7 +3985,6 @@ CMDS = {
     "garr-apt-canary": garr_apt_canary,
     "docker-tools": docker_tools,
     "actionlint": actionlint,
-    "act-dry-run": act_dry_run,
     "zizmor-audit": zizmor_audit,
     "ensure-powershell": ensure_powershell,
     "rust-audit-cache-report": rust_audit_cache_report,

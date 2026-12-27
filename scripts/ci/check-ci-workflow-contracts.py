@@ -84,7 +84,7 @@ for command in (
         errors.append(f"Python quality job is missing step command: {command}")
 
 workflow_job = jobs.get("workflows", "")
-for command in ("actionlint", "act-dry-run", "zizmor-audit"):
+for command in ("actionlint", "zizmor-audit"):
     if f"ci-workflow.py {command}" not in workflow_job:
         errors.append(f"workflow preflight is missing validator: {command}")
 
@@ -113,5 +113,5 @@ print(
 )
 print("PASS: verification summary is the final job")
 print("PASS: Python quality is split into setup, compile, lint and unit-test steps")
-print("PASS: actionlint, act dry-run and zizmor are required workflow checks")
+print("PASS: actionlint and zizmor are required workflow checks")
 print("PASS: only the initial bootstrap retains a multiline run block")

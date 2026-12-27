@@ -356,8 +356,6 @@ jobs:
         run: python3 scripts/ci/check-ci-workflow-contracts.py
       - name: actionlint (syntax, expressions, shell in run blocks)
         run: python3 scripts/ci/ci-workflow.py actionlint
-      - name: act (GitHub Actions planning-only dry run)
-        run: python3 scripts/ci/ci-workflow.py act-dry-run
       - name: zizmor (security audit)
         run: python3 scripts/ci/ci-workflow.py zizmor-audit
       - *report

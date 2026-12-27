@@ -20,7 +20,7 @@ for index, (start, name) in enumerate(job_starts):
     jobs[name] = "\n".join(lines[start:end])
 
 def needs_for(block):
-    match = re.search(r"(?m)^    needs:\s*(.*)$", block)
+    match = re.search(r"(?m)^    needs:(.*)$", block)
     if not match:
         return set()
     value = match.group(1).strip()

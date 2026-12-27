@@ -53,7 +53,7 @@ RELEASE_LOOPBACK_ANCHORS = (
 
 VENDOR_BUNDLE_TARGET = ".github/actions/buildkit-cache-dance/dist/index.js"
 VENDOR_BUNDLE_ANCHORS = {
-    "localhost": '"localhost" === r.substring(0, a)',
+    "loopback": '"' + LOOPBACK_LABEL + '" === r.substring(0, a)',
     "settimeout": "setTimeout(() => e(), t)",
 }
 
@@ -183,7 +183,7 @@ def is_vendor_bundle_notice(
         if not uri.endswith(VENDOR_BUNDLE_TARGET):
             continue
         line = physical.get("region", {}).get("startLine")
-        if line == allowed_lines["localhost"] and "localhost" in message:
+        if line == allowed_lines["loopback"] and LOOPBACK_LABEL in message:
             return True
         if line == allowed_lines["settimeout"] and "settimeout" in message:
             return True

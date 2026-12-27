@@ -245,7 +245,7 @@ mod linux {
         })
     }
 
-    fn save_dialog(default_name: &str) -> (Option<PathBuf>, bool) {
+    fn save_dialog(default_name: &str) -> io::Result<(Option<PathBuf>, bool, bool)> {
         if desktop_available() {
             let proposed = dirs_downloads().join(default_name);
             if command_exists("zenity") {
@@ -262,12 +262,12 @@ mod linux {
                     Ok(output) if output.status.success() => {
                         let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                         if value.is_empty() {
-                            (None, true)
+                            (None, true, false)
                         } else {
-                            (Some(PathBuf::from(value)), false)
+                            (Some(PathBuf::from(value)), false, false)
                         }
                     }
-                    _ => (None, true),
+                    _ => (None, true, false),
                 };
             }
             if command_exists("kdialog") {
@@ -282,19 +282,84 @@ mod linux {
                         if value.is_empty() {
                             (None, true)
                         } else {
-                            (Some(PathBuf::from(value)), false)
+                            (Some(PathBuf::from(value)), false, false)
                         }
                     }
                     _ => (None, true),
                 };
             }
         }
-        let downloads = dirs_downloads();
-        if fs::create_dir_all(&downloads).is_ok() {
-            (Some(downloads.join(default_name)), false)
-        } else {
-            (Some(home_dir().join(default_name)), false)
+        let downloads = automatic_download_dir()?;
+        Ok((Some(downloads.join(default_name)), false, true))
+    }
+
+    fn automatic_download_dir() -> io::Result<PathBuf> {
+        if env::var_os("HOME").is_some_and(|home| !home.is_empty()) {
+            let downloads = home_dir().join("Downloads");
+            fs::create_dir_all(&downloads)?;
+            return Ok(downloads);
         }
+
+        // HOME-less sessions must not place predictable filenames in shared
+        // temporary storage. mkdir is atomic and mode 0700 is applied at creation.
+        use std::os::unix::fs::DirBuilderExt;
+        for _ in 0..16 {
+            let directory = env::temp_dir().join(format!(
+                "gitrun-logs-{}-{}",
+                std::process::id(),
+                random_hex(16)?
+            ));
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            match builder.create(&directory) {
+                Ok(()) => return Ok(directory),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a private log-export directory",
+        ))
+    }
+
+    fn create_automatic_export(
+        directory: &std::path::Path,
+        default_name: &str,
+        payload: &[u8],
+    ) -> io::Result<PathBuf> {
+        let path = std::path::Path::new(default_name);
+        let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or("GitRun-logs");
+        let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("txt");
+
+        for attempt in 0..16 {
+            let name = if attempt == 0 {
+                default_name.to_owned()
+            } else {
+                format!("{stem}-{}.{extension}", random_hex(8)?)
+            };
+            let destination = directory.join(name);
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&destination) {
+                Ok(mut file) => {
+                    file.write_all(payload)?;
+                    file.sync_all()?;
+                    return Ok(destination);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a unique log-export filename",
+        ))
     }
 
     fn home_dir() -> PathBuf {
@@ -320,7 +385,7 @@ mod linux {
             .unwrap_or_default()
             .as_secs();
         let default_name = format!("GitRun-logs-{stamp}.txt");
-        let (selected, cancelled) = save_dialog(&default_name);
+        let (selected, cancelled, automatic) = save_dialog(&default_name)?;
         if cancelled {
             return Ok(None);
         }
@@ -332,6 +397,29 @@ mod linux {
         } else {
             path
         };
+        if automatic {
+            let parent = path.parent().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "automatic export has no parent directory")
+            })?;
+            let saved = create_automatic_export(parent, &default_name, payload)?;
+            if desktop_available() {
+                if command_exists("xdg-open") {
+                    let _ = Command::new("xdg-open")
+                        .arg(&saved)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                } else if command_exists("gio") {
+                    let _ = Command::new("gio")
+                        .arg("open")
+                        .arg(&saved)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                }
+            }
+            return Ok(Some(saved));
+        }
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -619,6 +707,44 @@ pub(crate) fn run(_target: Option<&str>, _source: Option<&str>) -> io::Result<i3
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::linux::{valid_source, valid_target};
+
+    #[cfg(unix)]
+    #[test]
+    fn automatic_export_does_not_follow_or_truncate_existing_symlinks() {
+        use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!("gitrun-export-test-{unique}"));
+        fs::create_dir(&directory).unwrap();
+        let target = directory.join("target.txt");
+        let link = directory.join("GitRun-logs-123.txt");
+        fs::write(&target, b"preserve me").unwrap();
+        symlink(&target, &link).unwrap();
+
+        let saved = super::linux::create_automatic_export(
+            &directory,
+            "GitRun-logs-123.txt",
+            b"new export",
+        ).unwrap();
+
+        assert_ne!(saved, link);
+        assert_eq!(fs::read(&target).unwrap(), b"preserve me");
+        assert_eq!(fs::read(&saved).unwrap(), b"new export");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn home_less_automatic_export_directory_is_private() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let directory = super::linux::automatic_download_dir().unwrap();
+        let mode = fs::metadata(&directory).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "temporary export directory must not be accessible to group/other");
+        // This helper uses HOME when present; only remove a directory it created
+        // with the private fallback prefix.
+        if directory.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("gitrun-logs-")) {
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
 
     #[test]
     fn ssh_targets_reject_options_and_shell_metacharacters() {

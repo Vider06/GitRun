@@ -354,6 +354,17 @@ def rust_lint():
 def security_regression():
     tests = [
         (
+            "CLI automatic log-export symlink and private-directory regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-cli",
+                "automatic_export",
+            ],
+        ),
+        (
             "Quota-backed runner-home storage regression tests",
             [
                 "cargo",

@@ -332,8 +332,14 @@ mod linux {
         payload: &[u8],
     ) -> io::Result<PathBuf> {
         let path = std::path::Path::new(default_name);
-        let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or("GitRun-logs");
-        let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("txt");
+        let stem = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("GitRun-logs");
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("txt");
 
         for attempt in 0..16 {
             let name = if attempt == 0 {
@@ -402,7 +408,10 @@ mod linux {
         };
         if automatic {
             let parent = path.parent().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "automatic export has no parent directory")
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "automatic export has no parent directory",
+                )
             })?;
             let saved = create_automatic_export(parent, &default_name, payload)?;
             if desktop_available() {
@@ -737,14 +746,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn home_less_automatic_export_directory_is_private() {
+    fn automatic_export_directory_is_private() {
         use std::{fs, os::unix::fs::PermissionsExt};
         let directory = super::linux::private_temporary_export_dir().unwrap();
         let mode = fs::metadata(&directory).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "temporary export directory must not be accessible to group/other");
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "temporary export directory must not be accessible to group/other"
+        );
         // This helper uses HOME when present; only remove a directory it created
         // with the private fallback prefix.
-        if directory.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("gitrun-logs-")) {
+        if directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("gitrun-logs-"))
+        {
             fs::remove_dir_all(directory).unwrap();
         }
     }

@@ -352,6 +352,8 @@ jobs:
       - name: Enforce secret pattern findings
         if: ${{ always() && !cancelled() }}
         run: python3 scripts/ci/check-secret-patterns.py --sarif-file "$GITHUB_WORKSPACE/gitrun-secret-patterns.sarif" --fail-on-findings
+      - name: Verify CI dependency and preflight contracts
+        run: python3 scripts/ci/check-ci-workflow-contracts.py
       - name: actionlint (syntax, expressions, shell in run blocks)
         run: python3 scripts/ci/ci-workflow.py actionlint
       - name: act (GitHub Actions planning-only dry run)

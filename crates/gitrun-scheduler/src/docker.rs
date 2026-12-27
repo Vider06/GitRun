@@ -2031,7 +2031,7 @@ pub struct RunnerSpec<'a> {
 }
 
 /// Where a runner container's home directory is backed. See
-/// `RunnerSpec::home_backend`.
+/// `RunnerSpec::home_backend` (tmpfs, XFS project quota, or Btrfs qgroup).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(not(any(kani, verus)))]
 pub enum RunnerHomeBackend {
@@ -2045,7 +2045,7 @@ pub enum RunnerHomeBackend {
 impl RunnerHomeBackend {
     /// Parses `Config::runner_home_backend`. Falls back to `Tmpfs` for
     /// unknown values; `Config::validate` rejects unsupported backends and
-    /// `create_runner_on` independently fails closed for `Volume`.
+    /// `create_runner_on` independently fails closed for unbounded `Volume`.
     pub fn from_config_str(value: &str) -> Self {
         match value {
             "xfs" => Self::Xfs,

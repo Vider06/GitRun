@@ -87,24 +87,41 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
    if let Err(e)=setup{let qgroup=format!("1/{}",qgroup_id(&name));let _=Command::new("btrfs").args(["subvolume","delete",path.to_str().unwrap_or("")]).status();let _=Command::new("btrfs").args(["qgroup","destroy",&qgroup,root.to_str().unwrap_or("")]).status();return Err(e);}
   },
   Backend::Xfs=>{
-   std::fs::create_dir(&path).map_err(|e|format!("create XFS runner directory: {e}"))?;
    let id=qgroup_id(&name);
    let project=format!("gitrun-{id}");
    let root_mount=mountpoint(root)?;
+   let mount_s=root_mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
    let path_s=path.to_str().ok_or("non-UTF8 runner path")?;
-   // xfs_quota project setup reads /etc/projects and /etc/projid; never
-   // silently claim quota enforcement if the host has not configured it.
    let projects=Path::new("/etc/projects"); let projids=Path::new("/etc/projid");
    let project_line=format!("{id}:{path_s}");
    let projid_line=format!("{project}:{id}");
-   append_registry(projects,&project_line)?; if let Err(error)=append_registry(projids,&projid_line){let _=remove_registry_entry(projects,&format!("{id}:"));let _=std::fs::remove_dir(&path);return Err(error);}
-   let mount_s=root_mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
-   let setup=(||{output("xfs_quota",&["-x","-c",&format!("project -s {project}"),"-c",&format!("limit -p bhard={bytes} {project}"),mount_s])?;let report=output("xfs_quota",&["-x","-c","report -p -n -b",mount_s])?;let id_text=id.to_string();let row=report.lines().find(|line|line.split_whitespace().next()==Some(id_text.as_str())).ok_or("XFS project is absent from quota report")?;let fields:Vec<&str>=row.split_whitespace().collect();let hard_kib=fields.get(3).ok_or("XFS quota report omitted the hard block limit")?.parse::<u64>().map_err(|_|"XFS hard quota report is not numeric")?;if hard_kib.checked_mul(1024)!=Some(bytes){return Err("XFS hard quota does not match the requested byte limit".into());}Ok(())})();
-   if let Err(e)=setup{let _=output("xfs_quota",&["-x","-c",&format!("project -C {project}"),root_mount.to_str().unwrap_or("/")]);let _=remove_registry_entry(projects,&format!("{id}:"));let _=remove_registry_entry(projids,&format!("{project}:"));let _=std::fs::remove_dir(&path);return Err(e);}
+   std::fs::create_dir(&path).map_err(|e|format!("create XFS runner directory: {e}"))?;
+   if let Err(error)=append_registry(projects,&project_line){let _=std::fs::remove_dir(&path);return Err(error);}
+   if let Err(error)=append_registry(projids,&projid_line){let _=remove_registry_entry(projects,&format!("{id}:"));let _=std::fs::remove_dir(&path);return Err(error);}
+   let setup=(||{
+    output("xfs_quota",&["-x","-c",&format!("project -s {project}"),"-c",&format!("limit -p bhard={bytes} {project}"),mount_s])?;
+    let report=output("xfs_quota",&["-x","-c","report -p -n -b",mount_s])?;
+    let id_text=id.to_string();
+    let row=report.lines().find(|line|line.split_whitespace().next()==Some(id_text.as_str())).ok_or("XFS project is absent from quota report")?;
+    let fields:Vec<&str>=row.split_whitespace().collect();
+    let hard_kib=fields.get(3).ok_or("XFS quota report omitted the hard block limit")?.parse::<u64>().map_err(|_|"XFS hard quota report is not numeric")?;
+    if hard_kib.checked_mul(1024)!=Some(bytes){return Err("XFS hard quota does not match the requested byte limit".into());}
+    Ok(())
+   })();
+   if let Err(error)=setup{
+    let _=output("xfs_quota",&["-x","-c",&format!("project -C {project}"),mount_s]);
+    let _=remove_registry_entry(projects,&format!("{id}:"));
+    let _=remove_registry_entry(projids,&format!("{project}:"));
+    let _=std::fs::remove_dir(&path);
+    return Err(error);
+   }
   }
  }
- output("chown",&["1000:1000",path.to_str().ok_or("non-UTF8 runner path")?])?;
- output("chmod",&["0700",path.to_str().ok_or("non-UTF8 runner path")?])?;
+ if let Err(error)=output("chown",&["1000:1000",path.to_str().ok_or("non-UTF8 runner path")?])
+  .and_then(|_|output("chmod",&["0700",path.to_str().ok_or("non-UTF8 runner path")?]).map(|_|())) {
+  let rollback=cleanup(backend,&path);
+  return Err(match rollback {Ok(())=>format!("set runner-home ownership/permissions: {error}"),Err(cleanup_error)=>format!("set runner-home ownership/permissions: {error}; rollback failed: {cleanup_error}")});
+ }
  Ok(path)
 }
 fn with_registry_lock<T>(f:impl FnOnce()->Result<T,String>)->Result<T,String>{

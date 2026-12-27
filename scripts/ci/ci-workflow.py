@@ -423,6 +423,17 @@ def security_regression():
                 "vm_resolution::tests",
             ],
         ),
+        (
+            "Premade Dockerfile immutable URL path validation regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "premade_dockerfile",
+            ],
+        ),
         ("GSR security tests", ["cargo", "test", "--locked", "-p", "gitrun-gsr"]),
         ("Vault security tests", ["cargo", "test", "--locked", "-p", "gitrun-vault"]),
     ]

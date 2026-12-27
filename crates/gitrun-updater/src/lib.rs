@@ -3561,6 +3561,59 @@ fn run_command(command: &mut Command) -> Result<(), UpdateError> {
 #[cfg(test)]
 #[cfg(not(any(kani, verus)))]
 mod tests {
+    #[test]
+    fn premade_dockerfile_rejects_encoded_dot_segments_before_url_construction() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        for path in [
+            "%2e%2e/refs/heads/main/Dockerfile",
+            "%2E%2E/refs/heads/main/Dockerfile",
+            ".%2e/refs/heads/main/Dockerfile",
+            "%2e./refs/heads/main/Dockerfile",
+            "safe/%2e%2e/Dockerfile",
+            "safe/%252e%252e/Dockerfile",
+        ] {
+            let source = super::PremadeDockerfile {
+                repository: "Vider06/GitRun".into(),
+                reference: commit.into(),
+                path: path.into(),
+            };
+            assert!(source.validate().is_err(), "accepted path: {path}");
+        }
+    }
+
+    #[test]
+    fn premade_dockerfile_url_preserves_exact_immutable_repository_commit_prefix() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let url = super::premade_dockerfile_url(
+            "Vider06/GitRun",
+            commit,
+            "Core/Dockers/runners/linux-x86_64/Dockerfile",
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "https://raw.githubusercontent.com/Vider06/GitRun/{commit}/Core/Dockers/runners/linux-x86_64/Dockerfile"
+            )
+        );
+        assert!(url.path().starts_with(&format!("/Vider06/GitRun/{commit}/")));
+    }
+
+    #[test]
+    fn premade_dockerfile_url_rejects_invalid_commit_and_encoded_components() {
+        assert!(super::premade_dockerfile_url(
+            "Vider06/GitRun",
+            "refs/heads/main",
+            "Dockerfile"
+        )
+        .is_err());
+        assert!(super::premade_dockerfile_url(
+            "Vider06/GitRun",
+            "0123456789abcdef0123456789abcdef01234567",
+            "%2e%2e/refs/heads/main/Dockerfile"
+        )
+        .is_err());
+    }
     use super::*;
 
     fn manifest() -> ReleaseManifest {

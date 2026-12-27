@@ -1164,44 +1164,23 @@ def npm_audit():
  if failed:raise SystemExit(1)
 
 def job_report():
- ci=Path(os.environ["CI_DIR"]);started=(ci/"t0").read_text().strip() if (ci/"t0").exists() else str(int(time.time()))
- secs=max(0,int(time.time())-int(started));started_at=(ci/"started_at").read_text().strip() if (ci/"started_at").exists() else "unavailable"
- generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
- status=os.getenv("GITRUN_JOB_STATUS","unknown");label={"success":"success","failure":"failure","cancelled":"cancelled"}.get(status,f"unavailable ({status})")
- writer=ROOT/"scripts/ci/ci-job-report.py"
- if writer.is_file():run([sys.executable,str(writer),"write"])
- else:print("::error::canonical job-result writer is missing; report artifact was not generated")
- def read_lines(path):return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
- steps=[line.split("\t") for line in read_lines(ci/"steps.tsv") if line]
- caches=[line.split("\t") for line in read_lines(ci/"caches.tsv") if line]
- details=read_lines(ci/"details.md");annotations=read_lines(ci/"annotations.txt");tails=read_lines(ci/"tails.txt")
- out=["# GitRun CI job report","","| Field | Runtime value |","|---|---|",f"| Job | {os.getenv('GITHUB_JOB','job')} |",f"| Result | **{label}** |",f"| Execution duration | {secs//60}m{secs%60:02d}s |",f"| Measurement started (UTC) | {started_at} |",f"| Report generated (UTC) | {generated} |",f"| Runner | {os.getenv('RUNNER_NAME','unknown')} ({os.getenv('RUNNER_OS','unknown')}/{os.getenv('RUNNER_ARCH','unknown')}) |",f"| Commit | {os.getenv('GITHUB_SHA','')[:12]} |",f"| Run | [{os.getenv('GITHUB_RUN_ID','unknown')}]({os.getenv('GITHUB_SERVER_URL','https://github.com')}/{os.getenv('GITHUB_REPOSITORY','unknown')}/actions/runs/{os.getenv('GITHUB_RUN_ID','')}) |","","_Duration is measured from completion of the shared CI helper bootstrap and runner diagnostics. Runner queue time and checkout are excluded. Skipped jobs cannot write a job-local summary; their status is reported by the workflow-level verification summary._","","## Step results and timings",""]
- if steps:
-  out += ["| Step / check | Result | Time |","|---|---|---:|"]
-  for row in steps:
-   name=row[0].replace("|","\\|");state=row[1] if len(row)>1 else "failure"
-   try:duration=int(row[2]) if len(row)>2 else 0
-   except ValueError:duration=0
-   result={"ok":"success","warn":"warning"}.get(state,"failure")
-   out.append(f"| {name} | {result} | {duration//60}m{duration%60:02d}s |")
- else:out.append("_No instrumented command or check steps were recorded for this job. Setup/action step timing remains available in the Actions run view._")
- out += ["","## Cache activity",""]
- if caches:
-  out += ["| Cache | Restore result | Restored size | Matched key | Requested key |","|---|---|---:|---|---|"]
-  for row in caches:
-   row=(row+[""]*5)[:5];out.append("| "+" | ".join(x or "—" for x in row)+" |")
- else:out.append("_No cache restore operation was recorded for this job._")
- out += ["","## Job-specific details",""]
- out += details if details else ["_This job did not produce additional detail sections._"]
- out.append("")
- if annotations:out += ["## Error annotations",""]+annotations[:40]+[""]
- report=ci/"report.md";report.write_text("\n".join(out)+"\n",encoding="utf-8")
- summary=os.getenv("GITHUB_STEP_SUMMARY")
- if summary:
-  with open(summary,"a",encoding="utf-8") as f:f.write(report.read_text(encoding="utf-8"))
- cache_out=" ".join(f"{row[0]}={row[1]}" for row in caches if len(row)>1) or "not-used"
- error_text="\n".join(annotations if annotations else tails)[:1800]
- ghfile("GITHUB_OUTPUT",f"secs={secs}\ncache={cache_out}\nerrors<<GITRUN_EOF\n{error_text}\nGITRUN_EOF\n")
+ ci_dir = Path(os.getenv("CI_DIR", str(Path(os.getenv("RUNNER_TEMP", "/tmp")) / "gitrun-ci")))
+ ci_dir.mkdir(parents=True, exist_ok=True)
+ os.environ.setdefault("CI_DIR", str(ci_dir))
+ started_file = ci_dir / "t0"
+ started = started_file.read_text(encoding="utf-8").strip() if started_file.is_file() else str(int(time.time()))
+ secs = max(0, int(time.time()) - int(started))
+ started_at_file = ci_dir / "started_at"
+ started_at = started_at_file.read_text(encoding="utf-8").strip() if started_at_file.is_file() else "unavailable"
+ generated = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+ status = os.getenv("GITRUN_JOB_STATUS", "unknown")
+ label = {"success": "success", "failure": "failure", "cancelled": "cancelled"}.get(status, f"unavailable ({status})")
+ writer = ROOT / "scripts/ci/ci-job-report.py"
+ if writer.is_file():
+  run([sys.executable, str(writer), "write"])
+ else:
+  print("::error::canonical job-result writer is missing; report artifact was not generated")
+
 def variables_report():
  writer=ROOT/"scripts/ci/ci-job-report.py"
  if writer.is_file():run([sys.executable,str(writer),"write"])
@@ -1359,29 +1338,45 @@ def restore_canonical():
   dst=src.with_name("gitrun-"+os.environ["TARGET"])
   src.replace(dst)
 def validate_cargo_lockfiles():
- raw=run(["git","ls-files","-z"],capture=True).stdout;locks=[]
- for name in filter(None,raw.split("\0")):
-  path=ROOT/name
-  if name=="Cargo.lock":locks.append(name)
+ raw = run(["git", "ls-files", "-z"], capture=True).stdout
+ locks = []
+ for name in filter(None, raw.split("\0")):
+  path = ROOT / name
+  if name == "Cargo.lock":
+   locks.append(name)
   elif path.is_file():
-   try:first=path.open(encoding="utf-8").readline()
-   except (OSError,UnicodeError):continue
-   if first.startswith("# This file is automatically @generated by Cargo."):locks.append(name)
- if not locks:raise RuntimeError("No Cargo lockfile was discovered in the repository")
- print(f"Discovered Cargo lockfiles ({len(locks)}):\n"+"\n".join("  - "+x for x in locks))
- failed=False
+   try:
+    with path.open(encoding="utf-8") as source:
+     first = source.readline()
+   except (OSError, UnicodeError):
+    continue
+   if first.startswith("# This file is automatically @generated by Cargo."):
+    locks.append(name)
+ if not locks:
+  raise RuntimeError("No Cargo lockfile was discovered in the repository")
+ print(f"Discovered Cargo lockfiles ({len(locks)}):\n" + "\n".join("  - " + name for name in locks))
+ failed = False
  for lock in locks:
-  if lock=="Cargo.lock":p=run(["cargo","tree","--manifest-path",str(ROOT/"Cargo.toml"),"--workspace","--locked","--depth","0"],check=False)
-  elif lock=="crates/gitrun-setup/src/runner-bootstrap.lock":
-   with tempfile.TemporaryDirectory(prefix="gitrun-bootstrap-lock-") as d:
-    tmp=Path(d);(tmp/"crates").mkdir()
-    (tmp/"Cargo.toml").write_text('[workspace]\nresolver = "2"\nmembers = ["crates/gitrun-core", "crates/gitrun-exe", "crates/gitrun-gsr", "crates/gitrun-platform"]\n',encoding="utf-8")
-    shutil.copy2(ROOT/lock,tmp/"Cargo.lock")
-    for crate in ("gitrun-core","gitrun-exe","gitrun-gsr","gitrun-platform"):shutil.copytree(ROOT/"crates"/crate,tmp/"crates"/crate)
-    p=run(["cargo","tree","--manifest-path",str(tmp/"Cargo.toml"),"--workspace","--locked","--depth","0"],check=False)
-  else:print(f"::error::Unvalidated Cargo lockfile discovered: {lock}");failed=True;continue
-  failed|=p.returncode!=0
- if failed:raise SystemExit(1)
+  if lock == "Cargo.lock":
+   result = run(["cargo", "tree", "--manifest-path", str(ROOT / "Cargo.toml"), "--workspace", "--locked", "--depth", "0"], check=False)
+  elif lock == "crates/gitrun-setup/src/runner-bootstrap.lock":
+   with tempfile.TemporaryDirectory(prefix="gitrun-bootstrap-lock-") as directory:
+    temporary = Path(directory)
+    (temporary / "crates").mkdir()
+    manifest = '[workspace]\nresolver = "2"\nmembers = ["crates/gitrun-core", "crates/gitrun-exe", "crates/gitrun-gsr", "crates/gitrun-platform"]\n'
+    (temporary / "Cargo.toml").write_text(manifest, encoding="utf-8")
+    shutil.copy2(ROOT / lock, temporary / "Cargo.lock")
+    for crate in ("gitrun-core", "gitrun-exe", "gitrun-gsr", "gitrun-platform"):
+     shutil.copytree(ROOT / "crates" / crate, temporary / "crates" / crate)
+    result = run(["cargo", "tree", "--manifest-path", str(temporary / "Cargo.toml"), "--workspace", "--locked", "--depth", "0"], check=False)
+  else:
+   print(f"::error::Unvalidated Cargo lockfile discovered: {lock}")
+   failed = True
+   continue
+  failed |= result.returncode != 0
+ if failed:
+  raise SystemExit(1)
+
 CMDS={"selftest":selftest,"rust-source-inventory":rust_source_inventory,"install-verus":install_verus,"garr-apt-canary":garr_apt_canary,"docker-tools":docker_tools,"actionlint":actionlint,"act-dry-run":act_dry_run,"zizmor-audit":zizmor_audit,"ensure-powershell":ensure_powershell,"rust-audit-cache-report":rust_audit_cache_report,"rust-keys":rust_keys,"tauri-system-deps":tauri_system_deps,"tauri-linux-deps":tauri_linux_deps,"metadata-tools":metadata_tools,"package-inspection-tools":package_inspection_tools,"release-inspection-tools":release_inspection_tools,"assemble-release-assets":assemble_release_assets,"detect-migration-release":detect_migration_release,"release-version-metadata":release_version_metadata,"release-common-inputs":release_common_inputs,"docker-builder":docker_builder,"docker-hashes":docker_hashes,"docker-compose-lint":docker_compose_lint,"docker-build-images":docker_build_images,"docker-cleanup":docker_cleanup,"tauri-frontend-install":lambda:tauri_frontend_install(False),"tauri-security-tests":tauri_security_tests,"tauri-build":tauri_build,"tauri-bundle":tauri_bundle,"recovery-gui-test":recovery_gui_test,"recovery-build":recovery_build,"tauri-frontend-ci":tauri_frontend_ci,"normalize-tauri-icons":normalize_tauri_icons,"tauri-arm64-build":tauri_arm64_build,"privileged-mount-test":privileged_mount_test,"target-cache-save-report":target_cache_save_report,"platform-contracts":platform_contracts,"multidistro-contracts":multidistro_contracts,"rust-audit":rust_audit,"target-cache-note":target_cache_note,"cross-runtime":cross_runtime,"install-cross":install_cross,"cross-build":cross_build,"shell-quality":shell_quality,"powershell-quality":powershell_quality,"rust-cache-note":rust_cache_note,"rust-cache-prune":rust_cache_prune,"rust-cache-save-report":rust_cache_save_report,"rust-lint":rust_lint,"security-regression":security_regression,"watchdog-regression":watchdog_regression,"runtime-contracts":runtime_contracts,"rust-test":rust_test,"rust-build":rust_build,"rust-headless":rust_headless,"sync-markdown":sync_markdown,"native-service-contracts":native_service_contracts,"release-contracts":release_contracts,"python-quality":python_quality,"python-quality-setup":python_quality_setup,"python-compile":python_compile,"python-lint":python_lint,"python-tests":python_tests,"install-kani":install_kani,"npm-hash":npm_hash,"npm-validate":npm_validate,"npm-prune":npm_prune,"npm-save-report":npm_save_report,"npm-audit":npm_audit,"job-report":job_report,"variables-report":variables_report,"miri-setup":miri_setup,"miri-test":miri_test,"verify-runner":verify_runner,"install-yaml-parser":install_yaml_parser,"set-version":set_version,"restore-canonical":restore_canonical,"start-clock":start_clock,"verify-variables":verify_variables,"detect":detect,"configure-rust":configure_rust,"install-rust":install_rust,"validate-cargo-lockfiles":validate_cargo_lockfiles}
 if __name__=="__main__":
  if len(sys.argv)!=2 or sys.argv[1] not in CMDS:raise SystemExit("usage: ci-workflow.py "+"|".join(CMDS))

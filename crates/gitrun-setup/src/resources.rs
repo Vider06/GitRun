@@ -421,6 +421,40 @@ mod tests {
     }
 
     #[test]
+    fn workbench_toolchains_are_root_owned_and_non_writable_by_runner() {
+        let dockerfile = include_str!(
+            "../../../Core/Dockers/runners/linux-x86_64/workbench/Dockerfile"
+        );
+        assert!(dockerfile.contains("chown -R root:root /opt/rustup /opt/cargo"));
+        assert!(dockerfile.contains("chmod -R go-w /opt/rustup /opt/cargo"));
+        assert!(dockerfile.contains("! -user root"));
+        assert!(dockerfile.contains("! -type l -a -perm /022"));
+        assert!(!dockerfile.contains(
+            "chown -R runner:runner /home/runner /var/lib/gitrun/shared /opt/rustup /opt/cargo"
+        ));
+    }
+
+    #[test]
+    fn runner_entrypoint_uses_trusted_path_before_privileged_stat() {
+        let entrypoint = RUNNER_ENTRYPOINT;
+        let trusted_path = entrypoint
+            .find("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .expect("trusted bootstrap PATH must be set");
+        let first_stat = entrypoint
+            .find("stat -c")
+            .expect("control validation must inspect metadata");
+        let runner_path = entrypoint
+            .find("PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .expect("toolchain PATH must be restored for the runner workload");
+        let supervisor = entrypoint
+            .find("exec /usr/local/bin/gitrun-gsr-agent --supervise-runner")
+            .expect("GSR supervisor must remain the final process");
+        assert!(trusted_path < first_stat);
+        assert!(first_stat < runner_path);
+        assert!(runner_path < supervisor);
+    }
+
+    #[test]
     fn shipped_workbench_dockerfile_keeps_symlink_modes_out_of_permission_audit() {
         let dockerfile = runner_dockerfile_for_profile("workbench").unwrap();
         assert!(

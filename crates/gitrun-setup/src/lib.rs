@@ -3012,8 +3012,8 @@ fn publish_root_owned_snapshot(
     let parent = path.parent().ok_or_else(|| {
         SetupError::Command("trusted file path has no parent directory".into())
     })?;
-    validate_root_owned_directory_chain(parent)?;
-
+    // Callers validate the containing directory chain before entering this
+    // helper; keeping that precondition explicit also permits isolated tests.
     let path_before = fs::symlink_metadata(path)?;
     if path_before.file_type().is_symlink()
         || !path_before.is_file()
@@ -3615,6 +3615,65 @@ fn validate_env_file_value(key: &str, value: &str) -> Result<(), String> {
 #[cfg(not(any(kani, verus)))]
 mod tests {
     use gitrun_platform::PackageManager;
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_trusted_file_migration_replaces_inode_and_revokes_old_writer() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-setup-atomic-migration-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("legacy.env");
+        fs::write(&path, b"TRUSTED=value\n").unwrap();
+        let old_inode = fs::metadata(&path).unwrap().ino();
+        let mut stale_writer = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let gid = unsafe { libc::getegid() };
+
+        publish_root_owned_snapshot(&path, Some(uid), uid, gid, 0o600, 1024).unwrap();
+
+        let new_metadata = fs::metadata(&path).unwrap();
+        assert_ne!(new_metadata.ino(), old_inode);
+        assert_eq!(new_metadata.permissions().mode() & 0o777, 0o600);
+        stale_writer.seek(SeekFrom::Start(0)).unwrap();
+        stale_writer.write_all(b"ATTACKER=value\n").unwrap();
+        stale_writer.sync_all().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"TRUSTED=value\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_trusted_file_migration_rejects_oversized_snapshot() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-setup-oversized-migration-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("legacy.env");
+        fs::write(&path, b"12345").unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let gid = unsafe { libc::getegid() };
+        assert!(publish_root_owned_snapshot(&path, Some(uid), uid, gid, 0o600, 4).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"12345");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]

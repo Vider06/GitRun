@@ -249,7 +249,7 @@ def server_build():
             {
                 "src": str(service),
                 "dst": "/usr/libexec/gitrun/gitrun-service",
-                "file_info": {"mode": "0755"},
+                "file_info": {"mode": 0o755},
             }
         ]
         for name in ("gitrun", "gitrun-gsr"):
@@ -257,7 +257,7 @@ def server_build():
                 {
                     "src": str(pkgstage / "etc/init.d" / name),
                     "dst": "/etc/init.d/" + name,
-                    "file_info": {"mode": "0755"},
+                    "file_info": {"mode": 0o755},
                 }
             )
     config = {
@@ -710,7 +710,7 @@ def dashboard_gnu_packages():
             {
                 "src": str(stage / "opt/gitrun-desktop/GitRun.AppImage"),
                 "dst": "/opt/gitrun-desktop/GitRun.AppImage",
-                "file_info": {"mode": "0755"},
+                "file_info": {"mode": 0o755},
             },
             {
                 "src": str(stage / "usr/share/applications/gitrun-desktop.desktop"),
@@ -1080,7 +1080,7 @@ Categories=Development;System;
             {
                 "src": str(stage / "usr/bin/gitrun-desktop"),
                 "dst": "/usr/bin/gitrun-desktop",
-                "file_info": {"mode": "0755"},
+                "file_info": {"mode": 0o755},
             },
             {
                 "src": str(stage / "usr/share/applications/gitrun-desktop.desktop"),

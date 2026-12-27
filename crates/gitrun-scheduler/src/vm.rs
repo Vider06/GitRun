@@ -775,6 +775,81 @@ fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn managed_disk_manifest_path(disk: &Path) -> PathBuf {
+    let mut name = disk.as_os_str().to_os_string();
+    name.push(".gitrun.json");
+    PathBuf::from(name)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
+    use std::io::Read;
+    let manifest = managed_disk_manifest_path(disk);
+    let metadata = fs::symlink_metadata(&manifest).map_err(|error| {
+        VmError::InvalidConfig(format!(
+            "VM '{}' managed disk has no trusted identity record: {} ({error})",
+            config.name,
+            manifest.display()
+        ))
+    })?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(VmError::InvalidConfig(format!(
+            "VM '{}' managed disk identity record is not a regular file: {}",
+            config.name,
+            manifest.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let parent = fs::metadata(disk.parent().ok_or_else(|| {
+            VmError::InvalidConfig("managed disk path has no parent".into())
+        })?)?;
+        if metadata.uid() != parent.uid() || metadata.mode() & 0o077 != 0 {
+            return Err(VmError::InvalidConfig(format!(
+                "VM '{}' managed disk identity record is not private and service-owned",
+                config.name
+            )));
+        }
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&manifest)?.take(4097).read_to_end(&mut bytes)?;
+    if bytes.len() > 4096 {
+        return Err(VmError::InvalidConfig(
+            "managed VM disk identity record exceeds the size limit".into(),
+        ));
+    }
+    let recorded: (String, String) = serde_json::from_slice(&bytes).map_err(|error| {
+        VmError::InvalidConfig(format!("invalid managed VM disk identity record: {error}"))
+    })?;
+    if recorded.0 != config.name || recorded.1 != config.base_disk_image {
+        return Err(VmError::InvalidConfig(format!(
+            "VM '{}' managed disk identity does not match the configured VM and base image",
+            config.name
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
+fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
+    use std::io::Write;
+    let manifest = managed_disk_manifest_path(disk);
+    let bytes = serde_json::to_vec(&(config.name.as_str(), config.base_disk_image.as_str()))?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&manifest)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
 fn ensure_base_disk(config: &VmConfig) -> Result<()> {
     let path = Path::new(&config.base_disk_image);
     if !path.is_file() {
@@ -799,6 +874,7 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
                 clone.display()
             )));
         }
+        verify_managed_disk_identity(config, &clone)?;
         return Ok((clone, false));
     }
 
@@ -821,6 +897,7 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
     }
     ensure_clone_path_safe(config, &clone)?;
+    write_managed_disk_identity(config, &clone)?;
     Ok((clone, true))
 }
 
@@ -837,6 +914,7 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
                 clone.display()
             )));
         }
+        verify_managed_disk_identity(config, &clone)?;
         return Ok((clone, false));
     }
 
@@ -858,6 +936,7 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
     }
     ensure_clone_path_safe(config, &clone)?;
+    write_managed_disk_identity(config, &clone)?;
     Ok((clone, true))
 }
 

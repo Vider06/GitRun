@@ -365,6 +365,28 @@ def security_regression():
             ],
         ),
         (
+            "Structured executable and argv whitelist regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-core",
+                "structured_whitelist_never_uses_argv0_as_an_operational_argument",
+            ],
+        ),
+        (
+            "Structured direct-command argument prefix regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-core",
+                "whitelist_multiword_pattern_matches_executable_and_initial_arguments",
+            ],
+        ),
+        (
             "Command-policy case-insensitive blacklist regression tests",
             [
                 "cargo",

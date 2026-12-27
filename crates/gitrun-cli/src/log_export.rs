@@ -723,8 +723,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn automatic_export_does_not_follow_or_truncate_existing_symlinks() {
-        use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
-        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        use std::{
+            fs,
+            os::unix::fs::symlink,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let directory = std::env::temp_dir().join(format!("gitrun-export-test-{unique}"));
         fs::create_dir(&directory).unwrap();
         let target = directory.join("target.txt");
@@ -732,11 +739,9 @@ mod tests {
         fs::write(&target, b"preserve me").unwrap();
         symlink(&target, &link).unwrap();
 
-        let saved = super::linux::create_automatic_export(
-            &directory,
-            "GitRun-logs-123.txt",
-            b"new export",
-        ).unwrap();
+        let saved =
+            super::linux::create_automatic_export(&directory, "GitRun-logs-123.txt", b"new export")
+                .unwrap();
 
         assert_ne!(saved, link);
         assert_eq!(fs::read(&target).unwrap(), b"preserve me");
@@ -755,15 +760,7 @@ mod tests {
             0,
             "temporary export directory must not be accessible to group/other"
         );
-        // This helper uses HOME when present; only remove a directory it created
-        // with the private fallback prefix.
-        if directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("gitrun-logs-"))
-        {
-            fs::remove_dir_all(directory).unwrap();
-        }
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

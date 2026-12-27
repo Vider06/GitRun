@@ -365,6 +365,17 @@ def security_regression():
             ],
         ),
         (
+            "GitDockRun bounded target extraction and validation regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "dock_routing_metadata",
+            ],
+        ),
+        (
             "GTUU signed runner-image digest pinning regression tests",
             [
                 "cargo",

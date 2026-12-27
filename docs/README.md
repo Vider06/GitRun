@@ -15,7 +15,7 @@ Use this index to find the maintained technical guide for a GitRun subsystem. St
 
 ## Technical references
 
-- [Git*Run workflow API](GITRUN_API.md) — operation names, arguments, authorization and scope.
+- [Git\*Run workflow API](GITRUN_API.md) — operation names, arguments, authorization and scope.
 - [IPC and socket architecture](IPC.md) — local socket transport and executor authentication.
 - [Security model](SECURITY_MODEL.md) — enforcement details, assumptions and residual risks.
 - [Release history](RELEASE_HISTORY.md) — consolidated source-line history and historical verification boundaries.

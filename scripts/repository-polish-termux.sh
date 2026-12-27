@@ -9,15 +9,24 @@ REPO="Vider06/GitRun"
 DESCRIPTION="GitRun — secure, self-hosted GitHub Actions runner orchestration and management."
 TOPICS=(gitrun rust github-actions self-hosted-runners developer-tools automation)
 
-command -v gh >/dev/null 2>&1 || { printf 'Error: install GitHub CLI (gh) first.\n' >&2; exit 1; }
-gh auth status >/dev/null 2>&1 || { printf 'Error: authenticate with gh auth login first.\n' >&2; exit 1; }
+command -v gh >/dev/null 2>&1 || {
+  printf 'Error: install GitHub CLI (gh) first.\n' >&2
+  exit 1
+}
+gh auth status >/dev/null 2>&1 || {
+  printf 'Error: authenticate with gh auth login first.\n' >&2
+  exit 1
+}
 gh repo view "$REPO" >/dev/null
 
 printf 'Repository: %s\n' "$REPO"
 printf 'Actions: update description, add topics without removing existing topics, and create missing labels.\n'
 printf 'No labels will be deleted or renamed. Branch protection and source files will not be changed.\n'
 read -r -p 'Continue? [y/N] ' answer
-[[ "$answer" == "y" || "$answer" == "Y" ]] || { printf 'Cancelled.\n'; exit 0; }
+[[ "$answer" == "y" || "$answer" == "Y" ]] || {
+  printf 'Cancelled.\n'
+  exit 0
+}
 
 gh api --method PATCH "repos/$REPO" -f description="$DESCRIPTION" >/dev/null
 

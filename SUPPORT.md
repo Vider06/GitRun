@@ -18,7 +18,7 @@ Do not report vulnerabilities in public issues. Use the private vulnerability-re
 ## Technical references
 
 - [Architecture](docs/ARCHITECTURE.md)
-- [Git*Run workflow API](docs/GITRUN_API.md)
+- [Git\*Run workflow API](docs/GITRUN_API.md)
 - [VM-backed runners](docs/VM.md)
 - [IPC and socket architecture](docs/IPC.md)
 - [Security model](docs/SECURITY_MODEL.md)

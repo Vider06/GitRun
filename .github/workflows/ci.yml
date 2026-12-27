@@ -12,7 +12,7 @@ name: GitRun CI
 #        ├─ release-inputs ─► all package matrices ─► exact Release asset assembly
 #        ├─ security-hardening · gsr-watchdog · runtime-contracts · platform-compatibility
 #        └─ + frontend ─► Tauri GNU/musl builds ─► Desktop package matrices
-#    everything ─► summary (PR comment + Mermaid map) ─► cache-gc (push only)
+#    all jobs ─► cache-gc (push only) ─► verification-attestation (main only) ─► summary (always last)
 #
 #  Cache namespace:  gitrun-<epoch>-<os>-<arch>-<kind>-<details>-<hash>
 #  Docker BuildKit cache scopes follow the same namespace shape and live in
@@ -96,10 +96,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Start report clock
-        run: |
-          echo "GITRUN_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-          echo "GITRUN_JOB_STARTED_UTC=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
-
+        run: python3 scripts/ci/ci-workflow.py start-clock
       - name: Verify repository variables
         id: verify
         env:
@@ -111,98 +108,14 @@ jobs:
           GITRUN_RUNNER_MODE: ${{ vars.GITRUN_RUNNER_MODE }}
           GITRUN_CI_FULL_RUN: ${{ vars.GITRUN_CI_FULL_RUN }}
           GITRUN_CI_GC_DRY_RUN: ${{ vars.GITRUN_CI_GC_DRY_RUN }}
-        run: |
-          set -euo pipefail
-          echo "### Repository CI variables"
-          echo
-          echo "| Variable | Current repository value |"
-          echo "|---|---|"
-          for name in \
-            GITRUN_CI_CACHE_SAVE_PR \
-            GITRUN_CI_FRESH_CACHE \
-            GITRUN_CI_VERBOSE \
-            GITRUN_CI_UPLOAD_ARTIFACTS \
-            GITRUN_UPLOAD_LOG_ARTIFACTS \
-            GITRUN_RUNNER_MODE \
-            GITRUN_CI_FULL_RUN \
-            GITRUN_CI_GC_DRY_RUN
-          do
-            value="${!name:-<unset>}"
-            printf '| `%s` | `%s` |\n' "$name" "$value"
-          done
-
-          {
-            echo "| Variable | Current repository value |"
-            echo "|---|---|"
-            for name in \
-              GITRUN_CI_CACHE_SAVE_PR \
-              GITRUN_CI_FRESH_CACHE \
-              GITRUN_CI_VERBOSE \
-              GITRUN_CI_UPLOAD_ARTIFACTS \
-              GITRUN_UPLOAD_LOG_ARTIFACTS \
-              GITRUN_RUNNER_MODE \
-              GITRUN_CI_FULL_RUN \
-              GITRUN_CI_GC_DRY_RUN
-            do
-              value="${!name:-<unset>}"
-              printf '| `%s` | `%s` |\n' "$name" "$value"
-            done
-          } > "$RUNNER_TEMP/gitrun-variables-details.md"
-          echo "GITRUN_VERIFY_SECS=$(( $(date +%s) - GITRUN_JOB_STARTED ))" >> "$GITHUB_ENV"
-
+        run: python3 scripts/ci/ci-workflow.py verify-variables
       - name: Report job status
         id: report
         if: always()
         env:
           VERIFY_OUTCOME: ${{ steps.verify.outcome }}
           GITRUN_JOB_STATUS: ${{ job.status }}
-        run: |
-          python3 scripts/ci/ci-job-report.py write
-          started="${GITRUN_JOB_STARTED:-$(date +%s)}"
-          started_utc="${GITRUN_JOB_STARTED_UTC:-unavailable}"
-          generated_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-          secs=$(( $(date +%s) - started ))
-          verify_secs="${GITRUN_VERIFY_SECS:-unavailable}"
-          status="${GITRUN_JOB_STATUS:-unknown}"
-          {
-            echo "# GitRun CI job report"
-            echo
-            echo "| Field | Runtime value |"
-            echo "|---|---|"
-            echo "| Job | Repository CI variables |"
-            echo "| Result | **${status}** |"
-            echo "| Execution duration | ${secs}s |"
-            echo "| Measurement started (UTC) | ${started_utc} |"
-            echo "| Report generated (UTC) | ${generated_at} |"
-            echo "| Runner | ${RUNNER_NAME:-unknown} (${RUNNER_OS:-unknown}/${RUNNER_ARCH:-unknown}) |"
-            echo "| Commit | ${GITHUB_SHA:0:12} |"
-            echo "| Run | ${GITHUB_RUN_ID:-unknown} |"
-            echo
-            echo "_Skipped jobs do not execute a job-local report; their status is shown in the workflow-level verification summary._"
-            echo
-            echo "## Step results and timings"
-            echo
-            echo "| Step | Result | Time |"
-            echo "|---|---|---:|"
-            echo "| Verify repository variables | ${VERIFY_OUTCOME:-unavailable} | ${verify_secs}s |"
-            echo
-            echo "## Cache activity"
-            echo
-            echo "_No cache restore operation was recorded for this job._"
-            echo
-            echo "## Job-specific details"
-            echo
-            if [ -f "$RUNNER_TEMP/gitrun-variables-details.md" ]; then cat "$RUNNER_TEMP/gitrun-variables-details.md"; else echo "_No details were captured._"; fi
-          } >> "$GITHUB_STEP_SUMMARY"
-          {
-            echo "secs=$secs"
-            echo "cache=not-used"
-            echo "errors<<GITRUN_EOF"
-            if [ "$VERIFY_OUTCOME" != success ]; then
-              echo "Repository CI variable verification ended with: $VERIFY_OUTCOME"
-            fi
-            echo "GITRUN_EOF"
-          } >> "$GITHUB_OUTPUT"
+        run: python3 scripts/ci/ci-workflow.py variables-report
       - &job_result
         name: Upload canonical job result
         if: always() && env.CI_UPLOAD_ARTIFACTS == 'true'
@@ -239,23 +152,22 @@ jobs:
           source "$RUNNER_TEMP/ci-lib.sh"
           date +%s > "$CI_DIR/t0"
           date -u +'%Y-%m-%dT%H:%M:%SZ' > "$CI_DIR/started_at"
-          echo "CI_ANNOT=$CI_ANNOT" >> "$GITHUB_ENV"
+          printf 'CI_DIR=%s\nCI_LOGS=%s\nCI_STEPS=%s\nCI_CACHES=%s\nCI_CHECKS=%s\nCI_ANNOT=%s\nCI_TAILS=%s\nCI_DETAILS=%s\n' \
+            "$CI_DIR" "$CI_LOGS" "$CI_STEPS" "$CI_CACHES" "$CI_CHECKS" "$CI_ANNOT" "$CI_TAILS" "$CI_DETAILS" >> "$GITHUB_ENV"
           ci_diag
           ci_ensure_jq
 
       - name: Verify runner
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/verify-runner.sh
+        run: python3 scripts/ci/ci-workflow.py verify-runner
       - &report
         name: Job report
         id: report
         if: always()
         env:
           GITRUN_JOB_STATUS: ${{ job.status }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_report
+        run: python3 scripts/ci/ci-workflow.py job-report
       - *job_result
 
       - &logs
@@ -303,60 +215,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           FULL_RUN: ${{ env.CI_FULL_RUN }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          files="$(git ls-files)"
-          has() { grep -Eq -- "$1" <<<"$files"; }
-          flag() { if has "$1"; then echo true; else echo false; fi; }
-
-          rust="$(flag '^Cargo\.toml$')"
-          python="$(flag '\.py$')"
-
-          powershell="$(flag '\.ps1$')"
-          node="$(flag '(^|/)package\.json$')"
-          shell="$(flag '\.sh$')"
-          workflows="$(flag '^\.github/workflows/[^/]+\.ya?ml$')"
-          dockerfiles="$(flag '(^|/)Dockerfile[^/]*$')"
-          docker_cfg="$(flag '^docker-compose\.ya?ml$|^docker/([^/]+/)*Dockerfile[^/]*$')"
-          tauri=false
-          if has '^crates/gitrun-dashboard-tauri/src-tauri/Cargo\.toml$' && has '^crates/gitrun-dashboard-tauri/package\.json$'; then tauri=true; fi
-
-          # Docker jobs only make sense on runners that can talk to a Docker daemon.
-          docker=false
-          if [ "$docker_cfg" = true ]; then
-            if command -v docker >/dev/null 2>&1 && [ -S /var/run/docker.sock ] && docker info >/dev/null 2>&1; then
-              docker=true
-            else
-              ci_warn "Docker files are present but this runner has no usable Docker daemon: the docker job is SKIPPED on $RUNNER_NAME."
-            fi
-          fi
-
-          # Pull requests that only touch documentation skip the heavy jobs.
-          docs_only=false
-          if [ "$EVENT" = pull_request ] && [ "$FULL_RUN" != true ]; then
-            if changed="$(git diff --name-only HEAD^1 HEAD 2>/dev/null)" && [ -n "$changed" ]; then
-              if ! grep -Evq '^(docs/|LICENSE|CODEOWNERS|\.github/(ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE)/)|\.(md|mdx|txt|rst)$' <<<"$changed"; then
-                docs_only=true
-                rust=false; python=false; node=false; tauri=false; docker=false
-                ci_note "docs-only pull request: Rust, Python, Node, Tauri and Docker jobs are skipped (use full_run to force)"
-              fi
-            fi
-          fi
-
-          {
-            echo "rust=$rust"; echo "python=$python"; echo "powershell=$powershell"; echo "node=$node"
-            echo "shell=$shell"; echo "workflows=$workflows"; echo "dockerfiles=$dockerfiles"
-            echo "docker=$docker"; echo "tauri=$tauri"; echo "docs_only=$docs_only"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "### 🔎 Detected components"; echo
-            echo "| Component | Active |"; echo "|---|---|"
-            for k in rust python powershell node shell workflows dockerfiles docker tauri docs_only; do
-              v="${!k}"; if [ "$v" = true ]; then echo "| $k | ✅ |"; else echo "| $k | – |"; fi
-            done
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py detect
       - *report
       - *job_result
       - *logs
@@ -388,88 +247,13 @@ jobs:
       - *boot
       - name: Configure Rust environment
         if: needs.detect.outputs.rust == 'true'
-        run: |
-          root="$GITHUB_WORKSPACE/.gitrun-ci"
-          mkdir -p "$root/cargo" "$root/rustup" "$RUNNER_TEMP/tmp"
-          {
-            echo "CARGO_HOME=$root/cargo"
-            echo "RUSTUP_HOME=$root/rustup"
-            echo "TMPDIR=$RUNNER_TEMP/tmp"
-            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
-          } >> "$GITHUB_ENV"
-          echo "$root/cargo/bin" >> "$GITHUB_PATH"
+        run: python3 scripts/ci/ci-workflow.py configure-rust
       - name: Install Rust toolchain
         if: needs.detect.outputs.rust == 'true'
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          export PATH="$CARGO_HOME/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            ci_run "download rustup-init" ci_download https://sh.rustup.rs "$RUNNER_TEMP/rustup-init.sh"
-            export RUSTUP_INIT_SKIP_PATH_CHECK=yes
-            ci_run "install rustup" sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
-          fi
-          args=(--profile minimal --no-self-update)
-          IFS=',' read -ra comps <<<"${RUST_COMPONENTS:-}"
-          for c in "${comps[@]}"; do if [ -n "$c" ]; then args+=(-c "$c"); fi; done
-          ci_run "rustup toolchain install $RUST_VERSION" rustup toolchain install "$RUST_VERSION" "${args[@]}"
-          rustup default "$RUST_VERSION" > /dev/null
-          if ls rust-toolchain rust-toolchain.toml >/dev/null 2>&1; then ci_note "rust-toolchain file found: RUSTUP_TOOLCHAIN=$RUST_VERSION overrides it in CI"; fi
-          rustc -vV
-          cargo --version
+        run: python3 scripts/ci/ci-workflow.py install-rust
       - name: Validate all Cargo lockfiles
         if: needs.detect.outputs.rust == 'true'
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ws="$GITHUB_WORKSPACE"
-          locks=()
-
-          # Discover every tracked Cargo-generated lockfile, including non-standard
-          # names such as gitrun-setup's embedded runner-bootstrap.lock.
-          while IFS= read -r -d '' f; do
-            if [[ "$f" == "Cargo.lock" ]] || head -n 1 "$f" 2>/dev/null | grep -qF '# This file is automatically @generated by Cargo.'; then
-              locks+=("$f")
-            fi
-          done < <(git ls-files -z)
-
-          if [ "${#locks[@]}" -eq 0 ]; then
-            ci_err "No Cargo lockfile was discovered in the repository"
-            exit 1
-          fi
-
-          printf 'Discovered Cargo lockfiles (%s):\n' "${#locks[@]}"
-          printf '  - %s\n' "${locks[@]}"
-
-          fail=0
-          for lock in "${locks[@]}"; do
-            case "$lock" in
-              Cargo.lock)
-                ci_run "Cargo.lock: cargo tree --workspace --locked"                   cargo tree --manifest-path "$ws/Cargo.toml" --workspace --locked --depth 0 || fail=1
-                ;;
-              crates/gitrun-setup/src/runner-bootstrap.lock)
-                tmp="$RUNNER_TEMP/gitrun-bootstrap-lock-check"
-                rm -rf "$tmp"
-                mkdir -p "$tmp/crates"
-                cat > "$tmp/Cargo.toml" <<'BOOTSTRAP_MANIFEST'
-          [workspace]
-          resolver = "2"
-          members = ["crates/gitrun-core", "crates/gitrun-exe", "crates/gitrun-gsr", "crates/gitrun-platform"]
-          BOOTSTRAP_MANIFEST
-                cp "$ws/$lock" "$tmp/Cargo.lock"
-                cp -a "$ws/crates/gitrun-core" "$tmp/crates/"
-                cp -a "$ws/crates/gitrun-exe" "$tmp/crates/"
-                cp -a "$ws/crates/gitrun-gsr" "$tmp/crates/"
-                cp -a "$ws/crates/gitrun-platform" "$tmp/crates/"
-                ci_run "runner-bootstrap.lock: cargo tree --workspace --locked"                   cargo tree --manifest-path "$tmp/Cargo.toml" --workspace --locked --depth 0 || fail=1
-                rm -rf "$tmp"
-                ;;
-              *)
-                ci_err "Unvalidated Cargo lockfile discovered: $lock — add its validation context to this CI check"
-                fail=1
-                ;;
-            esac
-          done
-
-          [ "$fail" -eq 0 ] || exit 1
+        run: python3 scripts/ci/ci-workflow.py validate-cargo-lockfiles
       - *report
       - *job_result
       - *logs
@@ -477,7 +261,7 @@ jobs:
   # ───────────────────────────────────────────────────────── ci-selftest ──
   ci-selftest:
     name: CI helper self-test
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -488,7 +272,7 @@ jobs:
       - name: Test tracked-file cache fingerprints
         run: python3 scripts/ci/selftest-hash-tracked-files.py
       - name: Test log parsers and helpers
-        run: bash scripts/ci/selftest.sh
+        run: python3 scripts/ci/ci-workflow.py selftest
       - *report
       - *job_result
       - *logs
@@ -497,7 +281,7 @@ jobs:
   repository:
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     name: Repository hygiene and syntax
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     runs-on: *runner
     timeout-minutes: 60
     outputs: *job_outputs
@@ -516,21 +300,12 @@ jobs:
       - name: Validate Cargo crate version consistency
         run: python3 scripts/check-version-consistency.py --cargo-only
       - name: Install YAML parser
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          if python3 -c 'import yaml' >/dev/null 2>&1; then echo "PyYAML already available"; exit 0; fi
-          dir="$RUNNER_TOOL_CACHE/gitrun-tools/pyyaml/6.0.2"
-          if [ ! -d "$dir/yaml" ]; then
-            ci_retry 3 3 python3 -m pip install --quiet --disable-pip-version-check --no-cache-dir --target "$dir" "pyyaml==6.0.2"
-          fi
-          echo "PYTHONPATH=$dir${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+        run: python3 scripts/ci/ci-workflow.py install-yaml-parser
       - name: Hygiene and syntax checks
         env:
           EVENT: ${{ github.event_name }}
           MAX_FILE_MB: "5"
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_run "Repository hygiene and syntax" python3 scripts/ci/check-repository-hygiene.py
+        run: python3 scripts/ci/check-repository-hygiene.py
       - *report
       - *job_result
       - *logs
@@ -539,7 +314,7 @@ jobs:
   workflows:
     name: Workflow lint and security audit
     needs: cargo-lock
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.workflows == 'true') }}
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60
     permissions:
@@ -552,11 +327,7 @@ jobs:
       - *boot
       - name: Secret pattern scan
         id: secret_scan
-        run: >-
-          python3 scripts/ci/check-secret-patterns.py
-          --sarif-file "$GITHUB_WORKSPACE/gitrun-secret-patterns.sarif"
-          --defer-failure
-
+        run: python3 scripts/ci/check-secret-patterns.py --sarif-file "$GITHUB_WORKSPACE/gitrun-secret-patterns.sarif" --defer-failure
       # The upload action resolves the analyzed commit from checkout_path.
       # Check out the PR head separately so the SARIF commit and source lines
       # belong to the branch, rather than the synthetic pull/<number>/merge checkout.
@@ -580,35 +351,13 @@ jobs:
 
       - name: Enforce secret pattern findings
         if: ${{ always() && !cancelled() }}
-        run: >-
-          python3 scripts/ci/check-secret-patterns.py
-          --sarif-file "$GITHUB_WORKSPACE/gitrun-secret-patterns.sarif"
-          --fail-on-findings
-
+        run: python3 scripts/ci/check-secret-patterns.py --sarif-file "$GITHUB_WORKSPACE/gitrun-secret-patterns.sarif" --fail-on-findings
+      - name: Verify CI dependency and preflight contracts
+        run: python3 scripts/ci/check-ci-workflow-contracts.py
       - name: actionlint (syntax, expressions, shell in run blocks)
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_ensure_actionlint
-          ci_ensure_shellcheck
-          # Helper functions are passed by name to ci_run, quotes in node/awk/jq snippets are intentional.
-          export SHELLCHECK_OPTS="-e SC2317 -e SC2329 -e SC2016"
-          NL=$'\n'
-          fmt='{{range $e := .}}{{$e.Filepath}}:{{$e.Line}}:{{$e.Column}}: {{$e.Message}} [{{$e.Kind}}]'"$NL"'::error file={{$e.Filepath}},line={{$e.Line}},col={{$e.Column}},title=actionlint ({{$e.Kind}})::{{$e.Message}}'"$NL"'{{end}}'
-          run_actionlint() { actionlint -format "$fmt" 2>&1 | ci_tap; }
-          actionlint -version | head -n 1
-          ci_run "actionlint" run_actionlint
-
+        run: python3 scripts/ci/ci-workflow.py actionlint
       - name: zizmor (security audit)
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          version=1.30.1
-          dir="$RUNNER_TOOL_CACHE/gitrun-tools/zizmor/$version-$(ci_arch)"
-          if [ ! -x "$dir/bin/zizmor" ] || ! "$dir/bin/zizmor" --version | grep -q "zizmor $version"; then
-            rm -rf "$dir"; mkdir -p "$dir"
-            ci_retry 3 3 python3 -m pip install --quiet --disable-pip-version-check --no-cache-dir --target "$dir" "zizmor==$version"
-          fi
-          "$dir/bin/zizmor" --version
-          ci_run "zizmor audit" "$dir/bin/zizmor" --min-severity=high --strict-collection --collect=workflows .github/workflows
+        run: python3 scripts/ci/ci-workflow.py zizmor-audit
       - *report
       - *job_result
       - *logs
@@ -616,7 +365,7 @@ jobs:
   # ───────────────────────────────────────────────────────────────── shell ──
   shell:
     name: Shell validation
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.shell == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -625,19 +374,7 @@ jobs:
       - *checkout
       - *boot
       - name: Syntax check and ShellCheck
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_ensure_shellcheck
-          shellcheck --version | sed -n '2p'
-          mapfile -d '' files < <(git ls-files -z '*.sh')
-          echo "${#files[@]} tracked shell scripts"
-          syntax() { local f rc=0; for f in "${files[@]}"; do bash -n "$f" || rc=1; done; return "$rc"; }
-          syntax_run() { syntax 2>&1 | ci_awk_bashn; }
-          lint_run() { shellcheck -f gcc "${files[@]}" 2>&1 | ci_awk_gcc; }
-          rc=0
-          ci_run "bash -n (${#files[@]} files)" syntax_run || rc=1
-          ci_run "shellcheck (${#files[@]} files)" lint_run || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py shell-quality
       - *report
       - *job_result
       - *logs
@@ -645,7 +382,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── powershell ──
   powershell:
     name: PowerShell validation
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.powershell == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -663,18 +400,7 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_pwsh.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_pwsh.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ph="$RUNNER_TEMP/powershell-home"
-          mkdir -p "$ph/.cache" "$ph/.config" "$ph/.local/share"
-          {
-            echo "HOME=$ph"; echo "XDG_CACHE_HOME=$ph/.cache"
-            echo "XDG_CONFIG_HOME=$ph/.config"; echo "XDG_DATA_HOME=$ph/.local/share"
-          } >> "$GITHUB_ENV"
-          export HOME="$ph" XDG_CACHE_HOME="$ph/.cache" XDG_CONFIG_HOME="$ph/.config" XDG_DATA_HOME="$ph/.local/share"
-          ci_cache_note pwsh "$PRIMARY" "$MATCHED" "$RUNNER_TOOL_CACHE/gitrun-tools/pwsh"
-          ci_ensure_pwsh
-          pwsh --version
+        run: python3 scripts/ci/ci-workflow.py ensure-powershell
       - name: Save PowerShell cache
         if: success() && steps.c_pwsh.outputs.cache-matched-key != steps.c_pwsh.outputs.cache-primary-key && env.CI_CACHE_WRITE_ALLOWED == 'true'
         continue-on-error: true
@@ -683,24 +409,7 @@ jobs:
           path: ${{ runner.tool_cache }}/gitrun-tools/pwsh
           key: ${{ steps.c_pwsh.outputs.cache-primary-key }}
       - name: Validate PowerShell syntax
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bad = 0
-          $files = @(git ls-files '*.ps1' '*.psm1' '*.psd1')
-          foreach ($f in $files) {
-            $tokens = $null
-            $errs = $null
-            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path, [ref]$tokens, [ref]$errs) | Out-Null
-            foreach ($e in $errs) {
-              $bad++
-              $msg = ($e.Message -replace '%', '%25') -replace "`r?`n", '%0A'
-              Write-Host ("::error file={0},line={1},col={2},title=PowerShell parse error::{3}" -f $f, $e.Extent.StartLineNumber, $e.Extent.StartColumnNumber, $msg)
-              Add-Content -Path $env:CI_ANNOT -Value ("• {0}:{1} [PowerShell parse error] {2}" -f $f, $e.Extent.StartLineNumber, $e.Message)
-            }
-          }
-          Write-Host "$($files.Count) PowerShell files checked, $bad parse errors"
-          if ($bad -gt 0) { exit 1 }
+        run: python3 scripts/ci/ci-workflow.py powershell-quality
       - *report
       - *job_result
       - *logs
@@ -708,7 +417,7 @@ jobs:
   # ────────────────────────────────────────────────────────────── frontend ──
   frontend:
     name: JavaScript, TypeScript and CSS validation
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.node == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -727,10 +436,7 @@ jobs:
         name: Compute npm cache fingerprint
         id: npm_hash
         shell: bash
-        run: |
-          set -euo pipefail
-          hash="$(bash scripts/ci/hash-tracked-files.sh '**/package-lock.json' '!**/node_modules/**')"
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/ci/ci-workflow.py npm-hash
       - &c_npm
         name: Restore npm cache
         id: c_npm
@@ -743,66 +449,12 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_npm.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_npm.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mkdir -p "$NPM_CONFIG_CACHE"
-          ci_cache_note npm "$PRIMARY" "$MATCHED" "$NPM_CONFIG_CACHE"
-          echo "node $(node --version), npm $(npm --version)"
-
-          has_script() { node -e 'const p = require("./package.json"); process.exit(p.scripts && p.scripts[process.argv[1]] ? 0 : 1)' "$1"; }
-          in_dir() { (cd "$dir" && "$@"); }
-          pkg_has_script() { (cd "$dir" && has_script "$1"); }
-
-          mapfile -t pkgs < <(git ls-files | grep -E '(^|/)package\.json$')
-          echo "${#pkgs[@]} package.json files found"
-          rc=0
-          for pj in "${pkgs[@]}"; do
-            dir="$(dirname "$pj")"; lbl="[$dir]"; bad=0
-            step() { local l="$1"; shift; ci_run "$lbl $l" in_dir "$@" || bad=1; }
-
-            if [ -f "$dir/package-lock.json" ]; then
-              step "npm ci" npm ci --ignore-scripts --no-audit --no-fund
-            else
-              ci_warn "$dir: no package-lock.json, installing without a lockfile is not reproducible"
-              step "npm install" npm install --ignore-scripts --no-audit --no-fund
-            fi
-            if [ "$bad" -ne 0 ]; then rc=1; continue; fi
-
-            if pkg_has_script lint; then step "npm run lint" npm run lint; fi
-            if pkg_has_script typecheck; then step "npm run typecheck" npm run typecheck
-            elif [ -f "$dir/tsconfig.json" ] && [ -x "$dir/node_modules/.bin/tsc" ]; then
-              step "tsc --noEmit" node_modules/.bin/tsc --noEmit --pretty false
-            fi
-            if ! pkg_has_script lint; then
-              if { [ -f "$dir/eslint.config.js" ] || [ -f "$dir/eslint.config.mjs" ] || [ -f "$dir/.eslintrc" ] || [ -f "$dir/.eslintrc.json" ]; } && [ -x "$dir/node_modules/.bin/eslint" ]; then
-                step "eslint" node_modules/.bin/eslint . --max-warnings=0
-              fi
-            fi
-            if { [ -f "$dir/stylelint.config.js" ] || [ -f "$dir/stylelint.config.mjs" ] || [ -f "$dir/.stylelintrc" ] || [ -f "$dir/.stylelintrc.json" ]; } && [ -x "$dir/node_modules/.bin/stylelint" ]; then
-              step "stylelint" node_modules/.bin/stylelint '**/*.css'
-            fi
-
-            if [ "$dir" = . ]; then base=""; else base="$dir/"; fi
-            ci_run "$lbl node --check (tracked JS)" python3 scripts/ci/check-tracked-javascript.py "$base" "$lbl" || bad=1
-
-            if pkg_has_script test; then step "npm test" npm test; fi
-            if pkg_has_script build; then step "npm run build" npm run build; fi
-            if [ "$bad" -ne 0 ]; then rc=1; fi
-          done
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py npm-validate
       - &npm_prune
         name: Prune npm cache
         id: npm_prune
         if: success()
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mb="$(du -sm "$NPM_CONFIG_CACHE" 2>/dev/null | cut -f1)"; mb="${mb:-0}"
-          if [ "$mb" -gt "$NPM_CACHE_MAX_MB" ]; then
-            ci_warn "npm cache is ${mb} MB (limit ${NPM_CACHE_MAX_MB} MB): not saving it, the next run starts clean"
-            rm -rf "$NPM_CONFIG_CACHE"; echo "save=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "npm cache ${mb} MB (limit ${NPM_CACHE_MAX_MB} MB)"; echo "save=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 scripts/ci/ci-workflow.py npm-prune
       - &s_npm
         id: save_npm
         name: Save npm cache
@@ -821,31 +473,7 @@ jobs:
           NPM_MATCH: ${{ steps.c_npm.outputs.cache-matched-key }}
           NPM_PRIMARY: ${{ steps.c_npm.outputs.cache-primary-key }}
           NPM_PRUNE_SAVE: ${{ steps.npm_prune.outputs.save || 'unknown' }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          case "$NPM_OUTCOME" in
-            success) result="saved" ;;
-            failure) result="save failed (continue-on-error)" ;;
-            *)
-              if [ "$CACHE_WRITE_ALLOWED" != true ]; then
-                result="not saved (fork pull-request cache-write policy)"
-              elif [ -n "$NPM_MATCH" ] && [ "$NPM_MATCH" = "$NPM_PRIMARY" ]; then
-                result="not saved (exact cache already restored)"
-              elif [ "$NPM_PRUNE_SAVE" != true ]; then
-                result="not saved (npm cache exceeded size limit)"
-              else
-                result="skipped (job did not reach cache save)"
-              fi
-              ;;
-          esac
-          {
-            echo "### Cache save activity"
-            echo
-            echo "| Cache | Save result |"
-            echo "|---|---|"
-            printf '| npm | %s |\n' "$result"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py npm-save-report
       - *report
       - *job_result
       - *logs
@@ -853,7 +481,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── audit-node ──
   audit-node:
     name: npm dependency audit
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.node == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -870,22 +498,7 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_npm.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_npm.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mkdir -p "$NPM_CONFIG_CACHE"
-          ci_cache_note npm "$PRIMARY" "$MATCHED" "$NPM_CONFIG_CACHE"
-          mapfile -t pkgs < <(git ls-files | grep -E '(^|/)package\.json$')
-          rc=0
-          for pj in "${pkgs[@]}"; do
-            dir="$(dirname "$pj")"
-            if [ ! -f "$dir/package-lock.json" ]; then
-              ci_warn "$dir: no package-lock.json, generating one only to run the audit (add and commit a lockfile)"
-              (cd "$dir" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund >/dev/null)
-            fi
-            audit() { (cd "$dir" && npm audit --audit-level=high 2>&1) | ci_awk_npm "$pj"; }
-            ci_run "npm audit [$dir]" audit || rc=1
-          done
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py npm-audit
       - *report
       - *job_result
       - *logs
@@ -893,7 +506,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── rust-lint ──
   rust-lint:
     name: Rust lint (fmt, clippy, docs)
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -906,47 +519,7 @@ jobs:
       - &rust_keys
         name: Rust paths and cache keys
         id: keys
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          lock_hash="$(bash scripts/ci/hash-tracked-files.sh Cargo.lock)"
-          cfg_hash="$(bash scripts/ci/hash-tracked-files.sh rust-toolchain rust-toolchain.toml .cargo/config .cargo/config.toml)"
-          manifest_hash="$(bash scripts/ci/hash-tracked-files.sh Cargo.lock Cargo.toml '**/Cargo.toml')"
-          if [ "$GITHUB_JOB" != audit-rust ]; then
-            bash scripts/ci/prepare-rust-system-deps.sh
-          fi
-          ci_need_report
-          if [ "$GITHUB_JOB" != audit-rust ] && ! command -v pkg-config >/dev/null 2>&1; then
-            ci_warn "pkg-config not found: crates linking system libraries (openssl-sys, glib, ...) will fail to build"
-          fi
-          root="$GITHUB_WORKSPACE/.gitrun-ci"
-          mkdir -p "$root/cargo" "$root/rustup" "$RUNNER_TEMP/tmp" "$GITHUB_WORKSPACE/target"
-          {
-            echo "CARGO_HOME=$root/cargo"
-            echo "RUSTUP_HOME=$root/rustup"
-            echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target"
-            echo "TMPDIR=$RUNNER_TEMP/tmp"
-            echo "RUSTUP_TOOLCHAIN=$RUST_VERSION"
-          } >> "$GITHUB_ENV"
-          echo "$root/cargo/bin" >> "$GITHUB_PATH"
-          ns="gitrun-${CACHE_EPOCH}-${RUNNER_OS}-${RUNNER_ARCH}"
-          comps="$(printf '%s' "${RUST_COMPONENTS:-none}" | tr ',' '+')"
-          fp="$(ci_image_fp)"
-          lock="${lock_hash:-nolock}"
-          profile="$(printf 'dev=%s;test=%s' "${CARGO_PROFILE_DEV_DEBUG:-default}" "${CARGO_PROFILE_TEST_DEBUG:-default}" | sha256sum | cut -c1-8)"
-          target_prefix="$ns-target-img${fp}-rustc${RUST_VERSION}-cfg${cfg_hash:0:8}-man${manifest_hash:0:8}-${lock}-prof${profile}-${GITHUB_JOB}-"
-          target="${target_prefix}shared"
-          # Target artifacts are isolated by job, toolchain, configuration, manifest
-          # and lockfile. A stable per-input key reuses the same target cache;
-          # concurrent writers may race, and the later save safely tolerates 409.
-          {
-            echo "toolchain=$ns-rustup-${RUST_VERSION}-${comps}"
-            echo "toolchain_prefix=$ns-rustup-${RUST_VERSION}-"
-            echo "registry=$ns-cargo-registry-${lock}"
-            echo "registry_prefix=$ns-cargo-registry-"
-            echo "target=$target"
-            echo "target_prefix=$target_prefix"
-          } >> "$GITHUB_OUTPUT"
-          echo "image fingerprint $fp: target caches are isolated by job and restored only for identical inputs"
+        run: python3 scripts/ci/ci-workflow.py rust-keys
       - &c_tc
         name: Restore toolchain cache
         id: c_tc
@@ -983,74 +556,20 @@ jobs:
           REG_MATCH: ${{ steps.c_reg.outputs.cache-matched-key }}
           TC_KEY: ${{ steps.keys.outputs.toolchain }}
           REG_KEY: ${{ steps.keys.outputs.registry }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_cache_note toolchain "$TC_KEY" "$TC_MATCH" .gitrun-ci/rustup
-          ci_cache_note cargo-registry "$REG_KEY" "$REG_MATCH" .gitrun-ci/cargo/registry
-          export PATH="$CARGO_HOME/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            ci_run "download rustup-init" ci_download https://sh.rustup.rs "$RUNNER_TEMP/rustup-init.sh"
-            export RUSTUP_INIT_SKIP_PATH_CHECK=yes
-            ci_run "install rustup" sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain none --no-modify-path
-          fi
-          args=(--profile minimal --no-self-update)
-          IFS=',' read -ra comps <<<"${RUST_COMPONENTS:-}"
-          for c in "${comps[@]}"; do if [ -n "$c" ]; then args+=(-c "$c"); fi; done
-          ci_run "rustup toolchain install $RUST_VERSION" rustup toolchain install "$RUST_VERSION" "${args[@]}"
-          rustup default "$RUST_VERSION" > /dev/null
-          if ls rust-toolchain rust-toolchain.toml >/dev/null 2>&1; then ci_note "rust-toolchain file found: RUSTUP_TOOLCHAIN=$RUST_VERSION overrides it in CI"; fi
-          rustc -vV
-          cargo --version
+        run: python3 scripts/ci/ci-workflow.py install-rust
       - &rust_tnote
         name: Report target cache
         env:
           TGT_KEY: ${{ steps.keys.outputs.target }}
           TGT_MATCH: ${{ steps.c_tgt.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_cache_note target "$TGT_KEY" "$TGT_MATCH" target
+        run: python3 scripts/ci/ci-workflow.py rust-cache-note
       - name: Lint
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          fmt_run() { cargo fmt --all -- --check 2>&1 | ci_awk_fmt; }
-          clippy_run() { ci_cargo_clippy --workspace --exclude gitrun-dashboard-tauri --exclude gitrun-recovery --exclude gitrun-management --all-targets --all-features --locked --message-format=json-diagnostic-rendered-ansi -- -D warnings | ci_cargo_json; }
-          doc_run() { ci_cargo_doc --workspace --exclude gitrun-dashboard-tauri --exclude gitrun-recovery --exclude gitrun-management --all-features --no-deps --locked --message-format=json-diagnostic-rendered-ansi | ci_cargo_json; }
-          rc=0
-          ci_run "cargo fmt --check" fmt_run || rc=1
-          ci_run "cargo clippy (-D warnings)" clippy_run || rc=1
-          ci_run "cargo doc --no-deps" doc_run || rc=1
-          ci_run "cargo clippy shared management backend (headless)" ci_cargo_clippy --locked -p gitrun-management --no-default-features --all-targets -- -D warnings || rc=1
-          ci_run "cargo doc shared management backend (headless)" ci_cargo_doc --locked -p gitrun-management --no-default-features --no-deps || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py rust-lint
       - &rust_prune
         name: Prune target cache
         id: prune
         if: success()
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          t="${CARGO_TARGET_DIR:-target}"
-          if [ ! -d "$t" ]; then echo "save=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          before="$(du -sm "$t" | cut -f1)"
-          find "$t" -maxdepth 3 -type d -name incremental -prune -exec rm -rf {} + 2>/dev/null || true
-          rm -rf "$t/doc" "$t/tmp" "$t"/*/bundle
-          # Preserve workspace artifacts and Cargo fingerprints across commits.
-          # Cargo validates source/dependency fingerprints and rebuilds anything stale;
-          # deleting every local crate forces all GitRun crates to recompile each job.
-          after="$(du -sm "$t" | cut -f1)"
-          echo "target cache pruned: ${before} MB → ${after} MB (limit ${TARGET_CACHE_MAX_MB} MB)"
-          echo "largest target cache directories after pruning:"
-          for dir in "$t"/*; do
-            [ -d "$dir" ] || continue
-            printf '  %s\n' "${dir#"$t"/}"
-            du -sm "$dir"/* 2>/dev/null | sort -nr | head -n 5 | awk '{ printf "    %s MB  %s\n", $1, $2 }'
-          done
-          { echo "- 🧹 target cache pruned: **${before} MB → ${after} MB**"; } | ci_sum
-          if [ "$after" -gt "$TARGET_CACHE_MAX_MB" ]; then
-            ci_warn "target cache is ${after} MB, above the ${TARGET_CACHE_MAX_MB} MB limit: it is NOT saved (raise TARGET_CACHE_MAX_MB or reduce build outputs)"
-            echo "save=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "save=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 scripts/ci/ci-workflow.py rust-cache-prune
       - &s_tc
         id: save_tc
         name: Save toolchain cache
@@ -1098,43 +617,7 @@ jobs:
           TGT_MATCH: ${{ steps.c_tgt.outputs.cache-matched-key }}
           TGT_PRIMARY: ${{ steps.c_tgt.outputs.cache-primary-key }}
           PRUNE_SAVE: ${{ steps.prune.outputs.save || 'unknown' }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          save_state() {
-            local outcome="$1" matched="$2" primary="$3" reason="$4"
-            case "$outcome" in
-              success) echo "saved" ;;
-              failure) echo "save failed (continue-on-error)" ;;
-              *)
-                if [ "$CACHE_WRITE_ALLOWED" != true ]; then
-                  echo "not saved (fork pull-request cache-write policy)"
-                elif [ -n "$matched" ] && [ "$matched" = "$primary" ]; then
-                  echo "not saved (exact cache already restored)"
-                elif [ "$reason" = over-budget ]; then
-                  echo "not saved (target cache exceeded size limit)"
-                elif [ "$reason" = prune-unavailable ]; then
-                  echo "not determined (target cache pruning did not complete)"
-                else
-                  echo "skipped (job did not reach cache save)"
-                fi
-                ;;
-            esac
-          }
-          {
-            echo "### Cache save activity"
-            echo
-            echo "| Cache | Save result |"
-            echo "|---|---|"
-            printf '| Toolchain | %s |\n' "$(save_state "$TC_OUTCOME" "$TC_MATCH" "$TC_PRIMARY" "")"
-            printf '| Cargo registry | %s |\n' "$(save_state "$REG_OUTCOME" "$REG_MATCH" "$REG_PRIMARY" "")"
-            case "$PRUNE_SAVE" in
-              false) prune_reason=over-budget ;;
-              true) prune_reason="" ;;
-              *) prune_reason=prune-unavailable ;;
-            esac
-            printf '| Target artifacts | %s |\n' "$(save_state "$TGT_OUTCOME" "$TGT_MATCH" "$TGT_PRIMARY" "$prune_reason")"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py rust-cache-save-report
       - *report
       - *job_result
       - *logs
@@ -1142,7 +625,7 @@ jobs:
   # ───────────────────────────────────────────── security-hardening gate ──
   security-hardening:
     name: Security hardening regression gate
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1161,15 +644,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Run security regression suites
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "Scheduler DockRegistry regression tests" cargo test --locked -p gitrun-scheduler dock_registry::tests || rc=1
-          ci_run "Scheduler VM regression tests" cargo test --locked -p gitrun-scheduler vm::tests || rc=1
-          ci_run "Scheduler VM resolution regression tests" cargo test --locked -p gitrun-scheduler vm_resolution::tests || rc=1
-          ci_run "GSR security tests" cargo test --locked -p gitrun-gsr || rc=1
-          ci_run "Vault security tests" cargo test --locked -p gitrun-vault || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py security-regression
       - name: Verify security-sensitive workflow invariants
         run: python3 scripts/ci/check-security-invariants.py
       - *rust_prune
@@ -1184,7 +659,7 @@ jobs:
   # ───────────────────────────────────────────── GSR watchdog lifecycle ──
   gsr-watchdog:
     name: GSR watchdog lifecycle and failure detection
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1203,13 +678,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Test watchdog and real process-exit recovery
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "GSR watchdog and security event tests" cargo test --locked -p gitrun-gsr || rc=1
-          ci_run "Build the packaged CLI entrypoint" cargo build --locked -p gitrun-cli --bin gitrun || rc=1
-          ci_run "Inject a real child-process exit into the GSR watchdog" bash scripts/test-runtime-contracts.sh target/debug/gitrun || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py watchdog-regression
       - *rust_prune
       - *s_tc
       - *s_reg
@@ -1222,7 +691,7 @@ jobs:
   # ───────────────────────────────────────────── runtime contract gate ──
   runtime-contracts:
     name: Runtime contracts and configuration integration
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1241,42 +710,9 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Run runtime and configuration contract tests
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "Example environment parses with the runtime loader" cargo test --locked -p gitrun-core example_env_file_parses_and_validates_with_runtime_loader || rc=1
-          ci_run "Example environment variables have runtime owners" cargo test --locked -p gitrun-core example_env_keys_have_runtime_consumers_or_explicit_external_owners || rc=1
-          ci_run "Setup-generated environment and service contracts" cargo test --locked -p gitrun-setup generated_bootstrap_env_parses_and_validates_with_runtime_loader || rc=1
-          ci_run "Setup installs the shared CLI, watchdog and Control Manager" cargo test --locked -p gitrun-setup installed_services_share_the_single_gitrun_binary_and_start_separate_watchdog || rc=1
-          ci_run "Partial dashboard repository settings use safe defaults" cargo test --locked -p gitrun-core dashboard_partial_repository_settings_deserialize_with_safe_defaults || rc=1
-          ci_run "Management backend build version follows version.txt" cargo test --locked -p gitrun-management --no-default-features management_build_version_matches_workspace_version_txt || rc=1
-          ci_run "Control Manager IPC validates requests and enforces confirmations" cargo test --locked -p gitrun-management --no-default-features backend::control_manager::tests -- --nocapture || rc=1
-          ci_run "Manage routes reads and writes through Control Manager IPC" cargo test --locked -p gitrun-cli control_manager_routing_tests -- --nocapture || rc=1
-          ci_run "CLI doctor reads protected configuration through Control Manager IPC" cargo test --locked -p gitrun-cli control_manager_cli_routing_tests -- --nocapture || rc=1
-
-          ci_run "Validate systemd unit syntax and service command alignment" python3 scripts/ci/check-systemd-units.py || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py runtime-contracts
       - name: Verify live GitDockRun mount namespace behavior
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          if ! command -v docker >/dev/null 2>&1 || [ ! -S /var/run/docker.sock ] || ! docker info >/dev/null 2>&1; then
-            ci_err "GitDockRun privileged mount integration test requires a usable local Docker daemon; refusing to report a skipped security gate as green."
-            exit 1
-          fi
-          if ! sudo -n true >/dev/null 2>&1; then
-            ci_err "GitDockRun privileged mount integration test requires passwordless sudo on the configured self-hosted runner; refusing to skip."
-            exit 1
-          fi
-          ci_run "Build scheduler mount integration test" cargo test --locked -p gitrun-scheduler --lib --no-run
-          test_bin="$(find "${CARGO_TARGET_DIR:-target}/debug/deps" -maxdepth 1 -type f -executable -name 'gitrun_scheduler-*' -print -quit)"
-          if [ -z "$test_bin" ]; then
-            ci_err "Could not locate the gitrun-scheduler unit test binary"
-            exit 1
-          fi
-          ci_run "Bind, read-only enforcement, and unmount in a live container namespace" \
-            sudo env GITRUN_ENABLE_PRIVILEGED_MOUNT_TESTS=1 "$test_bin" \
-              --exact api_service::mount_runtime_tests::privileged_mount_namespace_bind_unmount_smoke_test --nocapture
+        run: python3 scripts/ci/ci-workflow.py privileged-mount-test
       - *rust_prune
       - *s_tc
       - *s_reg
@@ -1289,7 +725,7 @@ jobs:
   # ───────────────────────────────────────── standalone systemd unit gate ──
   systemd-verify:
     name: systemd-analyze unit verification
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1308,7 +744,7 @@ jobs:
   # ─────────────────────────────── Linux product target build matrix ──
   platform-target-check:
     name: Server + updater · ${{ matrix.target }}
-    needs: [cargo-lock, rust-build]
+    needs: [cargo-lock, rust-build, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1348,72 +784,16 @@ jobs:
           TARGET_CACHE_PRIMARY: ${{ steps.target-cache.outputs.cache-primary-key }}
           TARGET_CACHE_MATCHED: ${{ steps.target-cache.outputs.cache-matched-key }}
           TARGET: ${{ matrix.target }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_cache_note "target-$TARGET" "$TARGET_CACHE_PRIMARY" "$TARGET_CACHE_MATCHED" .gitrun-cargo target
+        run: python3 scripts/ci/ci-workflow.py target-cache-note
       - name: Verify cross-build runtime
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          verify_cross_build_runtime() {
-            set -euo pipefail
-            command -v docker >/dev/null 2>&1
-            docker info >/dev/null
-            command -v file
-            command -v readelf
-          }
-          ci_run "Verify cross-build runtime" verify_cross_build_runtime
+        run: python3 scripts/ci/ci-workflow.py cross-runtime
       - name: Install pinned cross compiler
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          install_cross() {
-            set -euo pipefail
-            cargo install cross --locked --version 0.2.5
-            echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-          }
-          ci_run "Install cross 0.2.5" install_cross
+        run: python3 scripts/ci/ci-workflow.py install-cross
       - name: Build the complete headless server and updater for target
         env:
           TARGET: ${{ matrix.target }}
           CARGO_TERM_COLOR: always
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          build_target() {
-            set -euo pipefail
-            cross build --locked --release -p gitrun-cli --bin gitrun --target "$TARGET"
-            cross test --locked -p gitrun-updater --no-run --target "$TARGET"
-            cross check --locked -p gitrun-management --target "$TARGET"
-            binary="target/$TARGET/release/gitrun"
-            test -x "$binary"
-            file "$binary"
-            case "$TARGET" in
-              x86_64-unknown-linux-gnu)
-                test "$("$binary" --version --gitrun)" = "GitRun $(tr -d '[:space:]' < version.txt)"
-                ;;
-              aarch64-unknown-linux-gnu)
-                readelf -h "$binary" | grep -Fq 'AArch64'
-                readelf -l "$binary" | grep -Fq 'ld-linux-aarch64.so.1'
-                ;;
-              x86_64-unknown-linux-musl)
-                readelf -h "$binary" | grep -Fq 'Advanced Micro Devices X86-64'
-                # musl static PIE binaries may be reported as "static-pie linked"
-                # by file(1). The ABI-level invariant is that no PT_INTERP loader
-                # is requested; checking the ELF program headers is stable.
-                if readelf -lW "$binary" | grep -Fq ' INTERP '; then
-                  echo "musl binary unexpectedly requests a dynamic ELF interpreter" >&2
-                  exit 1
-                fi
-                ;;
-              aarch64-unknown-linux-musl)
-                readelf -h "$binary" | grep -Fq 'AArch64'
-                # A static musl executable must not declare a PT_INTERP loader.
-                if readelf -lW "$binary" | grep -Fq ' INTERP '; then
-                  echo "musl binary unexpectedly requests a dynamic ELF interpreter" >&2
-                  exit 1
-                fi
-                ;;
-            esac
-          }
-          ci_run "Build and validate server + updater ($TARGET)" build_target
+        run: python3 scripts/ci/ci-workflow.py cross-build
       - name: Upload server executable for package certification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -1436,15 +816,7 @@ jobs:
         env:
           CACHE_SAVE_OUTCOME: ${{ steps.target-cache-save.outcome || 'skipped' }}
           TARGET: ${{ matrix.target }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          {
-            echo "### Target cache save"
-            echo
-            printf -- '- Target: `%s`\n' "$TARGET"
-            printf -- '- Save action result: `%s`\n' "$CACHE_SAVE_OUTCOME"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py target-cache-save-report
       - *report
       - *job_result
       - *logs
@@ -1452,7 +824,7 @@ jobs:
   # ───────────────────────────────────────────── Linux platform contracts ──
   release-package-certification:
     name: Release Server package certification · ${{ matrix.target }}
-    needs: [cargo-lock, rust-lint, platform-target-check]
+    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1480,15 +852,7 @@ jobs:
       - *boot
       - name: Set package version
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
+        run: python3 scripts/ci/ci-workflow.py set-version
       - name: Download target executable built by CI
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -1496,16 +860,9 @@ jobs:
           path: canonical
       - name: Restore canonical binary permissions and target name
         shell: bash
-        run: |
-          set -euo pipefail
-          test -s canonical/gitrun
-          chmod 0755 canonical/gitrun
-          mv canonical/gitrun "canonical/gitrun-$TARGET"
+        run: python3 scripts/ci/ci-workflow.py restore-canonical
       - name: Synchronize Markdown source-version markers
-        run: |
-          set -euo pipefail
-          python3 scripts/sync-markdown-version.py --version "$VERSION_NUMBER"
-          python3 scripts/sync-markdown-version.py --check --version "$VERSION_NUMBER"
+        run: python3 scripts/ci/ci-workflow.py sync-markdown
       - name: Set up pinned Go toolchain for nFPM
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -1514,254 +871,10 @@ jobs:
           cache: false
       - name: Create TAR.ZST, DEB, RPM, APK, Arch and XBPS packages
         shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/server-packages"
-          stage="$RUNNER_TEMP/server-stage"
-          binary="$GITHUB_WORKSPACE/canonical/gitrun-$TARGET"
-          rm -rf "$out" "$stage"
-          mkdir -p "$out" "$stage/usr/bin" "$stage/usr/share/gitrun" "$stage/usr/share/doc/gitrun"
-          test -x "$binary"
-          install -m 0755 "$binary" "$stage/usr/bin/gitrun"
-          install -m 0644 version.txt "$stage/usr/share/gitrun/version.txt"
-          install -m 0644 LICENSE README.md config/config.example.env "$stage/usr/share/doc/gitrun/"
-          tar -C "$stage" -czf "$out/GitRun-Server-$VERSION-$TARGET-server.tar.gz" .
-          tar --zstd -C "$stage" -cf "$out/GitRun-Server-$VERSION-$TARGET-server.tar.zst" .
-          package_stage="$RUNNER_TEMP/package-stage"
-          rm -rf "$package_stage"
-          cp -a "$stage" "$package_stage"
-          unit_contents=""
-          init_contents=""
-          # GNU packages carry systemd units. Alpine APK ships OpenRC definitions;
-          # Void XBPS ships runit definitions. GitRun setup owns enable/start and
-          # creates only the runit supervision links after runtime configuration.
-          if [[ "$TARGET" == *-gnu ]]; then
-            mkdir -p "$package_stage/usr/lib/systemd/system"
-            for unit in gitrun.service gitrun-gsr.service gitrun-control.service; do
-              sed 's#/usr/local/bin/gitrun#/usr/bin/gitrun#g' "systemd/$unit" > "$package_stage/usr/lib/systemd/system/$unit"
-            done
-            grep -Fq 'ExecStart=/usr/bin/gitrun scheduler' "$package_stage/usr/lib/systemd/system/gitrun.service"
-            grep -Fq 'ExecStart=/usr/bin/gitrun gsr-watchdog' "$package_stage/usr/lib/systemd/system/gitrun-gsr.service"
-            grep -Fq 'ExecStart=/usr/bin/gitrun control-manager' "$package_stage/usr/lib/systemd/system/gitrun-control.service"
-            unit_contents="$(cat <<YAML
-            - src: $package_stage/usr/lib/systemd/system/gitrun.service
-              dst: /usr/lib/systemd/system/gitrun.service
-            - src: $package_stage/usr/lib/systemd/system/gitrun-gsr.service
-              dst: /usr/lib/systemd/system/gitrun-gsr.service
-            - src: $package_stage/usr/lib/systemd/system/gitrun-control.service
-              dst: /usr/lib/systemd/system/gitrun-control.service
-          YAML
-          )"
-          elif [[ "$TARGET" == *-musl ]]; then
-            mkdir -p "$package_stage/etc/init.d" "$package_stage/usr/libexec/gitrun"
-            install -m 0755 packaging/gitrun-service "$package_stage/usr/libexec/gitrun/gitrun-service"
-            install -m 0755 packaging/openrc/gitrun "$package_stage/etc/init.d/gitrun"
-            install -m 0755 packaging/openrc/gitrun-gsr "$package_stage/etc/init.d/gitrun-gsr"
-            init_contents="$(cat <<YAML
-            - src: $package_stage/usr/libexec/gitrun/gitrun-service
-              dst: /usr/libexec/gitrun/gitrun-service
-              file_info:
-                mode: 0755
-            - src: $package_stage/etc/init.d/gitrun
-              dst: /etc/init.d/gitrun
-              file_info:
-                mode: 0755
-            - src: $package_stage/etc/init.d/gitrun-gsr
-              dst: /etc/init.d/gitrun-gsr
-              file_info:
-                mode: 0755
-          YAML
-          )"
-          fi
-
-          case "$TARGET" in
-            x86_64-unknown-linux-gnu) arch=amd64; formats="deb rpm archlinux"; xbps_arch=x86_64; xbps_dep=glibc; base_dep=libc6; cpu=x86_64 ;;
-            aarch64-unknown-linux-gnu) arch=arm64; formats="deb rpm archlinux"; xbps_arch=aarch64; xbps_dep=glibc; base_dep=libc6; cpu=aarch64 ;;
-            x86_64-unknown-linux-musl) arch=amd64; formats="apk"; xbps_arch=x86_64-musl; xbps_dep=musl; base_dep=musl; cpu=x86_64-musl ;;
-            aarch64-unknown-linux-musl) arch=arm64; formats="apk"; xbps_arch=aarch64-musl; xbps_dep=musl; base_dep=musl; cpu=aarch64-musl ;;
-            *) echo "Unsupported package target: $TARGET" >&2; exit 1 ;;
-          esac
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt rpm zstd
-          command -v go >/dev/null
-          GOBIN="$RUNNER_TEMP/bin" go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
-          export PATH="$RUNNER_TEMP/bin:$PATH"
-          cat > "$RUNNER_TEMP/nfpm.yaml" <<NFPM
-          name: gitrun-server
-          arch: $arch
-          platform: linux
-          version: $VERSION_NUMBER
-          maintainer: Vider06
-          description: GitRun headless server, scheduler, runner manager and recovery CLI
-          license: Apache-2.0
-          contents:
-            - src: $package_stage/usr/bin/gitrun
-              dst: /usr/bin/gitrun
-            - src: $package_stage/usr/share/gitrun/version.txt
-              dst: /usr/share/gitrun/version.txt
-            - src: $package_stage/usr/share/doc/gitrun/LICENSE
-              dst: /usr/share/doc/gitrun/LICENSE
-            - src: $package_stage/usr/share/doc/gitrun/README.md
-              dst: /usr/share/doc/gitrun/README.md
-            - src: $package_stage/usr/share/doc/gitrun/config.example.env
-              dst: /usr/share/doc/gitrun/config.example.env
-          $unit_contents
-          $init_contents
-          depends: [$base_dep]
-          # nFPM's generic preremove hook maps to APK pre-deinstall.
-          scripts:
-            preremove: packaging/apk-pre-remove
-          # APK lifecycle scripts use nFPM's dedicated top-level APK section.
-          apk:
-            scripts:
-              postupgrade: packaging/apk-post-upgrade
-          overrides:
-            deb:
-              depends: [libc6, policykit-1]
-              conflicts: [gitrun]
-              replaces: [gitrun]
-              # Debian maintainer scripts use dpkg-specific arguments.
-              # Keep them in the Debian override, not the Deb-only metadata block.
-              scripts:
-                postinstall: packaging/gitrun-postinst
-                preremove: packaging/gitrun-prerm
-            rpm:
-              depends: [glibc, polkit]
-            apk:
-              depends: [musl]
-            archlinux:
-              depends: [glibc, polkit]
-          NFPM
-          for format in $formats; do
-            nfpm package --config "$RUNNER_TEMP/nfpm.yaml" --packager "$format" --target "$out"
-            case "$format" in
-              deb) ext=deb; suffix=deb ;;
-              rpm) ext=rpm; suffix=rpm ;;
-              apk) ext=apk; suffix=apk ;;
-              archlinux) ext=pkg.tar.zst; suffix=arch ;;
-            esac
-            produced="$(find "$out" -maxdepth 1 -type f -name "gitrun*.$ext" -print -quit)"
-            test -n "$produced"
-            if [[ "$format" == "apk" ]]; then
-              apk_contents="$(tar -tzf "$produced")"
-              for required in \
-                usr/libexec/gitrun/gitrun-service \
-                etc/init.d/gitrun etc/init.d/gitrun-gsr; do
-                grep -Fqx "$required" <<< "$apk_contents" || {
-                  echo "APK package is missing OpenRC resource: $required" >&2
-                  exit 1
-                }
-              done
-              grep -Eq '(^|/)\.pre-deinstall$' <<< "$apk_contents" || {
-                echo "APK package is missing its pre-deinstall service cleanup hook" >&2
-                exit 1
-              }
-              grep -Eq '(^|/)\.post-upgrade$' <<< "$apk_contents" || {
-                echo "APK package is missing its post-upgrade service restart hook" >&2
-                exit 1
-              }
-              if grep -Eq '(^|/)(etc|usr/lib)/systemd/' <<< "$apk_contents"; then
-                echo "APK package must contain OpenRC resources, not systemd units" >&2
-                exit 1
-              fi
-            fi
-            mv "$produced" "$out/GitRun-Server-$VERSION-linux-$cpu-$suffix.$ext"
-          done
-
-          # XBPS is used by Void Linux, whose default init system is runit.
-          # Build its archive from the neutral stage, never the systemd-enabled
-          # package stage shared by DEB, RPM and Arch.
-          xbps_stage="$RUNNER_TEMP/xbps-stage"
-          rm -rf "$xbps_stage"
-          cp -a "$stage" "$xbps_stage"
-          mkdir -p "$xbps_stage/usr/libexec/gitrun" \
-            "$xbps_stage/etc/sv/gitrun/log" "$xbps_stage/etc/sv/gitrun-gsr/log"
-          install -m 0755 packaging/gitrun-service "$xbps_stage/usr/libexec/gitrun/gitrun-service"
-          install -m 0755 packaging/xbps/INSTALL "$xbps_stage/INSTALL"
-          install -m 0755 packaging/xbps/REMOVE "$xbps_stage/REMOVE"
-          install -m 0755 packaging/runit/gitrun/run "$xbps_stage/etc/sv/gitrun/run"
-          install -m 0755 packaging/runit/gitrun/log/run "$xbps_stage/etc/sv/gitrun/log/run"
-          install -m 0755 packaging/runit/gitrun-gsr/run "$xbps_stage/etc/sv/gitrun-gsr/run"
-          install -m 0755 packaging/runit/gitrun-gsr/log/run "$xbps_stage/etc/sv/gitrun-gsr/log/run"
-          xbps_root="$RUNNER_TEMP/xbps"
-          mkdir -p "$xbps_root"
-          curl --fail --silent --show-error --location \
-            "https://repo-default.voidlinux.org/static/xbps-static-latest.${XBPS_STATIC_ARCH}-musl.tar.xz" \
-            -o "$RUNNER_TEMP/xbps-static.tar.xz"
-          tar -xJf "$RUNNER_TEMP/xbps-static.tar.xz" -C "$xbps_root"
-          xbps_create="$xbps_root/usr/bin/xbps-create"
-          xbps_rindex="$xbps_root/usr/bin/xbps-rindex"
-          xbps_query="$xbps_root/usr/bin/xbps-query"
-          test -x "$xbps_create" && test -x "$xbps_rindex" && test -x "$xbps_query"
-          python3 scripts/ci/build-xbps-server-package.py \
-            --output "$out" \
-            --stage "$xbps_stage" \
-            --repository "$RUNNER_TEMP/xbps-repository" \
-            --create "$xbps_create" \
-            --rindex "$xbps_rindex" \
-            --query "$xbps_query" \
-            --architecture "$xbps_arch" \
-            --dependency "$xbps_dep" \
-            --package-id "gitrun-server-${VERSION_NUMBER}_1" \
-            --version "$VERSION" \
-            --cpu "$cpu" \
-            --install-hook packaging/xbps/INSTALL \
-            --remove-hook packaging/xbps/REMOVE
-
+        run: python3 scripts/ci/ci-packaging.py server-build
       - name: Audit every Server package output
         shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/server-packages"
-          case "$TARGET" in
-            x86_64-unknown-linux-gnu) cpu=x86_64 ;;
-            aarch64-unknown-linux-gnu) cpu=aarch64 ;;
-            x86_64-unknown-linux-musl) cpu=x86_64-musl ;;
-            aarch64-unknown-linux-musl) cpu=aarch64-musl ;;
-            *) echo "Unsupported target architecture: $TARGET" >&2; exit 1 ;;
-          esac
-          test -s "$out/GitRun-Server-$VERSION-$TARGET-server.tar.gz"
-          test -s "$out/GitRun-Server-$VERSION-$TARGET-server.tar.zst"
-          gzip_listing="$RUNNER_TEMP/gitrun-server-gzip-listing.txt"
-          tar -tzf "$out/GitRun-Server-$VERSION-$TARGET-server.tar.gz" > "$gzip_listing"
-          grep -Fq 'usr/bin/gitrun' "$gzip_listing"
-          zstd_listing="$RUNNER_TEMP/gitrun-server-zstd-listing.txt"
-          tar --zstd -tf "$out/GitRun-Server-$VERSION-$TARGET-server.tar.zst" > "$zstd_listing"
-          grep -Fq 'usr/bin/gitrun' "$zstd_listing"
-          test -s "$out/GitRun-Server-$VERSION-linux-$cpu-xbps.xbps"
-          if [[ "$TARGET" == *-gnu ]]; then
-            deb="$out/GitRun-Server-$VERSION-linux-$cpu-deb.deb"
-            rpm_file="$out/GitRun-Server-$VERSION-linux-$cpu-rpm.rpm"
-            arch="$out/GitRun-Server-$VERSION-linux-$cpu-arch.pkg.tar.zst"
-            test "$(dpkg-deb -f "$deb" Package)" = gitrun-server
-            test "$(dpkg-deb -f "$deb" Version)" = "$VERSION_NUMBER"
-            test "$(dpkg-deb -f "$deb" Conflicts)" = gitrun
-            test "$(dpkg-deb -f "$deb" Replaces)" = gitrun
-            rpm -qp --queryformat '%{NAME} %{VERSION}' "$rpm_file" | grep -Fx "gitrun-server $VERSION_NUMBER"
-            rpm_files="$(rpm -qpl "$rpm_file")"
-            grep -Fxq /usr/bin/gitrun <<< "$rpm_files"
-            arch_info="$(tar --zstd -xOf "$arch" .PKGINFO)"
-            grep -Fq 'pkgname = gitrun-server' <<< "$arch_info"
-            grep -Fq "pkgver = ${VERSION_NUMBER}-1" <<< "$arch_info"
-            arch_files="$(tar --zstd -tf "$arch")"
-            grep -Fq 'usr/bin/gitrun' <<< "$arch_files"
-            grep -Fq 'usr/lib/systemd/system/gitrun.service' <<< "$arch_files"
-          else
-            apk="$out/GitRun-Server-$VERSION-linux-$cpu-apk.apk"
-            apk_contents="$(tar -tzf "$apk")"
-            grep -Fq '.PKGINFO' <<< "$apk_contents"
-            apk_info="$(tar -xOzf "$apk" .PKGINFO)"
-            grep -Fq 'pkgname = gitrun-server' <<< "$apk_info"
-            grep -Eq "^pkgver = ${VERSION_NUMBER}([.-]|$)" <<< "$apk_info"
-            grep -Fq 'etc/init.d/gitrun' <<< "$apk_contents"
-            grep -Fq 'etc/init.d/gitrun-gsr' <<< "$apk_contents"
-          fi
-          xbps="$out/GitRun-Server-$VERSION-linux-$cpu-xbps.xbps"
-          xbps_listing="$RUNNER_TEMP/gitrun-xbps-package-listing.txt"
-          tar -tf "$xbps" > "$xbps_listing"
-          grep -Fxq './usr/bin/gitrun' "$xbps_listing"
-          sha256sum "$out"/* > "$out/SHA256SUMS"
-          echo "Audited every generated Server package for $TARGET."
+        run: python3 scripts/ci/ci-packaging.py server-audit
       - name: Upload immutable target packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -1776,7 +889,7 @@ jobs:
 
   migration-package-certification:
     name: Conditional legacy migration package certification
-    needs: [cargo-lock, rust-lint, platform-target-check]
+    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1795,20 +908,7 @@ jobs:
         env:
           MIGRATION_RELEASE_ENABLED: ${{ vars.GITRUN_ENABLE_MIGRATION_RELEASE }}
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
-          if [ "$VERSION" = v1.9.1 ] && [ "$MIGRATION_RELEASE_ENABLED" = "true" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Migration package not applicable to $VERSION."
-          fi
+        run: python3 scripts/ci/ci-workflow.py detect-migration-release
       - name: Download new Server binary
         if: steps.migration.outputs.enabled == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -1817,85 +917,14 @@ jobs:
           path: canonical
       - name: Restore canonical binary permissions
         if: steps.migration.outputs.enabled == 'true'
-        run: |
-          set -euo pipefail
-          chmod 0755 canonical/gitrun
-          mv canonical/gitrun canonical/gitrun-x86_64-unknown-linux-gnu
+        run: python3 scripts/ci/ci-workflow.py restore-canonical
       - name: Checkout exact 1.8.23 packaging contract
         if: steps.migration.outputs.enabled == 'true'
-        run: git clone --quiet --depth 1 --branch v1.8.23 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/gitrun-v1.8.23-packaging"
+        run: python3 scripts/ci/ci-packaging.py migration-checkout
       - name: Assemble legacy-layout migration package
         if: steps.migration.outputs.enabled == 'true'
         shell: bash
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt dpkg-dev imagemagick
-          test "$VERSION" = v1.9.1
-          binary="$GITHUB_WORKSPACE/canonical/gitrun-x86_64-unknown-linux-gnu"
-          test -x "$binary"
-          root="$RUNNER_TEMP/legacy-deb-root"
-          out="$RUNNER_TEMP/migration-package"
-          rm -rf "$root" "$out"
-          mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/libexec/gitrun" \
-            "$root/usr/share/gitrun" "$root/usr/share/doc/gitrun" "$root/usr/share/applications" "$out"
-          cat > "$root/DEBIAN/control" <<CONTROL
-          Package: gitrun
-          Version: $VERSION_NUMBER
-          Section: devel
-          Priority: optional
-          Architecture: amd64
-          Maintainer: Vider06
-          Description: GitRun self-hosted GitHub Actions runner manager
-           One-time migration package for existing GitRun 1.8.23 installations.
-          CONTROL
-          install -m 0755 "$binary" "$root/usr/bin/gitrun"
-          install -m 0755 "$RUNNER_TEMP/gitrun-v1.8.23-packaging/scripts/reinstall-latest.sh" "$root/usr/libexec/gitrun/reinstall-latest.sh"
-          install -m 0755 "$RUNNER_TEMP/gitrun-v1.8.23-packaging/scripts/uninstall.sh" "$root/usr/libexec/gitrun/uninstall.sh"
-          install -m 0755 packaging/gitrun-migration-prerm "$root/DEBIAN/prerm"
-          install -m 0755 "$RUNNER_TEMP/gitrun-v1.8.23-packaging/packaging/gitrun-postinst" "$root/DEBIAN/postinst"
-          sh -n "$root/DEBIAN/prerm"
-          sh -n "$root/DEBIAN/postinst"
-          install -m 0644 version.txt "$root/usr/share/gitrun/version.txt"
-          install -m 0644 LICENSE "$root/usr/share/doc/gitrun/LICENSE"
-          install -m 0644 README.md "$root/usr/share/doc/gitrun/README.md"
-          install -m 0644 config/config.example.env "$root/usr/share/doc/gitrun/config.example.env"
-          install -m 0644 "$RUNNER_TEMP/gitrun-v1.8.23-packaging/packaging/gitrun.desktop" "$root/usr/share/applications/gitrun.desktop"
-          for size in 32 64 128 256 512; do
-            source="$RUNNER_TEMP/gitrun-v1.8.23-packaging/assets/gitrun-icon-$size.png"
-            destination="$root/usr/share/icons/hicolor/${size}x${size}/apps/gitrun.png"
-            test -s "$source"
-            mkdir -p "$(dirname "$destination")"
-            convert "$source" -alpha on -define png:color-type=6 "PNG32:$destination"
-          done
-          artifact="GitRun-$VERSION-linux-x86_64-deb.deb"
-          dpkg-deb --build --root-owner-group "$root" "$out/$artifact" >/dev/null
-          test "$(dpkg-deb -f "$out/$artifact" Package)" = gitrun
-          test "$(dpkg-deb -f "$out/$artifact" Version)" = "$VERSION_NUMBER"
-          control_inspect="$RUNNER_TEMP/migration-control-inspect"
-          dpkg-deb -e "$out/$artifact" "$control_inspect"
-          sh -n "$control_inspect/prerm"
-          grep -Fq 'in-favour' "$control_inspect/prerm"
-          grep -Fq 'gitrun-server' "$control_inspect/prerm"
-          mock_bin="$RUNNER_TEMP/migration-prerm-mock"
-          mock_log="$RUNNER_TEMP/migration-prerm-systemctl.log"
-          mkdir -p "$mock_bin"
-          cat > "$mock_bin/systemctl" <<'MOCK'
-          #!/bin/sh
-          printf '%s\n' "$*" >> "$GITRUN_MIGRATION_SYSTEMCTL_LOG"
-          MOCK
-          chmod 0755 "$mock_bin/systemctl"
-          : > "$mock_log"
-          PATH="$mock_bin:$PATH" GITRUN_MIGRATION_SYSTEMCTL_LOG="$mock_log" \
-            "$control_inspect/prerm" remove in-favour gitrun-server "$VERSION_NUMBER"
-          test ! -s "$mock_log"
-          PATH="$mock_bin:$PATH" GITRUN_MIGRATION_SYSTEMCTL_LOG="$mock_log" \
-            "$control_inspect/prerm" remove
-          grep -Fq 'disable --now gitrun-gsr.service gitrun.service' "$mock_log"
-          dpkg-deb -x "$out/$artifact" "$RUNNER_TEMP/legacy-package-inspect"
-          test -x "$RUNNER_TEMP/legacy-package-inspect/usr/bin/gitrun"
-          test -x "$RUNNER_TEMP/legacy-package-inspect/usr/libexec/gitrun/reinstall-latest.sh"
-          sha256sum "$out/$artifact" > "$out/SHA256SUMS"
+        run: python3 scripts/ci/ci-packaging.py migration-build
       - name: Upload legacy migration package
         if: steps.migration.outputs.enabled == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -1912,7 +941,7 @@ jobs:
 
   release-dashboard-package-certification:
     name: Release Desktop GNU package certification · ${{ matrix.arch }}
-    needs: [tauri, tauri-arm64]
+    needs: [tauri, tauri-arm64, python-quality, workflows]
     if: ${{ needs.tauri.result == 'success' && needs.tauri-arm64.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1935,15 +964,7 @@ jobs:
       - *boot
       - name: Set package version
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
+        run: python3 scripts/ci/ci-workflow.py set-version
       - name: Download x86_64 Dashboard build
         if: matrix.arch == 'x86_64'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -1958,32 +979,9 @@ jobs:
           path: dashboard-input
       - name: Stage Dashboard AppImage
         shell: bash
-        run: |
-          set -euo pipefail
-          appimage="$(find dashboard-input -type f -name '*.AppImage' -print -quit)"
-          test -n "$appimage"
-          test -s "$appimage"
-          file "$appimage"
-          stage="$RUNNER_TEMP/dashboard-stage"
-          out="$RUNNER_TEMP/dashboard-package"
-          rm -rf "$stage" "$out"
-          mkdir -p "$stage/opt/gitrun-desktop" "$stage/usr/share/applications" "$out"
-          install -m 0755 "$appimage" "$stage/opt/gitrun-desktop/GitRun.AppImage"
-           install -m 0755 "$appimage" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH.AppImage"
-          cat > "$stage/usr/share/applications/gitrun-desktop.desktop" <<'DESKTOP'
-          [Desktop Entry]
-          Type=Application
-          Name=GitRun Desktop
-          Comment=GitRun desktop management interface
-          Exec=/opt/gitrun-desktop/GitRun.AppImage
-          Terminal=false
-          Categories=Development;System;
-          DESKTOP
+        run: python3 scripts/ci/ci-packaging.py dashboard-stage
       - name: Install package inspection tools
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt rpm zstd
+        run: python3 scripts/ci/ci-workflow.py package-inspection-tools
       - name: Set up pinned Go toolchain for nFPM
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -1992,57 +990,7 @@ jobs:
           cache: false
       - name: Create independent Dashboard DEB, RPM and Arch packages
         shell: bash
-        run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/dashboard-stage"
-          out="$RUNNER_TEMP/dashboard-package"
-          GOBIN="$RUNNER_TEMP/bin" go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
-          export PATH="$RUNNER_TEMP/bin:$PATH"
-          cat > "$RUNNER_TEMP/dashboard-nfpm.yaml" <<NFPM
-          name: gitrun-desktop
-          arch: $PACKAGE_ARCH
-          platform: linux
-          version: $VERSION_NUMBER
-          maintainer: Vider06
-          description: GitRun Tauri Dashboard, independently installable from the server
-          license: Apache-2.0
-          depends: [libwebkit2gtk-4.1-0, policykit-1]
-          overrides:
-            rpm:
-              depends: ["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)", polkit]
-            archlinux:
-              depends: [webkit2gtk-4.1, polkit]
-          contents:
-            - src: $stage/opt/gitrun-desktop/GitRun.AppImage
-              dst: /opt/gitrun-desktop/GitRun.AppImage
-              file_info:
-                mode: 0755
-            - src: $stage/usr/share/applications/gitrun-desktop.desktop
-              dst: /usr/share/applications/gitrun-desktop.desktop
-          NFPM
-          config="$RUNNER_TEMP/dashboard-nfpm.yaml"
-          nfpm package --config "$config" --packager deb --target "$out"
-          deb="$(find "$out" -maxdepth 1 -type f -name 'gitrun-desktop_*.deb' -print -quit)"
-          test -n "$deb"
-          mv "$deb" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-deb.deb"
-          test "$(dpkg-deb -f "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-deb.deb" Package)" = gitrun-desktop
-          test "$(dpkg-deb -f "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-deb.deb" Version)" = "$VERSION_NUMBER"
-          nfpm package --config "$config" --packager rpm --target "$out"
-          rpm_file="$(find "$out" -maxdepth 1 -type f -name 'gitrun-desktop-*.rpm' -print -quit)"
-          test -n "$rpm_file"
-          mv "$rpm_file" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-rpm.rpm"
-          test "$(rpm -qp --queryformat '%{NAME}' "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-rpm.rpm")" = gitrun-desktop
-          rpm_requires="$(rpm -qp --requires "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-rpm.rpm")"
-          grep -Fq webkit2gtk4.1 <<< "$rpm_requires"
-          grep -Fq libwebkit2gtk-4_1-0 <<< "$rpm_requires"
-          nfpm package --config "$config" --packager archlinux --target "$out"
-          arch="$(find "$out" -maxdepth 1 -type f -name 'gitrun-desktop-*.pkg.tar.zst' -print -quit)"
-          test -n "$arch"
-          mv "$arch" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-archlinux.pkg.tar.zst"
-          arch_info="$(tar --zstd -xOf "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-archlinux.pkg.tar.zst" .PKGINFO)"
-          grep -Fq 'pkgname = gitrun-desktop' <<< "$arch_info"
-          grep -Fq 'depend = webkit2gtk-4.1' <<< "$arch_info"
-          sha256sum "$out"/* > "$out/SHA256SUMS"
+        run: python3 scripts/ci/ci-packaging.py dashboard-gnu-packages
       - name: Upload certified GNU Desktop packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -2057,7 +1005,7 @@ jobs:
 
   release-dashboard-musl-build-certification:
     name: Release Desktop musl build certification · ${{ matrix.target }}
-    needs: [cargo-lock, rust-lint, frontend]
+    needs: [cargo-lock, rust-lint, frontend, python-quality, workflows]
     if: ${{ needs.cargo-lock.outputs.tauri == 'true' && needs.rust-lint.result == 'success' && needs.frontend.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -2100,15 +1048,7 @@ jobs:
       - *boot
       - name: Set Dashboard package version
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
+        run: python3 scripts/ci/ci-workflow.py set-version
       - name: Restore musl Dashboard Cargo and npm caches
         if: matrix.kind == 'musl'
         id: dashboard-cache-musl
@@ -2125,86 +1065,7 @@ jobs:
         if: matrix.kind == 'musl'
         env:
           DOCKER_PLATFORM: ${{ matrix.docker_platform }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR" "$NPM_CONFIG_CACHE"
-          docker run --rm --pull=always --platform "$DOCKER_PLATFORM" \
-            -e VERSION_NUMBER="$VERSION_NUMBER" \
-            -e TARGET="$TARGET" \
-            -e RUST_VERSION="$RUST_VERSION" \
-            -e MUSL_DISTRO="$MUSL_DISTRO" \
-            -e RUSTFLAGS="-C target-feature=-crt-static" \
-            -e CARGO_HOME=/workspace/.gitrun-cargo \
-            -e CARGO_TARGET_DIR=/workspace/target \
-            -e CARGO_INCREMENTAL=0 \
-            -e NPM_CONFIG_CACHE=/workspace/.gitrun-npm-cache \
-            -v "$GITHUB_WORKSPACE:/workspace" \
-            -w /workspace/crates/gitrun-dashboard-tauri \
-            "$CONTAINER_IMAGE" sh -ec '
-              if [ "$MUSL_DISTRO" = "alpine" ]; then
-                apk add --no-cache build-base pkgconf nodejs npm curl wget file openssl-dev \
-                  webkit2gtk-4.1-dev libayatana-appindicator-dev librsvg font-dejavu imagemagick \
-                  openssl-libs-static cairo-static harfbuzz-static glib-static wayland-static zlib-static
-              else
-                xbps-install -Suy
-                xbps-install -y base-devel pkg-config nodejs curl ca-certificates file ImageMagick \
-                  libwebkit2gtk41-devel libayatana-appindicator-devel librsvg-devel gtk+3-devel \
-                  openssl-devel cairo-devel harfbuzz-devel glib-devel wayland-devel zlib-devel
-                export RUSTUP_HOME=/workspace/.gitrun-cargo/rustup
-                curl --fail --silent --show-error --location \
-                  "https://static.rust-lang.org/rustup/dist/${TARGET}/rustup-init" \
-                  -o /tmp/rustup-init
-                chmod 0755 /tmp/rustup-init
-                /tmp/rustup-init -y --no-modify-path --profile minimal \
-                  --default-toolchain "$RUST_VERSION" --default-host "$TARGET"
-                . "$CARGO_HOME/env"
-              fi
-              if [ "$MUSL_DISTRO" = "alpine" ]; then
-                # The pinned rust:1.99.0-alpine image already contains its matching
-                # toolchain under /usr/local/rustup; do not shadow it with an empty cache.
-                export RUSTUP_HOME=/usr/local/rustup
-              fi
-              test "$(rustc -vV | sed -n "s/^host: //p")" = "$TARGET"
-              rustc --version | grep -Fq "rustc $RUST_VERSION "
-              pkg-config --exists gtk+-3.0 webkit2gtk-4.1 ayatana-appindicator3-0.1
-              node --version
-              npm --version
-              node --input-type=module - "$VERSION_NUMBER" <<NODE
-          import fs from "node:fs";
-          const version = process.argv[2];
-          for (const file of ["package.json", "src-tauri/tauri.conf.json"]) {
-            const value = JSON.parse(fs.readFileSync(file, "utf8"));
-            value.version = version;
-            fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\\n");
-          }
-          const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
-          lock.version = version;
-          lock.packages[""].version = version;
-          fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\\n");
-          NODE
-              npm ci
-              for icon in src-tauri/icons/*.png; do
-                [ -f "$icon" ] || continue
-                tmp="$(mktemp)"
-                convert "$icon" -alpha on -define png:color-type=6 "PNG32:$tmp"
-                mv "$tmp" "$icon"
-              done
-              npm run tauri build -- --ci --no-bundle
-              binary=/workspace/target/release/gitrun-dashboard-tauri
-              test -s "$binary"
-              ldd "$binary" > /tmp/gitrun-dashboard-ldd.txt
-              if grep -Fq "not found" /tmp/gitrun-dashboard-ldd.txt; then
-                cat /tmp/gitrun-dashboard-ldd.txt >&2
-                exit 1
-              fi
-            '
-          # The container installs distro packages as root and writes to bind-mounted caches.
-          # Return cache ownership to the hosted runner before actions/cache/save reads them.
-          sudo chown -R "$(id -u):$(id -g)" "$CARGO_HOME" "$CARGO_TARGET_DIR" "$NPM_CONFIG_CACHE"
-          out="$RUNNER_TEMP/dashboard-musl-canonical"
-          rm -rf "$out"
-          mkdir -p "$out"
-          install -m 0755 "$GITHUB_WORKSPACE/target/release/gitrun-dashboard-tauri" "$out/GitRun-Desktop-$VERSION-$TARGET.bin"
+        run: python3 scripts/ci/ci-packaging.py dashboard-musl-build
       - name: Upload independent musl Dashboard executable
         if: matrix.kind == 'musl'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2230,7 +1091,7 @@ jobs:
 
   release-dashboard-musl-package-certification:
     name: Release Desktop musl package certification · ${{ matrix.arch }}
-    needs: [release-dashboard-musl-build-certification]
+    needs: [release-dashboard-musl-build-certification, python-quality, workflows]
     if: ${{ needs.release-dashboard-musl-build-certification.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2266,15 +1127,7 @@ jobs:
       - *boot
       - name: Set Dashboard package version
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          VERSION="v$VERSION_NUMBER"
-          {
-            echo "VERSION_NUMBER=$VERSION_NUMBER"
-            echo "VERSION=$VERSION"
-          } >> "$GITHUB_ENV"
+        run: python3 scripts/ci/ci-workflow.py set-version
       - name: Download musl Dashboard executable
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -2290,83 +1143,7 @@ jobs:
       - name: Build musl APK and XBPS packages
         if: matrix.kind == 'musl'
         shell: bash
-        run: |
-          set -euo pipefail
-          binary="$GITHUB_WORKSPACE/canonical/GitRun-Desktop-$VERSION-$TARGET.bin"
-          test -s "$binary"
-          stage="$RUNNER_TEMP/dashboard-musl-stage"
-          out="$RUNNER_TEMP/dashboard-package"
-          rm -rf "$stage" "$out"
-          mkdir -p "$stage/usr/bin" "$stage/usr/share/applications" "$out"
-          install -m 0755 "$binary" "$stage/usr/bin/gitrun-desktop"
-          cat > "$stage/usr/share/applications/gitrun-desktop.desktop" <<'DESKTOP'
-          [Desktop Entry]
-          Type=Application
-          Name=GitRun Desktop
-          Comment=GitRun desktop management interface
-          Exec=/usr/bin/gitrun-desktop
-          Terminal=false
-          Categories=Development;System;
-          DESKTOP
-          source "$RUNNER_TEMP/ci-lib.sh"
-          # sum.golang.org occasionally resets HTTP/2 streams on hosted runners;
-          # retry the pinned tool install without bypassing checksum verification.
-          ci_retry 4 5 env GOBIN="$RUNNER_TEMP/bin" GOPROXY="https://proxy.golang.org,direct" \
-            go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
-          export PATH="$RUNNER_TEMP/bin:$PATH"
-          cat > "$RUNNER_TEMP/dashboard-musl-nfpm.yaml" <<NFPM
-          name: gitrun-desktop
-          arch: $PACKAGE_ARCH
-          platform: linux
-          version: $VERSION_NUMBER
-          maintainer: Vider06
-          description: GitRun Tauri Dashboard for musl Linux, independently installable from the server
-          license: Apache-2.0
-          depends: [musl]
-          overrides:
-            apk:
-              depends: [musl, webkit2gtk-4.1, polkit]
-          contents:
-            - src: $stage/usr/bin/gitrun-desktop
-              dst: /usr/bin/gitrun-desktop
-              file_info:
-                mode: 0755
-            - src: $stage/usr/share/applications/gitrun-desktop.desktop
-              dst: /usr/share/applications/gitrun-desktop.desktop
-          NFPM
-          if [ "$DESKTOP_ARCH" = "x86_64" ]; then
-            nfpm package --config "$RUNNER_TEMP/dashboard-musl-nfpm.yaml" --packager apk --target "$out"
-            apk="$(find "$out" -maxdepth 1 -type f -name 'gitrun-desktop*.apk' -print -quit)"
-            test -n "$apk"
-            mv "$apk" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-musl-apk.apk"
-            apk_contents="$(tar -tzf "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-musl-apk.apk")"
-            grep -Fq '.PKGINFO' <<< "$apk_contents"
-          fi
-
-          xbps_stage="$RUNNER_TEMP/dashboard-xbps-stage"
-          cp -a "$stage" "$xbps_stage"
-          xbps_root="$RUNNER_TEMP/xbps-static"
-          mkdir -p "$xbps_root"
-          curl --fail --silent --show-error --location \
-            "https://repo-default.voidlinux.org/static/xbps-static-latest.${XBPS_STATIC_ARCH}-musl.tar.xz" \
-            -o "$RUNNER_TEMP/xbps-static.tar.xz"
-          tar -xJf "$RUNNER_TEMP/xbps-static.tar.xz" -C "$xbps_root"
-          xbps_create="$xbps_root/usr/bin/xbps-create"
-          xbps_rindex="$xbps_root/usr/bin/xbps-rindex"
-          xbps_query="$xbps_root/usr/bin/xbps-query"
-          test -x "$xbps_create" && test -x "$xbps_rindex" && test -x "$xbps_query"
-          (cd "$out" && "$xbps_create" -A "$XBPS_ARCH" \
-            -n "gitrun-desktop-${VERSION_NUMBER}_1" -D "musl libwebkit2gtk41 polkit" \
-            -H https://github.com/Vider06/GitRun -l Apache-2.0 -m Vider06 \
-            -s "GitRun Desktop for musl Linux" "$xbps_stage")
-          xbps="$(find "$out" -maxdepth 1 -type f -name 'gitrun-desktop*.xbps' -print -quit)"
-          test -n "$xbps"
-          mv "$xbps" "$out/GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-musl-xbps.xbps"
-          "$xbps_rindex" -a "$out"/*.xbps
-          desktop_deps="$("$xbps_query" -R --repository="$out" -x "gitrun-desktop-${VERSION_NUMBER}_1")"
-          grep -Fq musl <<< "$desktop_deps"
-          grep -Fq libwebkit2gtk41 <<< "$desktop_deps"
-          grep -Fq polkit <<< "$desktop_deps"
+        run: python3 scripts/ci/ci-packaging.py dashboard-musl-packages
       - name: Upload musl Desktop packages
         if: matrix.kind == 'musl'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2382,7 +1159,7 @@ jobs:
 
   release-inputs-certification:
     name: Release shared metadata and input certification
-    needs: [cargo-lock]
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2397,59 +1174,13 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
       - name: Install metadata tools
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt jq zip
+        run: python3 scripts/ci/ci-workflow.py metadata-tools
       - name: Synchronize and validate release version metadata
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          test -n "$VERSION_NUMBER"
-          python3 scripts/sync-markdown-version.py --version "$VERSION_NUMBER"
-          python3 scripts/sync-markdown-version.py --check --version "$VERSION_NUMBER"
-          python3 scripts/check-version-consistency.py
+        run: python3 scripts/ci/ci-workflow.py release-version-metadata
       - name: Assemble the exact shared Release inputs
         shell: bash
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/common"
-          library="$RUNNER_TEMP/library"
-          rm -rf "$root" "$library"
-          mkdir -p "$root" "$library"
-          sources=(
-            "Core/Dockers/runners/linux-x86_64/profiles.json"
-            "crates/gitrun-cli/src/cat/cat_states.json"
-            "crates/gitrun-cli/src/cat/gitrun.json"
-            "crates/gitrun-dashboard-tauri/package.json"
-            "crates/gitrun-dashboard-tauri/package-lock.json"
-            "crates/gitrun-dashboard-tauri/src-tauri/capabilities/default.json"
-            "crates/gitrun-dashboard-tauri/src-tauri/tauri.conf.json"
-            "crates/gitrun-recovery/capabilities/default.json"
-            "crates/gitrun-recovery/tauri.conf.json"
-            "release/release-manifest.example.json"
-            "release/release-manifest.schema.json"
-          )
-          entries=()
-          for source in "${sources[@]}"; do
-            test -f "$source"
-            jq -e 'type == "object" or type == "array"' "$source" >/dev/null
-            mkdir -p "$library/$(dirname "$source")"
-            install -m 0644 "$source" "$library/$source.Back"
-            entries+=("$source.Back")
-          done
-          (cd "$library" && zip -q -9 "$root/library.zip" "${entries[@]}")
-          cargo metadata --locked --format-version 1 > "$root/cargo-metadata.json"
-          created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          jq --arg created "$created" --arg commit "$GITHUB_SHA" \
-            '{spdxVersion:"SPDX-2.3",dataLicense:"CC0-1.0",SPDXID:"SPDXRef-DOCUMENT",name:"GitRun",documentNamespace:("https://github.com/Vider06/GitRun/spdx/" + $commit),creationInfo:{created:$created,creators:["Tool: GitRun CI"]},packages:[.packages | to_entries[] | {SPDXID:("SPDXRef-Package-" + (.key|tostring)),name:.value.name,versionInfo:.value.version,downloadLocation:(.value.source // "NOASSERTION")}]}' \
-            "$root/cargo-metadata.json" > "$root/sbom.spdx.json"
-          jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
-            '{schema:"gitrun.provenance.v2",git_commit:$commit,run_id:$run,server_targets:["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","x86_64-unknown-linux-musl","aarch64-unknown-linux-musl"],updater_archive:"tar.gz",package_formats:["deb","rpm","apk","archlinux","xbps","tar.zst"],desktop:"GitRun-Desktop",desktop_targets:["x86_64-unknown-linux-gnu","aarch64-unknown-linux-gnu","x86_64-unknown-linux-musl","aarch64-unknown-linux-musl"],desktop_package_formats:["deb","rpm","archlinux","appimage","apk","xbps"],desktop_package_arches:{apk:["x86_64"],xbps:["x86_64","aarch64"]}}' \
-            > "$root/provenance.json"
-          for metadata in cargo-metadata.json sbom.spdx.json provenance.json; do jq -e . "$root/$metadata" >/dev/null; done
-          test "$(unzip -Z1 "$root/library.zip" | wc -l)" -eq 11
+        run: python3 scripts/ci/ci-workflow.py release-common-inputs
       - name: Upload certified shared Release inputs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -2464,6 +1195,8 @@ jobs:
   release-asset-assembly-certification:
     name: Final Release asset assembly and exact inventory
     needs:
+      - python-quality
+      - workflows
       - release-inputs-certification
       - release-package-certification
       - migration-package-certification
@@ -2472,7 +1205,7 @@ jobs:
       - release-dashboard-musl-package-certification
       - formal-verification
       - miri
-    if: ${{ always() && needs.release-inputs-certification.result == 'success' && needs.release-package-certification.result == 'success' && needs.migration-package-certification.result == 'success' && needs.release-dashboard-package-certification.result == 'success' && needs.release-dashboard-musl-build-certification.result == 'success' && needs.release-dashboard-musl-package-certification.result == 'success' && needs.formal-verification.result == 'success' && needs.miri.result == 'success' }}
+    if: ${{ always() && needs.release-inputs-certification.result == 'success' && needs.release-package-certification.result == 'success' && needs.migration-package-certification.result == 'success' && needs.release-dashboard-package-certification.result == 'success' && needs.release-dashboard-musl-build-certification.result == 'success' && needs.release-dashboard-musl-package-certification.result == 'success' && needs.formal-verification.result == 'success' && needs.miri.result == 'success'  && needs.python-quality.result == 'success' && needs.workflows.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
     permissions:
@@ -2519,70 +1252,10 @@ jobs:
           name: ci-migration-deb-linux-x86_64
           path: all-assets/migration
       - name: Install release asset inspection tools
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt jq zstd unzip rpm file
+        run: python3 scripts/ci/ci-workflow.py release-inspection-tools
       - name: Assemble canonical Release asset set
         shell: bash
-        run: |
-          set -euo pipefail
-          root="$GITHUB_WORKSPACE/release-assets"
-          rm -rf "$root"
-          mkdir -p "$root"
-          for group in server desktop-gnu desktop-musl-build desktop-musl-packages migration; do
-            [ -d "all-assets/$group" ] || continue
-            find "all-assets/$group" -maxdepth 1 -type f -name 'GitRun-*' -exec cp -t "$root" {} +
-          done
-          cp all-assets/common/library.zip all-assets/common/cargo-metadata.json all-assets/common/sbom.spdx.json all-assets/common/provenance.json "$root/"
-          find "$root" -maxdepth 1 -type f \
-            \( -name 'GitRun-Desktop-*.AppImage' -o -name 'GitRun-Desktop-*-unknown-linux-musl.bin' \) \
-            -exec chmod 0755 {} +
-          VERSION_NUMBER="$(tr -d '[:space:]' < version.txt)"
-          VERSION="v$VERSION_NUMBER"
-          expected=()
-          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-            expected+=("GitRun-Server-$VERSION-$target-server.tar.gz" "GitRun-Server-$VERSION-$target-server.tar.zst")
-          done
-          for arch in x86_64 aarch64; do
-            expected+=("GitRun-Server-$VERSION-linux-$arch-deb.deb" "GitRun-Server-$VERSION-linux-$arch-rpm.rpm" "GitRun-Server-$VERSION-linux-$arch-arch.pkg.tar.zst" "GitRun-Server-$VERSION-linux-$arch-xbps.xbps")
-            expected+=("GitRun-Server-$VERSION-linux-$arch-musl-apk.apk" "GitRun-Server-$VERSION-linux-$arch-musl-xbps.xbps")
-            expected+=("GitRun-Desktop-$VERSION-linux-$arch-deb.deb" "GitRun-Desktop-$VERSION-linux-$arch-rpm.rpm" "GitRun-Desktop-$VERSION-linux-$arch-archlinux.pkg.tar.zst" "GitRun-Desktop-$VERSION-linux-$arch.AppImage")
-            expected+=("GitRun-Desktop-$VERSION-linux-$arch-musl-xbps.xbps")
-            expected+=("GitRun-Desktop-$VERSION-$arch-unknown-linux-musl.bin")
-          done
-          expected+=("GitRun-Desktop-$VERSION-linux-x86_64-musl-apk.apk" library.zip cargo-metadata.json sbom.spdx.json provenance.json)
-          if [ "$MIGRATION_RELEASE" = true ]; then expected+=("GitRun-$VERSION-linux-x86_64-deb.deb"); fi
-          for name in "${expected[@]}"; do
-            test -s "$root/$name" || { echo "Missing required Release asset: $name" >&2; exit 1; }
-          done
-          mapfile -t expected_sorted < <(printf '%s\n' "${expected[@]}" | sort)
-          mapfile -t actual_sorted < <(find "$root" -maxdepth 1 -type f -printf '%f\n' | sort)
-          diff -u <(printf '%s\n' "${expected_sorted[@]}") <(printf '%s\n' "${actual_sorted[@]}")
-          for metadata in cargo-metadata.json sbom.spdx.json provenance.json; do jq -e . "$root/$metadata" >/dev/null; done
-          mapfile -t library_members < <(unzip -Z1 "$root/library.zip")
-          (( ${#library_members[@]} == 11 ))
-          for member in "${library_members[@]}"; do
-            [[ "$member" == *.json.Back && "$member" != /* && "$member" != *".."* && "$member" != *\\* ]]
-            unzip -p "$root/library.zip" "$member" | jq -e 'type == "object" or type == "array"' >/dev/null
-          done
-          for package in "$root"/GitRun-*; do
-            test -s "$package"
-            name="${package##*/}"
-            case "$name" in
-              *.deb) dpkg-deb --info "$package" >/dev/null ;;
-              *.rpm) rpm -qp "$package" >/dev/null ;;
-              *.pkg.tar.zst) tar --zstd -tf "$package" >/dev/null ;;
-              *.apk) tar -tzf "$package" >/dev/null ;;
-              # XBPS payloads created by xbps-create are plain tar archives.
-              *.xbps) tar -tf "$package" >/dev/null ;;
-              *-server.tar.gz) tar -tzf "$package" >/dev/null ;;
-              *-server.tar.zst) tar --zstd -tf "$package" >/dev/null ;;
-              *.AppImage|*.bin) test -x "$package"; file "$package" >/dev/null ;;
-              *) echo "Unknown Release asset type: $name" >&2; exit 1 ;;
-            esac
-          done
-          (cd "$root" && sha256sum -- * > SHA256SUMS && sha256sum -c SHA256SUMS)
+        run: python3 scripts/ci/ci-workflow.py assemble-release-assets
       - name: Upload assembled CI Release candidate assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -2595,7 +1268,7 @@ jobs:
       - *logs
   platform-compatibility:
     name: Linux platform and updater target contracts
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2614,17 +1287,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Verify platform detection and updater target selection
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "Linux ABI, distro, package manager and init-system detection" cargo test --locked -p gitrun-platform || rc=1
-          ci_run "Android guard coverage at every executable entry point" python3 scripts/ci/check-android-entrypoint-guards.py || rc=1
-          ci_run "Minimal runner bootstrap carries the platform crate" cargo test --locked -p gitrun-setup bootstrap_lock_matches_the_minimal_workspace || rc=1
-          ci_run "Minimal runner Dockerfile includes all bootstrap crates" cargo test --locked -p gitrun-setup bootstrap_dockerfile_uses_minimal_gsr_build_context_and_original_bash || rc=1
-          ci_run "Headless management backend compiles without desktop features" cargo test --locked -p gitrun-management || rc=1
-          ci_run "CLI dependency graph excludes Tauri and WebKit" bash -c '! cargo tree --locked -p gitrun-cli -e normal | grep -Eiq "(^| )tauri v|webkit2gtk" ' || rc=1
-          ci_run "Updater release-manifest target selection and signature contracts" cargo test --locked -p gitrun-updater || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py platform-contracts
       - *rust_prune
       - *s_tc
       - *s_reg
@@ -2637,7 +1300,7 @@ jobs:
   # ───────────────────────────────────────────── multi-distro contracts ──
   native-service-manager-contracts:
     name: OpenRC and runit service-manager contracts
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2648,16 +1311,14 @@ jobs:
       - *checkout
       - *boot
       - name: Validate OpenRC, runit and native package lifecycle resources
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/check-native-service-managers.py
+        run: python3 scripts/ci/ci-workflow.py native-service-contracts
       - *report
       - *job_result
       - *logs
 
   multi-distro-contracts:
     name: Multi-distro portability contracts
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2672,14 +1333,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
       - name: Test multi-distro portability contracts
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          rc=0
-          ci_run "Test platform detection contracts" cargo test --locked -p gitrun-platform || rc=1
-          ci_run "Test native recovery service-manager routing" cargo test --locked -p gitrun-recovery main_library_restore_routes_by_the_active_service_manager || rc=1
-          ci_run "Probe Tauri dependencies on Debian, Fedora, Arch and Alpine" python3 scripts/ci/check-dashboard-distro-dependencies.py || rc=1
-          ci_run "Audit repository-wide multi-distro boundaries" python3 scripts/ci/check-multidistro-contracts.py || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py multidistro-contracts
       - *report
       - *job_result
       - *logs
@@ -2687,36 +1341,28 @@ jobs:
   python-quality:
     name: Python quality checks
     needs: [cargo-lock]
-    if: ${{ needs.cargo-lock.result == 'success' && needs.cargo-lock.outputs.python == 'true' }}
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60
     outputs: *job_outputs
     steps:
       - *checkout
       - *boot
-      - name: Compile, lint and test tracked Python files
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mapfile -d '' python_files < <(git ls-files -z '*.py')
-          if [ "${#python_files[@]}" -eq 0 ]; then
-            ci_err "Python files were detected but none are tracked."
-            exit 1
-          fi
-          python3 -m venv "$RUNNER_TEMP/python-quality-venv"
-          py="$RUNNER_TEMP/python-quality-venv/bin/python"
-          ci_run "Install pinned Ruff 0.17.3" "$py" -m pip install --disable-pip-version-check "ruff==0.17.3"
-          rc=0
-          ci_run "Compile all tracked Python files" "$py" -m compileall -q "${python_files[@]}" || rc=1
-          ci_run "Check Python correctness with Ruff" "$RUNNER_TEMP/python-quality-venv/bin/ruff" check --select E9,F --target-version py311 --output-format=github "${python_files[@]}" || rc=1
-          ci_run "Run Python unit tests" "$py" -m unittest discover -s scripts/tests -p 'test_*.py' || rc=1
-          exit "$rc"
+      - name: Prepare isolated Python quality environment
+        run: python3 scripts/ci/ci-workflow.py python-quality-setup
+      - name: Compile every tracked Python file
+        run: python3 scripts/ci/ci-workflow.py python-compile
+      - name: Lint Python with Python 3.11 compatibility
+        run: python3 scripts/ci/ci-workflow.py python-lint
+      - name: Run Python unit tests
+        run: python3 scripts/ci/ci-workflow.py python-tests
       - *report
       - *job_result
       - *logs
 
   miri:
     name: Miri interpreter · pure updater regression
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ needs.cargo-lock.result == 'success' && needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2730,9 +1376,9 @@ jobs:
           toolchain: nightly-2026-11-06
           components: miri
       - name: Prepare Miri sysroot
-        run: cargo +nightly-2026-11-06 miri setup
+        run: python3 scripts/ci/ci-workflow.py miri-setup
       - name: Run targeted Miri regression test
-        run: bash scripts/ci/verify-rust-miri.sh
+        run: python3 scripts/ci/ci-workflow.py miri-test
       - name: Upload Miri source coverage
         if: always() && env.CI_UPLOAD_ARTIFACTS == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2746,7 +1392,7 @@ jobs:
       - *logs
   rust-source-inventory:
     name: Rust source inventory
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ needs.cargo-lock.result == 'success' && needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2761,7 +1407,7 @@ jobs:
           components: rustfmt
       - name: Verify every tracked Rust source file
         shell: bash
-        run: bash scripts/ci/verify-rust-source-coverage.bash
+        run: python3 scripts/ci/ci-workflow.py rust-source-inventory
       - name: Upload Rust source inventory
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2776,7 +1422,7 @@ jobs:
 
   kani-formal-verification:
     name: Kani production proofs
-    needs: [rust-source-inventory]
+    needs: [rust-source-inventory, python-quality, workflows]
     if: ${{ needs.rust-source-inventory.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2795,13 +1441,10 @@ jobs:
           path: ${{ runner.temp }}
       - name: Install pinned Kani verifier
         shell: bash
-        run: |
-          set -euo pipefail
-          cargo install --locked kani-verifier --version 0.68.0
-          cargo kani setup
+        run: python3 scripts/ci/ci-workflow.py install-kani
       - name: Prove required Rust invariants
         shell: bash
-        run: bash scripts/ci/verify-rust-formal.sh
+        run: python3 scripts/ci/ci-formal.py kani
       - name: Upload Kani per-file coverage status
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2818,7 +1461,7 @@ jobs:
 
   verus-formal-verification:
     name: Verus production proofs
-    needs: [rust-source-inventory]
+    needs: [rust-source-inventory, python-quality, workflows]
     if: ${{ needs.rust-source-inventory.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2840,15 +1483,12 @@ jobs:
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
-        run: bash scripts/ci/install-verus.sh
+        run: python3 scripts/ci/ci-workflow.py install-verus
       - name: Verify Verus smoke and production proofs
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: 1.100.0
-        run: |
-          rustc -vV
-          cargo --version
-          bash scripts/ci/verify-verus-formal.sh
+        run: python3 scripts/ci/ci-formal.py verus
       - name: Upload Verus per-source proof results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -2864,10 +1504,12 @@ jobs:
   formal-verification:
     name: Dual-verifier source assurance gate
     needs:
+      - python-quality
+      - workflows
       - rust-source-inventory
       - kani-formal-verification
       - verus-formal-verification
-    if: ${{ always() && needs.rust-source-inventory.result == 'success' }}
+    if: ${{ always() && needs.rust-source-inventory.result == 'success'  && needs.python-quality.result == 'success' && needs.workflows.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
     outputs: *job_outputs
@@ -2914,7 +1556,7 @@ jobs:
   # ───────────────────────────────────────────── release contracts ──
   release-contracts:
     name: Server, Desktop and migration release contracts
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2926,11 +1568,7 @@ jobs:
       - *boot
       - name: Verify Server, Desktop and updater release contracts
         shell: bash
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/check-updater-release-policy.py
-          python3 scripts/ci/check-desktop-appimage-contracts.py
-          python3 scripts/ci/check-release-workflow-contracts.py
+        run: python3 scripts/ci/ci-workflow.py release-contracts
       - *report
       - *job_result
       - *logs
@@ -2938,7 +1576,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── rust-test ──
   rust-test:
     name: Rust tests
-    needs: [cargo-lock, rust-lint]
+    needs: [cargo-lock, rust-lint, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2953,18 +1591,7 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Test
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          test_run() { cargo test --workspace --exclude gitrun-dashboard-tauri --exclude gitrun-recovery --exclude gitrun-management --all-features --locked --no-fail-fast 2>&1 | ci_awk_tests; }
-          rc=0
-          ci_run "cargo test" test_run || rc=1
-          ci_run "Shared management backend tests (headless)" cargo test --locked -p gitrun-management --no-default-features --all-targets || rc=1
-          ci_run "CLI and Control Manager are dashboard-independent" python3 scripts/ci/check-cli-boundaries.py
-          if [ -s "$CI_DIR/test-totals.txt" ]; then
-            read -r totals < "$CI_DIR/test-totals.txt"
-            { echo "### 🧪 Tests"; echo; echo "\`$totals\`"; echo; } | ci_sum
-          fi
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py rust-test
       - *rust_prune
       - *s_tc
       - *s_reg
@@ -2977,7 +1604,7 @@ jobs:
   # ──────────────────────────────────────────────────────────── rust-build ──
   rust-build:
     name: Rust release build
-    needs: [cargo-lock, rust-test]
+    needs: [cargo-lock, rust-test, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -2992,23 +1619,9 @@ jobs:
       - *rust_install
       - *rust_tnote
       - name: Build (release)
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          build_run() { cargo build --workspace --exclude gitrun-dashboard-tauri --exclude gitrun-recovery --exclude gitrun-management --all-features --release --locked --timings --message-format=json-diagnostic-rendered-ansi | ci_cargo_json; }
-          ci_run "cargo build --release" build_run
-          {
-            echo "### 📦 Release binaries"; echo; echo "| Binary | Size |"; echo "|---|---|"
-            find "$CARGO_TARGET_DIR/release" -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -printf '%f %s\n' | sort | awk '{ printf "| %s | %.1f MB |\n", $1, $2 / 1048576 }'
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py rust-build
       - name: Verify complete headless workspace build
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          headless_workspace_check() {
-            cargo check --locked --workspace --exclude gitrun-dashboard-tauri --all-targets
-          }
-          ci_run "Compile every workspace crate and target without the Dashboard GUI" headless_workspace_check
-          ci_run "Headless workspace dependency graph excludes Tauri and WebKitGTK" python3 scripts/ci/check-headless-dependencies.py
+        run: python3 scripts/ci/ci-workflow.py rust-headless
       - name: Upload cargo build timings
         if: always() && env.CI_UPLOAD_ARTIFACTS == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -3028,9 +1641,27 @@ jobs:
       - *logs
 
   # ─────────────────────────────────────────────────────────── audit-rust ──
+  audit-osv:
+    name: OSV dependency vulnerability audit
+    needs: [cargo-lock, python-quality, workflows]
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
+    runs-on: *runner
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs: *job_outputs
+    steps:
+      - *checkout
+      - *boot
+      - name: Scan dependency lockfiles with OSV-Scanner
+        run: python3 scripts/ci/osv-audit.py
+      - *report
+      - *job_result
+      - *logs
+
   audit-rust:
     name: Cargo audit and deny
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -3045,27 +1676,7 @@ jobs:
       - *c_reg
       - *rust_install
       - name: Audit
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_ensure_cargo_audit
-          ci_ensure_cargo_deny
-          cargo audit --version
-          cargo deny --version
-          mkdir -p "$CARGO_HOME/advisory-dbs"
-          audit_run() { ci_cargo_audit 2>&1 | ci_awk_audit; }
-          deny_run() { ci_cargo_deny check advisories bans 2>&1; }
-          dup_run() {
-            local out
-            out="$(cargo tree --workspace --duplicates --locked 2>/dev/null | head -n 120 || true)"
-            if [ -n "$out" ]; then { echo "### 📦 Duplicate dependency versions (info)"; echo; echo '```'; echo "$out"; echo '```'; } | ci_sum; fi
-            echo "${out:-no duplicate versions}"
-          }
-          rc=0
-          ci_run "cargo audit" audit_run || rc=1
-          ci_run "cargo deny check advisories bans" deny_run || rc=1
-          if [ -f deny.toml ]; then ci_adv "cargo deny check licenses sources (advisory)" ci_cargo_deny check licenses sources; fi
-          ci_adv "duplicate dependencies (info)" dup_run
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py rust-audit
       - *s_tc
       - *s_reg
       - name: Report Rust audit cache saves
@@ -3078,29 +1689,7 @@ jobs:
           TC_PRIMARY: ${{ steps.c_tc.outputs.cache-primary-key }}
           REG_MATCH: ${{ steps.c_reg.outputs.cache-matched-key }}
           REG_PRIMARY: ${{ steps.c_reg.outputs.cache-primary-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          save_state() {
-            local outcome="$1" matched="$2" primary="$3"
-            case "$outcome" in
-              success) echo "saved" ;;
-              failure) echo "save failed (continue-on-error)" ;;
-              *)
-                if [ "$CACHE_WRITE_ALLOWED" != true ]; then echo "not saved (fork pull-request cache-write policy)"
-                elif [ -n "$matched" ] && [ "$matched" = "$primary" ]; then echo "not saved (exact cache already restored)"
-                else echo "skipped (job did not reach cache save)"; fi
-                ;;
-            esac
-          }
-          {
-            echo "### Cache save activity"
-            echo
-            echo "| Cache | Save result |"
-            echo "|---|---|"
-            printf '| Toolchain | %s |\n' "$(save_state "$TC_OUTCOME" "$TC_MATCH" "$TC_PRIMARY")"
-            printf '| Cargo registry | %s |\n' "$(save_state "$REG_OUTCOME" "$REG_MATCH" "$REG_PRIMARY")"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py rust-audit-cache-report
       - *report
       - *job_result
       - *logs
@@ -3108,7 +1697,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────── tauri ──
   tauri:
     name: Tauri GUI build and package
-    needs: [cargo-lock, rust-lint, frontend]
+    needs: [cargo-lock, rust-lint, frontend, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.tauri == 'true' && needs.rust-lint.result == 'success' && needs.frontend.result == 'success') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -3124,44 +1713,9 @@ jobs:
       - *checkout
       - *boot
       - name: Probe GARR Ubuntu archive and refresh APT indexes
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          sudo env GITRUN_APT_MIRROR="$GITRUN_APT_MIRROR" bash scripts/ci/force-ubuntu-archive-mirror.sh
-          codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-noble}")"
-          echo "Probing GARR InRelease for Ubuntu $codename"
-          curl --fail --silent --show-error --location \
-            --connect-timeout 15 --max-time 60 \
-            --output /dev/null \
-            --write-out 'GARR InRelease: HTTP %{http_code}, %{size_download} bytes, %{time_total}s total\n' \
-            "https://ubuntu.mirror.garr.it/ubuntu-archive/dists/$codename/InRelease"
-          started="$(date +%s)"
-          sudo apt-get \
-            -o Acquire::http::Timeout=30 \
-            -o Acquire::https::Timeout=30 \
-            -o Acquire::Retries=2 \
-            update 2>&1 | tee "$CI_LOGS/apt-update-garr.log"
-          elapsed="$(( $(date +%s) - started ))"
-          : > "$CI_DIR/apt-mirror-forced"
-          : > "$CI_DIR/apt-updated"
-          {
-            echo "### GARR APT mirror canary"
-            echo
-            echo "| Measurement | Result |"
-            echo "|---|---|"
-            printf '%s\\n' '| Mirror | https://ubuntu.mirror.garr.it/ubuntu-archive/ |'
-            echo "| Ubuntu suite | $codename |"
-            echo "| APT index refresh | success |"
-            echo "| APT index refresh duration | ${elapsed}s |"
-            echo "| InRelease probe | success |"
-            echo
-          } | ci_sum
+        run: python3 scripts/ci/ci-workflow.py garr-apt-canary
       - name: Verify Tauri system dependencies
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_need_pkg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
-          if ! command -v magick >/dev/null 2>&1; then ci_need convert imagemagick; fi
-          ci_need_report
+        run: python3 scripts/ci/ci-workflow.py tauri-system-deps
       - *rust_keys
       - *c_tc
       - *c_reg
@@ -3175,43 +1729,17 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_npm.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_npm.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          mkdir -p "$NPM_CONFIG_CACHE"
-          ci_cache_note npm "$PRIMARY" "$MATCHED" "$NPM_CONFIG_CACHE"
-          deps() { (cd crates/gitrun-dashboard-tauri && npm install --ignore-scripts --no-audit --no-fund); }
-          ci_run "npm install (tauri frontend)" deps
+        run: python3 scripts/ci/ci-workflow.py tauri-frontend-install
       - name: Test management privileged executable trust boundary
         if: runner.os == 'Linux'
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          dashboard_security_test() {
-            cargo test --locked -p gitrun-management --no-default-features trusted_privileged_binary_accepts_system_cli_and_rejects_symlinks
-          }
-          rc=0
-          ci_run "Trusted system CLI and symlink rejection" dashboard_security_test || rc=1
-          ci_run "Dashboard command registry delegates to shared backend" cargo test --locked -p gitrun-dashboard-tauri --lib dashboard_uses_the_shared_management_command_registry || rc=1
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py tauri-security-tests
       - name: Build Tauri application
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"
-          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          command -v cargo
-          build() { (cd crates/gitrun-dashboard-tauri && npm run tauri build -- --ci --no-bundle); }
-          ci_run "tauri build --no-bundle" build
+        run: python3 scripts/ci/ci-workflow.py tauri-build
       - name: Bundle Tauri application
         env:
           RUST_BACKTRACE: full
           RUST_LOG: tauri_bundler=trace,tauri_cli=debug
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"
-          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          # Keep linuxdeploy's plugin diagnostics visible instead of reducing
-          # AppImage packaging failures to Tauri's generic exit message.
-          bundle() { (cd crates/gitrun-dashboard-tauri && npm run tauri bundle -- --verbose --bundles deb,appimage --no-binary-patching); }
-          ci_run "tauri bundle (deb, appimage)" bundle
+        run: python3 scripts/ci/ci-workflow.py tauri-bundle
       - name: Upload Tauri bundles for release package certification
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -3236,7 +1764,7 @@ jobs:
   # ───────────────────────────────────────────── native ARM64 Dashboard ──
   tauri-arm64:
     name: Tauri GUI build and package · ARM64
-    needs: [cargo-lock, rust-lint, frontend]
+    needs: [cargo-lock, rust-lint, frontend, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.tauri == 'true' && needs.rust-lint.result == 'success' && needs.frontend.result == 'success') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -3256,11 +1784,7 @@ jobs:
           persist-credentials: false
       - *boot
       - name: Install Tauri Linux dependencies
-        run: |
-          set -euo pipefail
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_apt build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf xdg-utils libwebkit2gtk-4.1-dev imagemagick
+        run: python3 scripts/ci/ci-workflow.py tauri-linux-deps
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with:
@@ -3282,40 +1806,15 @@ jobs:
           node-version: "22"
           package-manager-cache: false
       - name: Install Dashboard frontend dependencies
-        run: |
-          set -euo pipefail
-          mkdir -p "$NPM_CONFIG_CACHE"
-          npm --prefix crates/gitrun-dashboard-tauri ci
+        run: python3 scripts/ci/ci-workflow.py tauri-frontend-ci
       - name: Normalize ARM64 Tauri PNG icons
         shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          icons=(crates/gitrun-dashboard-tauri/src-tauri/icons/*.png)
-          (("${#icons[@]}" > 0))
-          for icon in "${icons[@]}"; do
-            tmp="$(mktemp --suffix=.png)"
-            convert "$icon" -alpha on -define png:color-type=6 "PNG32:$tmp"
-            # mktemp defaults to 0600; the generated AppDir must be readable by all users.
-            chmod 0644 "$tmp"
-            mv "$tmp" "$icon"
-          done
+        run: python3 scripts/ci/ci-workflow.py normalize-tauri-icons
       - name: Build native ARM64 Dashboard
         env:
           RUST_BACKTRACE: full
           RUST_LOG: tauri_bundler=trace,tauri_cli=debug
-        run: |
-          set -euo pipefail
-          export TMPDIR="$RUNNER_TEMP/tauri-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-cache"
-          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          npm --prefix crates/gitrun-dashboard-tauri run tauri build -- --ci --no-bundle
-          # Keep the bundler verbose: Tauri otherwise reduces linuxdeploy failures
-          # to the generic "failed to run linuxdeploy" message.
-          npm --prefix crates/gitrun-dashboard-tauri run tauri bundle -- --verbose --bundles appimage --no-binary-patching
-          appimage="$(find target/release/bundle -type f -name '*.AppImage' -print -quit)"
-          test -n "$appimage"
-          file "$appimage"
-          install -Dm0755 "$appimage" "$RUNNER_TEMP/GitRun-Desktop-linux-aarch64.AppImage"
+        run: python3 scripts/ci/ci-workflow.py tauri-arm64-build
       - name: Upload native ARM64 Dashboard artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -3341,7 +1840,7 @@ jobs:
 
   tauri-recovery:
     name: Tauri GitRun Recovery GUI build and test
-    needs: [cargo-lock, rust-lint, frontend]
+    needs: [cargo-lock, rust-lint, frontend, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.tauri == 'true' && needs.rust-lint.result == 'success' && needs.frontend.result == 'success') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -3353,11 +1852,7 @@ jobs:
       - *checkout
       - *boot
       - name: Verify Tauri system dependencies
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_need_pkg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
-          if ! command -v magick >/dev/null 2>&1; then ci_need convert imagemagick; fi
-          ci_need_report
+        run: python3 scripts/ci/ci-workflow.py tauri-system-deps
       - *rust_keys
       - *c_tc
       - *c_reg
@@ -3368,20 +1863,9 @@ jobs:
       - *npm_hash
       - *c_npm
       - name: Test GitRun Recovery GUI
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          recovery_gui() { cargo check -p gitrun-recovery --features desktop --locked 2>&1 | ci_cargo_json; }
-          ci_run "GitRun Recovery GUI smoke check" recovery_gui
+        run: python3 scripts/ci/ci-workflow.py recovery-gui-test
       - name: Build GitRun Recovery Tauri application
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          export TMPDIR="$RUNNER_TEMP/tauri-recovery-tmp" XDG_CACHE_HOME="$RUNNER_TEMP/tauri-recovery-cache"
-          mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"
-          build() {
-            cd crates/gitrun-recovery
-            npm exec --yes --package "@tauri-apps/cli@2.12.1" -- tauri build --ci --no-bundle --features desktop
-          }
-          ci_run "tauri recovery build --no-bundle" build
+        run: python3 scripts/ci/ci-workflow.py recovery-build
       - *rust_prune
       - *npm_prune
       - *s_tc
@@ -3397,7 +1881,7 @@ jobs:
   # ────────────────────────────────────────────────────────────── docker ──
   docker:
     name: Docker and Compose validation
-    needs: cargo-lock
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.docker == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -3424,35 +1908,7 @@ jobs:
         env:
           PRIMARY: ${{ steps.c_dtools.outputs.cache-primary-key }}
           MATCHED: ${{ steps.c_dtools.outputs.cache-matched-key }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_cache_note docker-tools "$PRIMARY" "$MATCHED" "$RUNNER_TOOL_CACHE/gitrun-tools/docker-cli"
-          base=https://github.com
-          case "$(ci_arch)" in
-            x64)              dk=x86_64
-              compose_url="$base/docker/compose/releases/download/v5.5.1/docker-compose-linux-x86_64"
-              compose_sha=db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576
-              buildx_url="$base/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-amd64"
-              buildx_sha=9447199cdb435f25880548343c128a4b6650e8891ee598905d8d29d39a8e359b ;;
-            arm64)
-              dk=aarch64
-              compose_url="$base/docker/compose/releases/download/v5.5.1/docker-compose-linux-aarch64"
-              compose_sha=732e3a84c1a0f67256ce80bc2598a24546b10ca05f9faa97efceb1171ece2ef7
-              buildx_url="$base/docker/buildx/releases/download/v0.37.1/buildx-v0.37.1.linux-arm64"
-              buildx_sha=e5cc9fe3bbff5cbc91230981f7860e06076110730a2db997082652199042a1f2 ;;
-            *) ci_err "unsupported architecture $RUNNER_ARCH for the Docker tools"; exit 1 ;;
-          esac
-          # The static Docker CLI tarball has no published checksum: it is trusted over TLS only.
-          ci_tool docker-cli 29.8.1 "https://download.docker.com/linux/static/stable/$dk/docker-29.8.1.tgz" "" archive docker
-          ci_tool docker-compose 5.5.1 "$compose_url" "$compose_sha" bin
-          ci_tool docker-buildx 0.37.1 "$buildx_url" "$buildx_sha" bin
-          mkdir -p "$DOCKER_CONFIG/cli-plugins"
-          ln -sf "$(command -v docker-buildx)" "$DOCKER_CONFIG/cli-plugins/docker-buildx"
-          ci_ensure_hadolint
-          docker --version
-          docker-compose version
-          docker buildx version
-          hadolint --version
+        run: python3 scripts/ci/ci-workflow.py docker-tools
       - name: Save Docker tools cache
         if: success() && steps.c_dtools.outputs.cache-matched-key != steps.c_dtools.outputs.cache-primary-key && env.CI_CACHE_WRITE_ALLOWED == 'true'
         continue-on-error: true
@@ -3465,24 +1921,11 @@ jobs:
             ${{ runner.tool_cache }}/gitrun-tools/hadolint
           key: ${{ steps.c_dtools.outputs.cache-primary-key }}
       - name: Create BuildKit builder
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          ci_run "create docker-container builder" docker buildx create --name gitrun-ci --driver docker-container --use --bootstrap
-          docker buildx inspect --bootstrap
+        run: python3 scripts/ci/ci-workflow.py docker-builder
       - name: Compute Docker cache fingerprints
         id: docker_hashes
         shell: bash
-        run: |
-          set -euo pipefail
-          common=(Cargo.lock Cargo.toml '**/Cargo.toml' rust-toolchain rust-toolchain.toml .cargo/config .cargo/config.toml)
-          mounts="$(bash scripts/ci/hash-tracked-files.sh "${common[@]}" docker/manager-rs/Dockerfile docker/runner/Dockerfile)"
-          manager="$(bash scripts/ci/hash-tracked-files.sh docker/manager-rs/Dockerfile docker/manager-rs/entrypoint.sh "${common[@]}")"
-          runner="$(bash scripts/ci/hash-tracked-files.sh docker/runner/Dockerfile docker/runner/entrypoint.sh crates/gitrun-updater/src/lib.rs crates/gitrun-setup/src/resources.rs crates/gitrun-setup/src/runner-bootstrap.lock "${common[@]}")"
-          {
-            echo "mounts=$mounts"
-            echo "manager=$manager"
-            echo "runner=$runner"
-          } >> "$GITHUB_OUTPUT"
+        run: python3 scripts/ci/ci-workflow.py docker-hashes
       - name: Cache Docker BuildKit mounts (write-enabled)
         id: c_dmounts_write
         if: env.CI_CACHE_WRITE_ALLOWED == 'true'
@@ -3522,91 +1965,22 @@ jobs:
       - name: Verify installer-pinned Premade runner Dockerfile
         run: python3 scripts/ci/prepare-premade-runner-context.py
       - name: Validate Compose and lint Dockerfiles
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          work="$RUNNER_TEMP/gitrun-docker"
-          mkdir -p "$work/state" "$work/logs"
-          cp config/config.example.env "$work/gitrun.env"
-          sed -i 's|^GITHUB_TOKEN=.*|GITHUB_TOKEN=ci-placeholder|' "$work/gitrun.env"
-          sed -i 's|^GITRUN_REPOSITORIES=.*|GITRUN_REPOSITORIES=Vider06/GitRun|' "$work/gitrun.env"
-          export GITRUN_CONFIG_FILE="$work/gitrun.env" GITRUN_DOCKER_SOCKET=/var/run/docker.sock GITRUN_STATE_DIR="$work/state" GITRUN_LOG_DIR="$work/logs"
-          mapfile -d '' dfs < <(git ls-files -z | grep -zE '(^|/)Dockerfile[^/]*$' || true)
-          lint_run() { hadolint --no-color "${dfs[@]}" 2>&1 | ci_awk_hadolint; }
-          rc=0
-          ci_run "docker-compose config" docker-compose config -q || rc=1
-          if [ "${#dfs[@]}" -gt 0 ]; then ci_adv "hadolint (${#dfs[@]} Dockerfiles, advisory)" lint_run; fi
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py docker-compose-lint
       - name: Build images
         env:
           MANAGER_CACHE_SCOPE: gitrun-${{ env.CACHE_EPOCH }}-${{ runner.os }}-${{ runner.arch }}-docker-manager-rs-v11-${{ steps.docker_hashes.outputs.manager }}
           RUNNER_CACHE_SCOPE: gitrun-${{ env.CACHE_EPOCH }}-${{ runner.os }}-${{ runner.arch }}-docker-runner-v11-${{ steps.docker_hashes.outputs.runner }}
-        run: |
-          source "$RUNNER_TEMP/ci-lib.sh"
-          test -S /var/run/docker.sock
-          docker info > /dev/null
-          docker buildx inspect gitrun-ci >/dev/null
-          manager() {
-            local cache_args=(--cache-from "type=gha,scope=${MANAGER_CACHE_SCOPE},version=2,timeout=20m")
-            if [ "$CI_CACHE_WRITE_ALLOWED" = true ]; then
-              cache_args+=(--cache-to "type=gha,scope=${MANAGER_CACHE_SCOPE},mode=min,version=2,timeout=20m,ignore-error=true")
-            fi
-            docker buildx build \
-              --progress=plain \
-              --network=host \
-              "${cache_args[@]}" \
-              -f docker/manager-rs/Dockerfile \
-              -t gitrun-manager-rs:ci .
-          }
-          runner_img() {
-            test -f "$RUNNER_TEMP/premade-runner-context/Dockerfile"
-            local cache_args=(--cache-from "type=gha,scope=${RUNNER_CACHE_SCOPE},version=2,timeout=20m")
-            if [ "$CI_CACHE_WRITE_ALLOWED" = true ]; then
-              cache_args+=(--cache-to "type=gha,scope=${RUNNER_CACHE_SCOPE},mode=min,version=2,timeout=20m,ignore-error=true")
-            fi
-            docker buildx build \
-              --progress=plain \
-              --network=host \
-              "${cache_args[@]}" \
-              -f "$RUNNER_TEMP/premade-runner-context/Dockerfile" \
-              -t gitrun-runner:ci "$RUNNER_TEMP/premade-runner-context"
-          }
-          manager_rc=0
-          runner_rc=0
-          ci_run "build gitrun-manager-rs:ci" manager || manager_rc=$?
-
-          # Keep BuildKit cache mounts alive until buildkit-cache-dance post
-          # steps extract them. The images are validated and exported to the
-          # remote GHA BuildKit cache, not loaded into the local image store.
-          ci_run "build gitrun-runner:ci" runner_img || runner_rc=$?
-
-          rc=0
-          [ "$manager_rc" -eq 0 ] || rc=1
-          [ "$runner_rc" -eq 0 ] || rc=1
-          {
-            echo "### 🐳 Image build validation"
-            echo
-            if [ "$manager_rc" -eq 0 ]; then echo "- Manager image: build succeeded"; else echo "- Manager image: build failed (exit $manager_rc)"; fi
-            if [ "$runner_rc" -eq 0 ]; then echo "- Runner image: build succeeded"; else echo "- Runner image: build failed (exit $runner_rc)"; fi
-            echo
-            echo "This job validates Dockerfile/Compose configuration and image builds. It does not start containers or test runtime health."
-            echo
-          } | ci_sum
-          exit "$rc"
+        run: python3 scripts/ci/ci-workflow.py docker-build-images
       - name: Clean up images and build cache
         if: always()
-        run: |
-          docker image rm -f gitrun-manager-rs:ci gitrun-runner:ci >/dev/null 2>&1 || true
-          docker builder prune -f --filter until=72h >/dev/null 2>&1 || true
-          # Keep gitrun-ci alive until buildkit-cache-dance post steps finish.
-          echo "removed CI images and build cache older than 72h"
+        run: python3 scripts/ci/ci-workflow.py docker-cleanup
       - *report
       - *job_result
       - *logs
 
-  # ───────────────────────────────────────────────────────────── summary ──
-  summary:
-    name: Verification summary
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (always()) }}
+  # ──────────────────────────────────────────── cache-gc ──
+  cache-gc:
+    name: Cache garbage collection
     needs:
       - variables-verification
       - environment
@@ -3649,32 +2023,7 @@ jobs:
       - release-dashboard-musl-package-certification
       - tauri-recovery
       - docker
-    runs-on: *runner
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - *checkout
-      - *boot
-      - name: Verdict, pipeline map and PR report
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          REF_NAME: ${{ github.ref_name }}
-          ATTEMPT: ${{ github.run_attempt }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 scripts/ci/render-ci-summary.py
-      - *report
-      - *job_result
-
-  # ──────────────────────────────────────────────────────────── cache-gc ──
-  cache-gc:
-    name: Cache garbage collection
-    needs: summary
+      - audit-osv
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (!cancelled() && github.event_name != 'pull_request') }}
     runs-on: *runner
     timeout-minutes: 60
@@ -3690,9 +2039,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ env.CI_GC_DRY_RUN }}
           CACHE_BASE_EPOCH: ${{ env.CACHE_BASE_EPOCH }}
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/render-cache-gc-summary.py | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/render-cache-gc-summary.py
 
   verification-attestation:
     name: Publish main verification attestation
@@ -3738,7 +2085,7 @@ jobs:
       - release-dashboard-musl-package-certification
       - tauri-recovery
       - docker
-      - summary
+      - audit-osv
       - cache-gc
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
@@ -3767,3 +2114,25 @@ jobs:
           path: ${{ runner.temp }}/gitrun-verification-attestation.json
           if-no-files-found: ignore
           retention-days: 30
+
+  # ───────────────────────────────────────────── summary ──
+  summary:
+    name: Verification summary
+    needs: verification-attestation
+    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && always() }}
+    runs-on: *runner
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - *checkout
+      - *boot
+      - *report
+      - name: Discover workflow, collect all job results and render final verification report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/ci/render-ci-summary.py
+      - *job_result

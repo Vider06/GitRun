@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Validate GitRun systemd units in an isolated, non-invasive systemd context."""
+
 from __future__ import annotations
 
 import os
@@ -35,7 +36,10 @@ def run(command: list[str], *, env: dict[str, str] | None = None) -> None:
 
 def main() -> int:
     if shutil.which("systemd-analyze") is None:
-        print("systemd-analyze is required; refusing to skip systemd unit validation", file=sys.stderr)
+        print(
+            "systemd-analyze is required; refusing to skip systemd unit validation",
+            file=sys.stderr,
+        )
         return 1
 
     runner_temp = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
@@ -81,7 +85,10 @@ def main() -> int:
         ),
     )
     command = [
-        "systemd-analyze", "--man=no", "--recursive-errors=yes", "verify",
+        "systemd-analyze",
+        "--man=no",
+        "--recursive-errors=yes",
+        "verify",
         *(str(unit_dir / unit) for unit in (*UNITS, "docker.service")),
     ]
     run(command, env=env)
@@ -91,7 +98,9 @@ def main() -> int:
         source = (ROOT / "systemd" / unit).read_text(encoding="utf-8")
         for marker in markers:
             if marker not in source:
-                errors.append(f"systemd/{unit}: required service contract missing: {marker}")
+                errors.append(
+                    f"systemd/{unit}: required service contract missing: {marker}"
+                )
 
     if errors:
         for error in errors:

@@ -1,4 +1,4 @@
-name: Rustfmt autofix
+name: Repository formatting
 
 on:
   pull_request:
@@ -8,13 +8,11 @@ permissions:
   contents: write
 
 jobs:
-  rustfmt:
-    name: Apply rustfmt
+  format:
+    name: Detect and format repository languages
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      RUST_COMPONENTS: rustfmt,clippy
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -22,72 +20,156 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - name: Rust paths and cache keys
-        id: keys
+      - name: Detect tracked languages and formats
+        id: detect
         shell: bash
         run: |
           set -euo pipefail
-          root="$GITHUB_WORKSPACE/.gitrun-ci"
-          mkdir -p "$root/cargo" "$root/rustup" "$RUNNER_TEMP/tmp"
+          python=false
+          rust=false
+          prettier=false
+          shell=false
+          toml=false
+          powershell=false
+
+          while IFS= read -r -d '' file; do
+            case "${file##*.}" in
+              py) python=true ;;
+              rs) rust=true ;;
+              js|jsx|mjs|cjs|ts|tsx|mts|cts|json|jsonc|yml|yaml|md|mdx|css|scss|less|html|htm|graphql|gql) prettier=true ;;
+              sh|bash) shell=true ;;
+              toml) toml=true ;;
+              ps1|psm1|psd1) powershell=true ;;
+            esac
+          done < <(git ls-files -z)
+
           {
-            echo "CARGO_HOME=$root/cargo"
-            echo "RUSTUP_HOME=$root/rustup"
-            echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target"
-            echo "TMPDIR=$RUNNER_TEMP/tmp"
-            echo "RUSTUP_TOOLCHAIN=1.99.0"
-          } >> "$GITHUB_ENV"
-          mkdir -p "$GITHUB_WORKSPACE/target"
-          echo "$root/cargo/bin" >> "$GITHUB_PATH"
-          ns="gitrun-e1-$RUNNER_OS-$RUNNER_ARCH"
-          comps="$(printf '%s' "$RUST_COMPONENTS" | tr ',' '+')"
-          echo "toolchain=$ns-rustup-1.99.0-$comps" >> "$GITHUB_OUTPUT"
+            echo "python=$python"
+            echo "rust=$rust"
+            echo "prettier=$prettier"
+            echo "shell=$shell"
+            echo "toml=$toml"
+            echo "powershell=$powershell"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Restore Rust toolchain cache
-        id: c_tc
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            .gitrun-ci/rustup
-            .gitrun-ci/cargo/bin
-          key: ${{ steps.keys.outputs.toolchain }}
+          echo "Detected formatter targets:"
+          echo "  Prettier: $prettier"
+          echo "  Python/Ruff: $python"
+          echo "  Rust/rustfmt: $rust"
+          echo "  Shell/shfmt: $shell"
+          echo "  TOML/Taplo: $toml"
+          echo "  PowerShell/PSScriptAnalyzer: $powershell"
 
-      - name: Install Rust toolchain
+      - name: Verify Node.js for Prettier
+        if: steps.detect.outputs.prettier == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$CARGO_HOME/bin:$PATH"
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --fail --silent --show-error --location --retry 3               https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-            chmod +x "$RUNNER_TEMP/rustup-init.sh"
-            RUSTUP_INIT_SKIP_PATH_CHECK=yes               "$RUNNER_TEMP/rustup-init.sh"               -y --profile minimal --default-toolchain none --no-modify-path
-          fi
-          rustup toolchain install 1.99.0             --profile minimal             --component rustfmt             --no-self-update
-          rustup default 1.99.0
-          rustfmt --version
+          node --version
+          npm --version
 
-      - name: Save Rust toolchain cache
-        if: success() && steps.c_tc.outputs.cache-matched-key != steps.c_tc.outputs.cache-primary-key
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Apply Prettier outside GitHub workflows
+        if: steps.detect.outputs.prettier == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files -z -- . ':(exclude).github/workflows/**' |
+            xargs -0 -r npm exec --yes --package=prettier@3.6.2 -- prettier --write --ignore-unknown
+
+      - name: Prepare Python formatter
+        if: steps.detect.outputs.python == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/format-venv"
+          "$RUNNER_TEMP/format-venv/bin/python" -m pip install --disable-pip-version-check ruff==0.17.3
+          "$RUNNER_TEMP/format-venv/bin/ruff" --version
+
+      - name: Apply Ruff format
+        if: steps.detect.outputs.python == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(git ls-files -z '*.py')
+          if (("${#files[@]}" > 0)); then
+            "$RUNNER_TEMP/format-venv/bin/ruff" format "${files[@]}"
+          fi
+
+      - name: Install Rust formatter
+        if: steps.detect.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with:
-          path: |
-            .gitrun-ci/rustup
-            .gitrun-ci/cargo/bin
-          key: ${{ steps.c_tc.outputs.cache-primary-key }}
+          toolchain: 1.99.0
+          components: rustfmt
 
       - name: Apply rustfmt
+        if: steps.detect.outputs.rust == 'true'
+        shell: bash
+        run: cargo fmt --all
+
+      - name: Install Shell formatter
+        if: steps.detect.outputs.shell == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes shfmt
+
+      - name: Apply shfmt
+        if: steps.detect.outputs.shell == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(git ls-files -z '*.sh' '*.bash')
+          if (("${#files[@]}" > 0)); then
+            shfmt -w -i 2 "${files[@]}"
+          fi
+
+      - name: Install TOML formatter
+        if: steps.detect.outputs.toml == 'true'
+        shell: bash
+        run: cargo install taplo-cli --version 0.9.3 --locked
+
+      - name: Apply Taplo
+        if: steps.detect.outputs.toml == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(git ls-files -z '*.toml')
+          if (("${#files[@]}" > 0)); then
+            taplo fmt "${files[@]}"
+          fi
+
+      - name: Apply PowerShell formatting
+        if: steps.detect.outputs.powershell == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command pwsh -ErrorAction SilentlyContinue)) {
+            throw 'PowerShell is required to format tracked PowerShell files.'
+          }
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force -AllowClobber
+          $files = git ls-files '*.ps1' '*.psm1' '*.psd1'
+          foreach ($file in $files) {
+            $source = Get-Content -LiteralPath $file -Raw
+            $formatted = Invoke-Formatter -ScriptDefinition $source
+            if ($null -ne $formatted -and $formatted -cne $source) {
+              Set-Content -LiteralPath $file -Value $formatted -NoNewline
+            }
+          }
+
+      - name: Commit and push formatting changes
         shell: bash
         env:
           PUSH_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
-          cargo fmt --all
-          if git diff --quiet --exit-code; then
-            echo "rustfmt: already clean"
+          git add -u
+          if git diff --cached --quiet --exit-code; then
+            echo "No formatting changes detected; skipping commit and push."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add --all
-          git commit -m "style: apply rustfmt"
+          git commit -m "style: format repository sources"
           git push origin "HEAD:$PUSH_BRANCH"

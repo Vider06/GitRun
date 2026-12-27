@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Assert that the CLI and Control Manager remain independent of the Dashboard."""
+
 from __future__ import annotations
 
 import subprocess
@@ -12,7 +13,10 @@ ROOT = Path(__file__).resolve().parents[2]
 def main() -> int:
     result = subprocess.run(
         ("cargo", "tree", "--locked", "-e", "normal", "-p", "gitrun-cli"),
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     )
     graph = result.stdout
     errors = []
@@ -26,10 +30,14 @@ def main() -> int:
     )
     for relative in required:
         if not (ROOT / relative).is_file():
-            errors.append(f"required shared management backend file is missing: {relative}")
+            errors.append(
+                f"required shared management backend file is missing: {relative}"
+            )
     legacy = ROOT / "crates/gitrun-dashboard-tauri/src-tauri/src/control_manager.rs"
     if legacy.exists():
-        errors.append(f"dashboard-local Control Manager implementation must not exist: {legacy.relative_to(ROOT)}")
+        errors.append(
+            f"dashboard-local Control Manager implementation must not exist: {legacy.relative_to(ROOT)}"
+        )
     if errors:
         for error in errors:
             print(f"::error::{error}", file=sys.stderr)

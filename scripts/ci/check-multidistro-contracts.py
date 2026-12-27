@@ -6,6 +6,7 @@ portable. Known legacy host integrations are inventoried with exact per-file
 budgets until they are migrated to gitrun-platform. New or expanded direct
 platform assumptions fail the check.
 """
+
 from __future__ import annotations
 
 import os
@@ -29,23 +30,33 @@ PATTERNS = {
 # existing file is a regression just as much as a new file would be.
 RUNTIME_BASELINE = {
     "crates/gitrun-setup/src/lib.rs": {
-        "apt-get": 13, "dpkg": 12, "systemctl": 38, "systemd-path": 28,
+        "apt-get": 13,
+        "dpkg": 12,
+        "systemctl": 38,
+        "systemd-path": 28,
     },
     "crates/gitrun-updater/src/lib.rs": {"apt-get": 14},
     # Updater diagnostics: Debian package identity markers and Control Manager
     # unit-file probes. The latter are reached only after Systemd detection.
     "crates/gitrun-updater/src/state.rs": {"dpkg": 2, "systemd-path": 6},
     "crates/gitrun-cli/src/main.rs": {
-        "apt-get": 2, "dpkg": 5, "systemctl": 6, "systemd-path": 12,
+        "apt-get": 2,
+        "dpkg": 5,
+        "systemctl": 6,
+        "systemd-path": 12,
     },
     "crates/gitrun-recovery/src/lib.rs": {
-        "systemctl": 6, "systemd-path": 7,
+        "systemctl": 6,
+        "systemd-path": 7,
     },
     "crates/gitrun-management/src/backend.rs": {
-        "systemctl": 11, "systemd-path": 6,
+        "systemctl": 11,
+        "systemd-path": 6,
     },
     "crates/gitrun-management/src/control_manager.rs": {
-        "systemctl": 2, "systemd-path": 3, "systemd-run": 1,
+        "systemctl": 2,
+        "systemd-path": 3,
+        "systemd-run": 1,
     },
     "crates/gitrun-cli/src/manage.rs": {"systemctl": 1},
 }
@@ -72,9 +83,9 @@ CONTEXT_ALLOWLIST = {
 
 PREFIX_ALLOWLIST = (
     ".github/workflows/",  # GitHub-hosted/self-hosted runner provisioning, not product runtime.
-    "docker/",             # Pinned Debian container build environments.
-    "Core/Dockers/",       # Pinned Debian runner/workbench container build environments.
-    "systemd/",            # Native systemd unit definitions.
+    "docker/",  # Pinned Debian container build environments.
+    "Core/Dockers/",  # Pinned Debian runner/workbench container build environments.
+    "systemd/",  # Native systemd unit definitions.
 )
 
 FILE_ALLOWLIST = {
@@ -103,15 +114,30 @@ def read_text(path: Path) -> str | None:
 def check_platform_catalog(errors: list[str]) -> None:
     source = (ROOT / "crates/gitrun-platform/src/lib.rs").read_text(encoding="utf-8")
     required = (
-        "Apt", "Dnf", "Zypper", "Pacman", "Apk", "Xbps", "Emerge",
-        "Systemd", "OpenRc", "Runit",
-        "ManagedService", "ServiceAction", "service_command_candidates",
-        "service_command", "service_is_installed", "trusted_privilege_escalation_binary",
+        "Apt",
+        "Dnf",
+        "Zypper",
+        "Pacman",
+        "Apk",
+        "Xbps",
+        "Emerge",
+        "Systemd",
+        "OpenRc",
+        "Runit",
+        "ManagedService",
+        "ServiceAction",
+        "service_command_candidates",
+        "service_command",
+        "service_is_installed",
+        "trusted_privilege_escalation_binary",
         "known_distributions_prefer_their_native_package_manager",
     )
     missing = [item for item in required if item not in source]
     if missing:
-        errors.append("gitrun-platform is missing expected platform contracts: " + ", ".join(missing))
+        errors.append(
+            "gitrun-platform is missing expected platform contracts: "
+            + ", ".join(missing)
+        )
 
 
 def check_release_package_boundaries(errors: list[str]) -> None:
@@ -132,12 +158,16 @@ def check_release_package_boundaries(errors: list[str]) -> None:
     for job in expected_jobs:
         count = release.count(f"\n  {job}:\n")
         if count != 1:
-            errors.append(f"release workflow must declare {job} exactly once; found {count}")
+            errors.append(
+                f"release workflow must declare {job} exactly once; found {count}"
+            )
 
     install_notes = release.find('"## Install or update",')
     overview_notes = release.find('"## Release overview",')
     if install_notes < 0 or overview_notes < 0 or install_notes > overview_notes:
-        errors.append("release notes must put install/update instructions before the release overview")
+        errors.append(
+            "release notes must put install/update instructions before the release overview"
+        )
 
     required_targets = (
         "x86_64-unknown-linux-gnu",
@@ -168,7 +198,7 @@ def check_release_package_boundaries(errors: list[str]) -> None:
         'if [ "$DESKTOP_ARCH" = "x86_64" ]',
         "Alpine ARM64 Desktop APK must not be published",
         "GitRun-Desktop-$VERSION-linux-$DESKTOP_ARCH-musl-xbps.xbps",
-        "desktop_package_formats:[\"deb\",\"rpm\",\"archlinux\",\"appimage\",\"apk\",\"xbps\"],desktop_package_arches:{apk:[\"x86_64\"],xbps:[\"x86_64\",\"aarch64\"]}",
+        'desktop_package_formats:["deb","rpm","archlinux","appimage","apk","xbps"],desktop_package_arches:{apk:["x86_64"],xbps:["x86_64","aarch64"]}',
         'depends: ["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)", polkit]',
         "grep -Fq libwebkit2gtk-4_1-0",
     )
@@ -179,19 +209,27 @@ def check_release_package_boundaries(errors: list[str]) -> None:
     # Desktop GNU and musl targets are one matrix per lifecycle stage. Keep
     # the four target variants together while preserving distro-specific steps.
     build_job = release.split("  build-dashboard:\n", 1)[1].split("  collect:\n", 1)[0]
-    package_job = release.split("  package-dashboard:\n", 1)[1].split("  migration-package:\n", 1)[0]
+    package_job = release.split("  package-dashboard:\n", 1)[1].split(
+        "  migration-package:\n", 1
+    )[0]
     for legacy_job in ("build-dashboard-musl:", "package-dashboard-musl:"):
         if legacy_job in release:
-            errors.append(f"Desktop matrix must not be split into the legacy job {legacy_job}")
+            errors.append(
+                f"Desktop matrix must not be split into the legacy job {legacy_job}"
+            )
     for target in required_targets:
         if f"target: {target}" not in build_job:
             errors.append(f"Unified Desktop build matrix is missing {target}")
         if f"target: {target}" not in package_job:
             errors.append(f"Unified Desktop package matrix is missing {target}")
     if "kind: gnu" not in build_job or "kind: musl" not in build_job:
-        errors.append("Unified Desktop build matrix must retain GNU and musl build paths")
+        errors.append(
+            "Unified Desktop build matrix must retain GNU and musl build paths"
+        )
     if "kind: gnu" not in package_job or "kind: musl" not in package_job:
-        errors.append("Unified Desktop package matrix must retain GNU and musl package paths")
+        errors.append(
+            "Unified Desktop package matrix must retain GNU and musl package paths"
+        )
     native_package_contracts = (
         "package-server:\n    name: Package Server target matrix\n    needs: [prepare, collect]\n    runs-on: ${{ matrix.runner }}",
         "package-dashboard:\n    name: Package independent Desktop",
@@ -209,9 +247,13 @@ def check_release_package_boundaries(errors: list[str]) -> None:
         if contract not in release:
             errors.append(f"Native package matrix is missing {contract}")
     if "xbps-static-latest.x86_64-musl.tar.xz" in release:
-        errors.append("XBPS packaging must not hardcode the x86_64 static tool for ARM64 jobs")
+        errors.append(
+            "XBPS packaging must not hardcode the x86_64 static tool for ARM64 jobs"
+        )
     if "pattern: dashboard-package-*" not in release:
-        errors.append("Desktop package collection must merge every target-specific package artifact")
+        errors.append(
+            "Desktop package collection must merge every target-specific package artifact"
+        )
 
     if 'xbps_stage="$RUNNER_TEMP/xbps-stage"' not in release:
         errors.append("XBPS must use a dedicated init-neutral staging directory")
@@ -225,32 +267,66 @@ def check_release_package_boundaries(errors: list[str]) -> None:
         if '"$xbps_create"' not in block or '"$xbps_stage"' not in block:
             errors.append("XBPS archive creation must consume the init-neutral stage")
         if '"$xbps_create"' in block and '"$package_stage"' in block:
-            errors.append("XBPS archive must not consume the systemd-enabled package stage")
+            errors.append(
+                "XBPS archive must not consume the systemd-enabled package stage"
+            )
 
 
 def check_native_init_package_resources(errors: list[str]) -> None:
     """Validate the packaged OpenRC/runit files as executable service contracts."""
     release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    resources = (ROOT / "crates/gitrun-setup/src/resources.rs").read_text(encoding="utf-8")
+    resources = (ROOT / "crates/gitrun-setup/src/resources.rs").read_text(
+        encoding="utf-8"
+    )
     setup = (ROOT / "crates/gitrun-setup/src/lib.rs").read_text(encoding="utf-8")
 
     expected = {
-        "packaging/gitrun-service": ("GITHUB_TOKEN|GITRUN_*", "/usr/bin/gitrun", 'exec "$executable" "$@"'),
-        "packaging/openrc/gitrun": ("#!/sbin/openrc-run", 'command_args_foreground="scheduler"', "supervisor=supervise-daemon", "respawn_delay=5", "mkdir -p /var/log/gitrun", "need net docker"),
-        "packaging/openrc/gitrun-gsr": ("#!/sbin/openrc-run", 'command_args_foreground="gsr-watchdog"', "supervisor=supervise-daemon", "respawn_delay=5", "mkdir -p /var/log/gitrun", "need gitrun"),
+        "packaging/gitrun-service": (
+            "GITHUB_TOKEN|GITRUN_*",
+            "/usr/bin/gitrun",
+            'exec "$executable" "$@"',
+        ),
+        "packaging/openrc/gitrun": (
+            "#!/sbin/openrc-run",
+            'command_args_foreground="scheduler"',
+            "supervisor=supervise-daemon",
+            "respawn_delay=5",
+            "mkdir -p /var/log/gitrun",
+            "need net docker",
+        ),
+        "packaging/openrc/gitrun-gsr": (
+            "#!/sbin/openrc-run",
+            'command_args_foreground="gsr-watchdog"',
+            "supervisor=supervise-daemon",
+            "respawn_delay=5",
+            "mkdir -p /var/log/gitrun",
+            "need gitrun",
+        ),
         "packaging/runit/gitrun/run": ("#!/bin/sh", "gitrun-service scheduler"),
-        "packaging/runit/gitrun/log/run": ("#!/bin/sh", "svlogd -tt /var/log/gitrun/gitrun"),
+        "packaging/runit/gitrun/log/run": (
+            "#!/bin/sh",
+            "svlogd -tt /var/log/gitrun/gitrun",
+        ),
         "packaging/runit/gitrun-gsr/run": ("#!/bin/sh", "gitrun-service gsr-watchdog"),
-        "packaging/runit/gitrun-gsr/log/run": ("#!/bin/sh", "svlogd -tt /var/log/gitrun/gitrun-gsr"),
+        "packaging/runit/gitrun-gsr/log/run": (
+            "#!/bin/sh",
+            "svlogd -tt /var/log/gitrun/gitrun-gsr",
+        ),
         "packaging/apk-pre-remove": ("rc-service", "rc-update del"),
         "packaging/apk-post-upgrade": ("rc-service", "restart"),
         "packaging/xbps/INSTALL": ("ACTION", "sv restart", "UPDATE"),
         "packaging/xbps/REMOVE": ("ACTION", "sv down", "UPDATE"),
-        "packaging/gitrun-migration-prerm": ("in-favour", "gitrun-server", "systemctl disable --now"),
+        "packaging/gitrun-migration-prerm": (
+            "in-favour",
+            "gitrun-server",
+            "systemctl disable --now",
+        ),
     }
     launcher = read_text(ROOT / "packaging/gitrun-service") or ""
     if "gitrun-recovery" in launcher:
-        errors.append("native service launcher must not invoke the separate Recovery application")
+        errors.append(
+            "native service launcher must not invoke the separate Recovery application"
+        )
 
     for relative, markers in expected.items():
         path = ROOT / relative
@@ -269,7 +345,9 @@ def check_native_init_package_resources(errors: list[str]) -> None:
             continue
         for marker in markers:
             if marker not in source:
-                errors.append(f"{relative} is missing required contract marker: {marker}")
+                errors.append(
+                    f"{relative} is missing required contract marker: {marker}"
+                )
         syntax = subprocess.run(
             ["sh", "-n", str(path)], check=False, capture_output=True, text=True
         )
@@ -289,7 +367,9 @@ def check_native_init_package_resources(errors: list[str]) -> None:
     )
     for marker in resource_markers:
         if marker not in resources:
-            errors.append(f"setup resources are not sourced from the packaged file: {marker}")
+            errors.append(
+                f"setup resources are not sourced from the packaged file: {marker}"
+            )
 
     for marker in (
         "resources::GITRUN_SERVICE",
@@ -304,21 +384,23 @@ def check_native_init_package_resources(errors: list[str]) -> None:
         'Path::new("/var/service")',
     ):
         if marker not in setup:
-            errors.append(f"setup lifecycle is missing packaged native-init contract: {marker}")
+            errors.append(
+                f"setup lifecycle is missing packaged native-init contract: {marker}"
+            )
 
     workflow_markers = (
         'install -m 0755 packaging/gitrun-service "$package_stage/usr/libexec/gitrun/gitrun-service"',
         'install -m 0755 packaging/openrc/gitrun "$package_stage/etc/init.d/gitrun"',
         'install -m 0755 packaging/openrc/gitrun-gsr "$package_stage/etc/init.d/gitrun-gsr"',
-        'usr/libexec/gitrun/gitrun-service',
-        'etc/init.d/gitrun etc/init.d/gitrun-gsr',
+        "usr/libexec/gitrun/gitrun-service",
+        "etc/init.d/gitrun etc/init.d/gitrun-gsr",
         "preremove: packaging/apk-pre-remove",
         "postupgrade: packaging/apk-post-upgrade",
         ".pre-deinstall$",
         ".post-upgrade$",
         'install -m 0755 packaging/xbps/INSTALL "$xbps_stage/INSTALL"',
         'install -m 0755 packaging/xbps/REMOVE "$xbps_stage/REMOVE"',
-        'python3 scripts/ci/build-xbps-server-package.py',
+        "python3 scripts/ci/build-xbps-server-package.py",
         'install -m 0755 packaging/runit/gitrun/run "$xbps_stage/etc/sv/gitrun/run"',
         'install -m 0755 packaging/runit/gitrun/log/run "$xbps_stage/etc/sv/gitrun/log/run"',
         'install -m 0755 packaging/runit/gitrun-gsr/run "$xbps_stage/etc/sv/gitrun-gsr/run"',
@@ -329,7 +411,9 @@ def check_native_init_package_resources(errors: list[str]) -> None:
     )
     for marker in workflow_markers:
         if marker not in release:
-            errors.append(f"release packaging is missing native-init integration: {marker}")
+            errors.append(
+                f"release packaging is missing native-init integration: {marker}"
+            )
 
     xbps_builder = read_text(ROOT / "scripts/ci/build-xbps-server-package.py") or ""
     xbps_builder_markers = (
@@ -355,7 +439,8 @@ def check_native_init_package_resources(errors: list[str]) -> None:
     nfpm_marker = 'cat > "$RUNNER_TEMP/nfpm.yaml" <<NFPM'
     nfpm_source = (
         release.split(nfpm_marker, 1)[1].split("\n          NFPM", 1)[0]
-        if nfpm_marker in release and "\n          NFPM" in release.split(nfpm_marker, 1)[1]
+        if nfpm_marker in release
+        and "\n          NFPM" in release.split(nfpm_marker, 1)[1]
         else ""
     )
     nfpm_config = re.sub(r"(?m)^ {10}", "", nfpm_source)
@@ -364,7 +449,9 @@ def check_native_init_package_resources(errors: list[str]) -> None:
         r"(?m)^  scripts:\n    postupgrade: packaging/apk-post-upgrade$",
         apk_section.group(0),
     ):
-        errors.append("APK post-upgrade hook must use the dedicated top-level APK scripts section")
+        errors.append(
+            "APK post-upgrade hook must use the dedicated top-level APK scripts section"
+        )
 
     overrides = re.search(r"(?ms)^overrides:\n(.*)\Z", nfpm_config)
     apk_override = (
@@ -372,12 +459,16 @@ def check_native_init_package_resources(errors: list[str]) -> None:
         if overrides
         else None
     )
-    if not apk_override or not re.search(r"(?m)^    depends: \[musl\]$", apk_override.group(0)):
+    if not apk_override or not re.search(
+        r"(?m)^    depends: \[musl\]$", apk_override.group(0)
+    ):
         errors.append("APK musl dependency must remain under overrides.apk")
     if apk_override and "scripts:" in apk_override.group(0):
         errors.append("APK lifecycle scripts must not be nested under overrides.apk")
     if apk_override and "preremove:" in apk_override.group(0):
-        errors.append("nFPM APK overrides must not contain a preremove hook; use the generic preremove hook")
+        errors.append(
+            "nFPM APK overrides must not contain a preremove hook; use the generic preremove hook"
+        )
 
     if "init-neutral" in release:
         errors.append("native APK/XBPS packages must not be described as init-neutral")
@@ -386,12 +477,21 @@ def check_native_init_package_resources(errors: list[str]) -> None:
 def check_portable_privilege_helpers(errors: list[str]) -> None:
     cli = (ROOT / "crates/gitrun-cli/src/main.rs").read_text(encoding="utf-8")
     updater = (ROOT / "crates/gitrun-updater/src/lib.rs").read_text(encoding="utf-8")
-    if "run_privileged_cli_action(" not in cli or "trusted_privilege_command()" not in cli:
-        errors.append("CLI uninstall/reinstall must use the trusted platform privilege helper directly")
+    if (
+        "run_privileged_cli_action(" not in cli
+        or "trusted_privilege_command()" not in cli
+    ):
+        errors.append(
+            "CLI uninstall/reinstall must use the trusted platform privilege helper directly"
+        )
     if "run_embedded_privileged_helper(" in cli:
-        errors.append("CLI must not execute user-owned temporary scripts with elevated privileges")
+        errors.append(
+            "CLI must not execute user-owned temporary scripts with elevated privileges"
+        )
     if "trusted_privilege_escalation_binary()" not in updater:
-        errors.append("updater dependency installation must support the platform privilege helper")
+        errors.append(
+            "updater dependency installation must support the platform privilege helper"
+        )
 
     for relative in ("scripts/uninstall.sh", "scripts/reinstall-latest.sh"):
         source = read_text(ROOT / relative)
@@ -403,15 +503,28 @@ def check_portable_privilege_helpers(errors: list[str]) -> None:
         if "[[ " in source or "(( " in source or "bash" in source:
             errors.append(f"{relative} contains Bash-only syntax")
         if "trusted_helper" not in source or "/usr/bin/doas" not in source:
-            errors.append(f"{relative} must validate and support doas as a privilege helper")
-        syntax = subprocess.run(["sh", "-n", str(ROOT / relative)], check=False, capture_output=True, text=True)
+            errors.append(
+                f"{relative} must validate and support doas as a privilege helper"
+            )
+        syntax = subprocess.run(
+            ["sh", "-n", str(ROOT / relative)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
         if syntax.returncode:
-            errors.append(f"{relative} failed POSIX shell syntax validation: {syntax.stderr.strip()}")
+            errors.append(
+                f"{relative} failed POSIX shell syntax validation: {syntax.stderr.strip()}"
+            )
 
 
 def check_dashboard_service_manager_contract(errors: list[str]) -> None:
-    backend = (ROOT / "crates/gitrun-management/src/backend.rs").read_text(encoding="utf-8")
-    control = (ROOT / "crates/gitrun-management/src/control_manager.rs").read_text(encoding="utf-8")
+    backend = (ROOT / "crates/gitrun-management/src/backend.rs").read_text(
+        encoding="utf-8"
+    )
+    control = (ROOT / "crates/gitrun-management/src/control_manager.rs").read_text(
+        encoding="utf-8"
+    )
     platform = (ROOT / "crates/gitrun-platform/src/lib.rs").read_text(encoding="utf-8")
     required_backend = (
         "gitrun_platform::detect_service_manager()",
@@ -421,18 +534,38 @@ def check_dashboard_service_manager_contract(errors: list[str]) -> None:
         "gitrun_platform::ManagedService::Gsr",
     )
     missing = [item for item in required_backend if item not in backend]
-    required_platform = ("ServiceManager::Systemd", "ServiceManager::OpenRc", "ServiceManager::Runit")
+    required_platform = (
+        "ServiceManager::Systemd",
+        "ServiceManager::OpenRc",
+        "ServiceManager::Runit",
+    )
     missing.extend(item for item in required_platform if item not in platform)
     if missing:
-        errors.append("Dashboard service operations are missing native init-system routing: " + ", ".join(missing))
-    if "pkexec_path()" not in backend or "gitrun_platform::trusted_privilege_escalation_binary" not in backend:
+        errors.append(
+            "Dashboard service operations are missing native init-system routing: "
+            + ", ".join(missing)
+        )
+    if (
+        "pkexec_path()" not in backend
+        or "gitrun_platform::trusted_privilege_escalation_binary" not in backend
+    ):
         errors.append(
             "Dashboard service controls must retain a trusted pkexec/sudo/doas privilege fallback"
         )
-    if 'PathBuf::from("/usr/bin/systemctl")' in backend or 'PathBuf::from("/bin/systemctl")' in backend:
-        errors.append("Dashboard service controls must not hardcode systemctl executable paths")
-    if "detect_service_manager()" not in control or "ServiceManager::Systemd" not in control:
-        errors.append("Control Manager IPC must be gated to its installed systemd service backend")
+    if (
+        'PathBuf::from("/usr/bin/systemctl")' in backend
+        or 'PathBuf::from("/bin/systemctl")' in backend
+    ):
+        errors.append(
+            "Dashboard service controls must not hardcode systemctl executable paths"
+        )
+    if (
+        "detect_service_manager()" not in control
+        or "ServiceManager::Systemd" not in control
+    ):
+        errors.append(
+            "Control Manager IPC must be gated to its installed systemd service backend"
+        )
 
 
 def check_setup_native_lifecycle_contract(errors: list[str]) -> None:
@@ -469,16 +602,26 @@ def check_setup_native_lifecycle_contract(errors: list[str]) -> None:
             "missing: " + ", ".join(missing)
         )
     if 'Command::new("/usr/bin/apt-get").args(["install"' in setup:
-        errors.append("Docker bootstrap must not invoke apt-get outside the Apt package-manager branch")
+        errors.append(
+            "Docker bootstrap must not invoke apt-get outside the Apt package-manager branch"
+        )
     if '"-Syu"' in setup:
         errors.append("Docker bootstrap must not trigger a full Arch system upgrade")
 
-    install_services = setup.split("fn install_gitrun_service_definitions", 1)[1].split("fn start_gitrun_services", 1)[0]
-    start_services = setup.split("fn start_gitrun_services", 1)[1].split("fn stop_gitrun_services", 1)[0]
+    install_services = setup.split("fn install_gitrun_service_definitions", 1)[1].split(
+        "fn start_gitrun_services", 1
+    )[0]
+    start_services = setup.split("fn start_gitrun_services", 1)[1].split(
+        "fn stop_gitrun_services", 1
+    )[0]
     if "ensure_runit_service_link(service)" in install_services:
-        errors.append("runit service links must not be enabled while setup is still writing configuration")
+        errors.append(
+            "runit service links must not be enabled while setup is still writing configuration"
+        )
     if "ensure_runit_service_link(service)" not in start_services:
-        errors.append("runit service links must be created only in the service-start phase")
+        errors.append(
+            "runit service links must be created only in the service-start phase"
+        )
 
 
 def check_updater_native_package_contract(errors: list[str]) -> None:
@@ -507,7 +650,9 @@ def check_updater_native_package_contract(errors: list[str]) -> None:
 
 
 def check_recovery_service_manager_contract(errors: list[str]) -> None:
-    recovery = (ROOT / "crates/gitrun-recovery/src/json_recovery.rs").read_text(encoding="utf-8")
+    recovery = (ROOT / "crates/gitrun-recovery/src/json_recovery.rs").read_text(
+        encoding="utf-8"
+    )
     required = (
         "main_library_restore_mode",
         "ServiceManager::Systemd",
@@ -540,14 +685,18 @@ def main() -> int:
         if content is None:
             continue
 
-        counts = {name: len(pattern.findall(content)) for name, pattern in PATTERNS.items()}
+        counts = {
+            name: len(pattern.findall(content)) for name, pattern in PATTERNS.items()
+        }
         counts = {name: count for name, count in counts.items() if count}
         if not counts:
             continue
 
         if relative in CONDITIONAL_RUNTIME_ALLOWLIST:
             contract = CONDITIONAL_RUNTIME_ALLOWLIST[relative]
-            limits = {key: value for key, value in contract.items() if key != "description"}
+            limits = {
+                key: value for key, value in contract.items() if key != "description"
+            }
             for name, count in counts.items():
                 limit = limits.get(name, 0)
                 if count != limit:
@@ -630,7 +779,9 @@ def main() -> int:
         for error in errors:
             print(f"- {error}", file=sys.stderr)
         return 1
-    print("Multi-distro contract audit: PASS (conditional integrations and known runtime debt are reported separately)")
+    print(
+        "Multi-distro contract audit: PASS (conditional integrations and known runtime debt are reported separately)"
+    )
     return 0
 
 

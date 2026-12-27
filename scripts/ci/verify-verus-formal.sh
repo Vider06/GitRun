@@ -65,7 +65,7 @@ phase=preflight
 record_result() {
   local source="$1"
   local status="$2"
-  printf '%s\t%s\n' "$source" "$status" >> "$results"
+  printf '%s\t%s\n' "$source" "$status" >>"$results"
 }
 
 proof_failures=0
@@ -74,7 +74,7 @@ record_verus_diagnostic() {
   local step="$1" command_text="$2" exit_code="$3" output="$4"
   local log="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/logs/verus-${step//[^A-Za-z0-9_.-]/_}.log"
   mkdir -p "$(dirname "$log")"
-  printf '%s\n' "$output" > "$log"
+  printf '%s\n' "$output" >"$log"
   python3 scripts/ci/ci-job-report.py diagnostic \
     --step "$step" --command "$command_text" --exit-code "$exit_code" --log-file "$log"
 }
@@ -100,7 +100,7 @@ record_successful_verus_results() {
   local source
   local counts
   local minimum_expected="${#sources[@]}"
-  if (( minimum_expected == 0 )); then
+  if ((minimum_expected == 0)); then
     minimum_expected=1
   fi
   if ! counts="$(verus_result_counts "$output")"; then
@@ -112,8 +112,8 @@ record_successful_verus_results() {
     echo "Verus returned success without a parseable verification summary for $target; refusing to mark its sources PROVEN." >&2
     return 1
   fi
-  read -r verified_count error_count <<< "$counts"
-  if (( verified_count < minimum_expected || error_count != 0 )); then
+  read -r verified_count error_count <<<"$counts"
+  if ((verified_count < minimum_expected || error_count != 0)); then
     proof_failures=$((proof_failures + 1))
     for source in "${sources[@]}"; do
       record_result "$source" UNVERIFIED
@@ -172,7 +172,7 @@ run_verus_workspace() {
   if output="$(cargo -vv verus verify --locked --workspace --exclude gitrun-dashboard-tauri --lib -- --expand-errors --time --time-expanded --log-all --multiple-errors "$verus_multiple_errors" --cfg verus 2>&1)"; then
     printf '%s\n' "$output"
     summary_count="$(printf '%s\n' "$output" | grep -Ec 'verification results:: [0-9]+ verified, [0-9]+ errors' || true)"
-    if (( summary_count < expected_packages + 1 )); then
+    if ((summary_count < expected_packages + 1)); then
       proof_failures=$((proof_failures + 1))
       for source in "${sources[@]}"; do
         record_result "$source" UNVERIFIED
@@ -186,7 +186,7 @@ run_verus_workspace() {
       if [[ "$summary_line" =~ $result_pattern ]]; then
         verified_count="${BASH_REMATCH[1]}"
         error_count="${BASH_REMATCH[2]}"
-        if (( error_count != 0 )); then
+        if ((error_count != 0)); then
           proof_failures=$((proof_failures + 1))
           for source in "${sources[@]}"; do
             record_result "$source" UNVERIFIED
@@ -275,7 +275,7 @@ PY
 trap finish_verus_report EXIT
 
 mkdir -p "$(dirname "$results")"
-: > "$results"
+: >"$results"
 
 if [[ ! -x "$verus" ]]; then
   echo "Verus executable is missing or not executable: $verus" >&2
@@ -329,8 +329,8 @@ PY
 
 echo "Verus executable: $verus"
 mkdir -p "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci"
-printf 'Verus\t%s\n' "$("$verus" --version 2>&1 | head -n 1)" >> "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/tools.tsv"
-printf 'cargo-verus\t%s\n' "$(cargo verus --version 2>&1 | head -n 1 || true)" >> "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/tools.tsv"
+printf 'Verus\t%s\n' "$("$verus" --version 2>&1 | head -n 1)" >>"${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/tools.tsv"
+printf 'cargo-verus\t%s\n' "$(cargo verus --version 2>&1 | head -n 1 || true)" >>"${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-ci/tools.tsv"
 phase=smoke
 echo "Verifying the pinned verifier smoke test."
 smoke_output="$("$verus" --expand-errors --time --time-expanded --log-all --multiple-errors "$verus_multiple_errors" --cfg verus verification/verus/smoke.rs 2>&1)" || {

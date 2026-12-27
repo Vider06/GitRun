@@ -52,7 +52,9 @@ def build_server_package(args: argparse.Namespace) -> Path:
         if not Path(required).is_file():
             raise FileNotFoundError(f"XBPS tool does not exist: {required}")
     if not stage.is_dir():
-        raise FileNotFoundError(f"XBPS package staging directory does not exist: {stage}")
+        raise FileNotFoundError(
+            f"XBPS package staging directory does not exist: {stage}"
+        )
     if not install_hook.is_file() or not remove_hook.is_file():
         raise FileNotFoundError("XBPS lifecycle hook source is missing")
     if "sv restart" not in install_hook.read_text(encoding="utf-8"):
@@ -108,7 +110,11 @@ def build_server_package(args: argparse.Namespace) -> Path:
     # XBPS repository indexes store the package's canonical archive filename.
     # Keep that filename intact until every repository query has completed.
     archives = sorted(repository.glob(f"{package_id}*.xbps"))
-    if len(archives) != 1 or not archives[0].is_file() or archives[0].stat().st_size == 0:
+    if (
+        len(archives) != 1
+        or not archives[0].is_file()
+        or archives[0].stat().st_size == 0
+    ):
         names = ", ".join(path.name for path in archives) or "<none>"
         raise RuntimeError(
             f"Expected exactly one non-empty XBPS archive for {package_id}; found: {names}"
@@ -125,7 +131,9 @@ def build_server_package(args: argparse.Namespace) -> Path:
         path.startswith("./etc/systemd/") or path.startswith("./usr/lib/systemd/")
         for path in archive_listing
     ):
-        raise RuntimeError("XBPS package must contain runit resources, not systemd units")
+        raise RuntimeError(
+            "XBPS package must contain runit resources, not systemd units"
+        )
 
     subprocess.run(
         [args.rindex, "-a", str(archive)],

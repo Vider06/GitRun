@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build GitRun and validate the installed systemd service-unit contracts."""
+
 from __future__ import annotations
 
 import shutil
@@ -38,18 +39,26 @@ def run(*command: str) -> None:
 
 def main() -> int:
     if shutil.which("systemd-analyze") is None:
-        print("systemd-analyze is required to validate the service units", file=sys.stderr)
+        print(
+            "systemd-analyze is required to validate the service units", file=sys.stderr
+        )
         return 1
 
     run("cargo", "build", "--locked", "-p", "gitrun-cli", "--bin", "gitrun")
     run("sudo", "install", "-Dm0755", "target/debug/gitrun", "/usr/local/bin/gitrun")
     run(
-        "sudo", "install", "-Dm0600", "config/config.example.env",
+        "sudo",
+        "install",
+        "-Dm0600",
+        "config/config.example.env",
         "/etc/gitrun/gitrun.env",
     )
     for unit in UNITS:
         run(
-            "sudo", "install", "-Dm0644", f"systemd/{unit}",
+            "sudo",
+            "install",
+            "-Dm0644",
+            f"systemd/{unit}",
             f"/etc/systemd/system/{unit}",
         )
 
@@ -81,11 +90,15 @@ def main() -> int:
         "gitrun-control.service",
     ):
         if marker not in setup:
-            errors.append(f"crates/gitrun-setup/src/lib.rs: required marker missing: {marker}")
+            errors.append(
+                f"crates/gitrun-setup/src/lib.rs: required marker missing: {marker}"
+            )
 
     cli = (ROOT / "crates/gitrun-cli/src/main.rs").read_text(encoding="utf-8")
     if "gsr-watchdog" not in cli:
-        errors.append("crates/gitrun-cli/src/main.rs: gsr-watchdog command marker missing")
+        errors.append(
+            "crates/gitrun-cli/src/main.rs: gsr-watchdog command marker missing"
+        )
 
     if errors:
         for error in errors:

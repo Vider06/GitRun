@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check security-sensitive release and runtime configuration invariants."""
+
 from __future__ import annotations
 
 import sys
@@ -43,7 +44,9 @@ def main() -> int:
         content = (ROOT / relative).read_text(encoding="utf-8")
         for needle in needles:
             if needle in content:
-                errors.append(f"{relative}: forbidden security marker present: {needle}")
+                errors.append(
+                    f"{relative}: forbidden security marker present: {needle}"
+                )
     if errors:
         for error in errors:
             print(f"::error::{error}", file=sys.stderr)

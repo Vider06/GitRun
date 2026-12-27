@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Ensure every executable entry point guards unsupported Android runtimes."""
+
 from __future__ import annotations
 
 import re
@@ -30,7 +31,10 @@ def main() -> int:
             (
                 index
                 for index, line in enumerate(lines)
-                if re.match(r"^\s*(?:pub\s+)?fn\s+main\s*\(\s*\)\s*(?:->\s*[^{}]+)?\s*\{?\s*$", line)
+                if re.match(
+                    r"^\s*(?:pub\s+)?fn\s+main\s*\(\s*\)\s*(?:->\s*[^{}]+)?\s*\{?\s*$",
+                    line,
+                )
             ),
             None,
         )
@@ -53,7 +57,9 @@ def main() -> int:
         for error in errors:
             print(f"::error::{error}", file=sys.stderr)
         return 1
-    print(f"Android runtime guard verified in all {len(ENTRYPOINTS)} executable entry points.")
+    print(
+        f"Android runtime guard verified in all {len(ENTRYPOINTS)} executable entry points."
+    )
     return 0
 
 

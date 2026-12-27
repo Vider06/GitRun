@@ -6,24 +6,39 @@
 # ============================================================================
 CI_DIR="${RUNNER_TEMP:?RUNNER_TEMP is not set}/gitrun-ci"
 CI_LOGS="$CI_DIR/logs"
-CI_STEPS="$CI_DIR/steps.tsv"        # label <TAB> ok|fail|warn <TAB> seconds
-CI_CACHES="$CI_DIR/caches.tsv"      # name <TAB> exact|partial|miss <TAB> size <TAB> key
-CI_CHECKS="$CI_DIR/checks.tsv"      # level <TAB> ok|fail <TAB> name <TAB> detail
-CI_ANNOT="$CI_DIR/annotations.txt"  # one bullet per error annotation (for the PR comment)
-CI_TAILS="$CI_DIR/tails.txt"        # tail of every failed command
-CI_DETAILS="$CI_DIR/details.md"      # job-specific detail sections
+CI_STEPS="$CI_DIR/steps.tsv"       # label <TAB> ok|fail|warn <TAB> seconds
+CI_CACHES="$CI_DIR/caches.tsv"     # name <TAB> exact|partial|miss <TAB> size <TAB> key
+CI_CHECKS="$CI_DIR/checks.tsv"     # level <TAB> ok|fail <TAB> name <TAB> detail
+CI_ANNOT="$CI_DIR/annotations.txt" # one bullet per error annotation (for the PR comment)
+CI_TAILS="$CI_DIR/tails.txt"       # tail of every failed command
+CI_DETAILS="$CI_DIR/details.md"    # job-specific detail sections
 mkdir -p "$CI_LOGS"
 touch "$CI_STEPS" "$CI_CACHES" "$CI_CHECKS" "$CI_ANNOT" "$CI_TAILS" "$CI_DETAILS"
-export CI_DIR CI_LOGS CI_ANNOT CI_DETAILS
+export CI_DIR CI_LOGS CI_STEPS CI_CACHES CI_CHECKS CI_ANNOT CI_TAILS CI_DETAILS
 CI_MISSING=()
 
 # ---------------------------------------------------------------- basics ----
-ci_arch() { case "${RUNNER_ARCH:-$(uname -m)}" in X64|x86_64|amd64) echo x64 ;; ARM64|aarch64|arm64) echo arm64 ;; *) echo unknown ;; esac; }
+ci_arch() { case "${RUNNER_ARCH:-$(uname -m)}" in X64 | x86_64 | amd64) echo x64 ;; ARM64 | aarch64 | arm64) echo arm64 ;; *) echo unknown ;; esac }
 ci_strip() { sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
-ci_dur() { local s="${1:-0}"; if [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s / 60)) $((s % 60)); else printf '%ds' "$s"; fi; }
-ci_sum() { if [ -n "${CI_DETAILS:-}" ]; then cat >> "$CI_DETAILS"; elif [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat >> "$GITHUB_STEP_SUMMARY"; else cat > /dev/null; fi; }
-ci_esc() { local s="$1"; s="${s//%/%25}"; s="${s//$'\r'/%0D}"; s="${s//$'\n'/%0A}"; printf '%s' "$s"; }
-ci_escp() { local s; s="$(ci_esc "$1")"; s="${s//:/%3A}"; s="${s//,/%2C}"; printf '%s' "$s"; }
+ci_dur() {
+  local s="${1:-0}"
+  if [ "$s" -ge 60 ]; then printf '%dm%02ds' $((s / 60)) $((s % 60)); else printf '%ds' "$s"; fi
+}
+ci_sum() { if [ -n "${CI_DETAILS:-}" ]; then cat >>"$CI_DETAILS"; elif [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat >>"$GITHUB_STEP_SUMMARY"; else cat >/dev/null; fi; }
+ci_esc() {
+  local s="$1"
+  s="${s//%/%25}"
+  s="${s//$'\r'/%0D}"
+  s="${s//$'\n'/%0A}"
+  printf '%s' "$s"
+}
+ci_escp() {
+  local s
+  s="$(ci_esc "$1")"
+  s="${s//:/%3A}"
+  s="${s//,/%2C}"
+  printf '%s' "$s"
+}
 
 # ci_annot LEVEL FILE LINE COL TITLE MESSAGE  -> GitHub annotation (+ bullet for errors)
 ci_annot() {
@@ -36,7 +51,7 @@ ci_annot() {
     printf '::%s %s::%s\n' "$1" "${p%,}" "$(ci_esc "${6:-}")"
   fi
   if [ "$1" = error ]; then
-    printf '• %s%s %s\n' "${2:-}" "${3:+:$3}" "${5:+[$5] }${6:-}" >> "$CI_ANNOT"
+    printf '• %s%s %s\n' "${2:-}" "${3:+:$3}" "${5:+[$5] }${6:-}" >>"$CI_ANNOT"
   fi
   return 0
 }
@@ -48,14 +63,17 @@ ci_note() { printf 'ℹ️  %s\n' "$*"; }
 # ci_run LABEL CMD...   run with timing, own log group, tail on failure.
 # CI_LEVEL=warning ci_run ...  => advisory: failure becomes a warning.
 ci_run() {
-  local label="$1"; shift
+  local label="$1"
+  shift
   local slug log t0 rc dur lvl="${CI_LEVEL:-error}" had_e=0
   slug="$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '_')"
   log="$CI_LOGS/$slug.log"
   case $- in *e*) had_e=1 ;; esac
   t0=$(date +%s)
   echo "::group::▶ $label"
-  printf '$'; printf ' %q' "$@"; echo
+  printf '$'
+  printf ' %q' "$@"
+  echo
   set +e
   "$@" 2>&1 | tee "$log"
   rc=${PIPESTATUS[0]}
@@ -64,7 +82,7 @@ ci_run() {
   echo "::endgroup::"
   if [ "$rc" -eq 0 ]; then
     printf '✅ %s (%s)\n' "$label" "$(ci_dur "$dur")"
-    printf '%s\tok\t%s\n' "$label" "$dur" >> "$CI_STEPS"
+    printf '%s\tok\t%s\n' "$label" "$dur" >>"$CI_STEPS"
     return 0
   fi
   echo "──── last 40 lines of: $label ────"
@@ -72,20 +90,25 @@ ci_run() {
   if [ "$lvl" = warning ]; then
     printf '⚠️  %s failed (exit %s) — advisory, not blocking\n' "$label" "$rc"
     ci_annot warning "" "" "" "$label" "advisory check failed (exit $rc) after $(ci_dur "$dur"); see log"
-    printf '%s\twarn\t%s\n' "$label" "$dur" >> "$CI_STEPS"
+    printf '%s\twarn\t%s\n' "$label" "$dur" >>"$CI_STEPS"
     return 0
   fi
   printf '❌ %s failed (exit %s) after %s\n' "$label" "$rc" "$(ci_dur "$dur")"
   printf '::error title=%s::exit code %s after %s\n' "$(ci_escp "$label")" "$rc" "$(ci_dur "$dur")"
-  { echo "### $label (exit $rc)"; tail -n 25 "$log" | ci_strip; echo; } >> "$CI_TAILS"
-  printf '%s\tfail\t%s\n' "$label" "$dur" >> "$CI_STEPS"
+  {
+    echo "### $label (exit $rc)"
+    tail -n 25 "$log" | ci_strip
+    echo
+  } >>"$CI_TAILS"
+  printf '%s\tfail\t%s\n' "$label" "$dur" >>"$CI_STEPS"
   return "$rc"
 }
 ci_adv() { CI_LEVEL=warning ci_run "$@"; }
 
 # ci_retry TRIES DELAY CMD...
 ci_retry() {
-  local n="$1" d="$2" i rc=1; shift 2
+  local n="$1" d="$2" i rc=1
+  shift 2
   for ((i = 1; i <= n; i++)); do
     if "$@"; then
       return 0
@@ -143,23 +166,31 @@ ci_tool() {
   if [ -f "$dir/.ok" ] && [ -x "$dir/$member" ]; then
     printf '✔ %s %s already installed (%s)\n' "$name" "$ver" "$dir"
   else
-    rm -rf "$dir"; mkdir -p "$dir"
+    rm -rf "$dir"
+    mkdir -p "$dir"
     ci_download "$url" "$tmp" "$sha" "$optional_download" || return 1
     case "$mode" in
-      bin) install -m 0755 "$tmp" "$dir/$name" ;;
-      dir) tar -xf "$tmp" -C "$dir" ;;
-      archive)
-        mkdir -p "$dir/.x"; tar -xf "$tmp" -C "$dir/.x"
-        found="$(find "$dir/.x" -type f -name "$member" | head -n 1)"
-        [ -n "$found" ] || { ci_err "$member not found inside ${url##*/}"; return 1; }
-        install -m 0755 "$found" "$dir/$member"; rm -rf "$dir/.x" ;;
+    bin) install -m 0755 "$tmp" "$dir/$name" ;;
+    dir) tar -xf "$tmp" -C "$dir" ;;
+    archive)
+      mkdir -p "$dir/.x"
+      tar -xf "$tmp" -C "$dir/.x"
+      found="$(find "$dir/.x" -type f -name "$member" | head -n 1)"
+      [ -n "$found" ] || {
+        ci_err "$member not found inside ${url##*/}"
+        return 1
+      }
+      install -m 0755 "$found" "$dir/$member"
+      rm -rf "$dir/.x"
+      ;;
     esac
-    rm -f "$tmp"; chmod +x "$dir/$member" 2>/dev/null || true
-    printf '%s\n' "${sha:-unverified}" > "$dir/.ok"
+    rm -f "$tmp"
+    chmod +x "$dir/$member" 2>/dev/null || true
+    printf '%s\n' "${sha:-unverified}" >"$dir/.ok"
     printf '✔ %s %s installed (%s)\n' "$name" "$ver" "$dir"
   fi
   export PATH="$dir:$PATH"
-  [ -z "${GITHUB_PATH:-}" ] || echo "$dir" >> "$GITHUB_PATH"
+  [ -z "${GITHUB_PATH:-}" ] || echo "$dir" >>"$GITHUB_PATH"
 }
 
 # Pinned tools. Hashes were computed from the real release assets.
@@ -168,9 +199,18 @@ ci_ensure_jq() {
   local v=1.8.2 u=https://github.com/jqlang/jq/releases/download/jq-1.8.2 a h
   a="$(ci_arch)"
   case "$a" in
-    x64) h=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f; u="$u/jq-linux-amd64" ;;
-    arm64) h=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309; u="$u/jq-linux-arm64" ;;
-    *) ci_err "jq: unsupported architecture $a"; return 1 ;;
+  x64)
+    h=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f
+    u="$u/jq-linux-amd64"
+    ;;
+  arm64)
+    h=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309
+    u="$u/jq-linux-arm64"
+    ;;
+  *)
+    ci_err "jq: unsupported architecture $a"
+    return 1
+    ;;
   esac
   ci_tool jq "$v" "$u" "$h" bin
 }
@@ -179,9 +219,18 @@ ci_ensure_shellcheck() {
   local v=v0.11.0 u=https://github.com/koalaman/shellcheck/releases/download/v0.11.0 a h
   a="$(ci_arch)"
   case "$a" in
-    x64) h=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198; u="$u/shellcheck-v0.11.0.linux.x86_64.tar.xz" ;;
-    arm64) h=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588; u="$u/shellcheck-v0.11.0.linux.aarch64.tar.xz" ;;
-    *) ci_err "shellcheck: unsupported architecture $a"; return 1 ;;
+  x64)
+    h=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+    u="$u/shellcheck-v0.11.0.linux.x86_64.tar.xz"
+    ;;
+  arm64)
+    h=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+    u="$u/shellcheck-v0.11.0.linux.aarch64.tar.xz"
+    ;;
+  *)
+    ci_err "shellcheck: unsupported architecture $a"
+    return 1
+    ;;
   esac
   ci_tool shellcheck "$v" "$u" "$h" archive
 }
@@ -190,9 +239,18 @@ ci_ensure_actionlint() {
   local v=1.7.12 u=https://github.com/rhysd/actionlint/releases/download/v1.7.12 a h
   a="$(ci_arch)"
   case "$a" in
-    x64) h=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8; u="$u/actionlint_1.7.12_linux_amd64.tar.gz" ;;
-    arm64) h=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6; u="$u/actionlint_1.7.12_linux_arm64.tar.gz" ;;
-    *) ci_err "actionlint: unsupported architecture $a"; return 1 ;;
+  x64)
+    h=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    u="$u/actionlint_1.7.12_linux_amd64.tar.gz"
+    ;;
+  arm64)
+    h=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+    u="$u/actionlint_1.7.12_linux_arm64.tar.gz"
+    ;;
+  *)
+    ci_err "actionlint: unsupported architecture $a"
+    return 1
+    ;;
   esac
   ci_tool actionlint "$v" "$u" "$h" archive
 }
@@ -201,9 +259,18 @@ ci_ensure_hadolint() {
   local v=2.15.1 u=https://github.com/hadolint/hadolint/releases/download/v2.15.1 a h
   a="$(ci_arch)"
   case "$a" in
-    x64) h=c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507; u="$u/hadolint-linux-x86_64" ;;
-    arm64) h=f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d; u="$u/hadolint-linux-arm64" ;;
-    *) ci_err "hadolint: unsupported architecture $a"; return 1 ;;
+  x64)
+    h=c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507
+    u="$u/hadolint-linux-x86_64"
+    ;;
+  arm64)
+    h=f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d
+    u="$u/hadolint-linux-arm64"
+    ;;
+  *)
+    ci_err "hadolint: unsupported architecture $a"
+    return 1
+    ;;
   esac
   ci_tool hadolint "$v" "$u" "$h" bin
 }
@@ -212,9 +279,18 @@ ci_ensure_pwsh() {
   local v=7.6.6 u=https://github.com/PowerShell/PowerShell/releases/download/v7.6.6 a h
   a="$(ci_arch)"
   case "$a" in
-    x64) h=ddbc4a2d113bbd46d283cfedcbcd117a70caefd7673f41f2b4e0000badf103bc; u="$u/powershell-7.6.6-linux-x64.tar.gz" ;;
-    arm64) h=924829e54c983648f6f1419a2dc7f9433c861b2fb5bd57736ff096c24f133729; u="$u/powershell-7.6.6-linux-arm64.tar.gz" ;;
-    *) ci_err "pwsh: unsupported architecture $a"; return 1 ;;
+  x64)
+    h=ddbc4a2d113bbd46d283cfedcbcd117a70caefd7673f41f2b4e0000badf103bc
+    u="$u/powershell-7.6.6-linux-x64.tar.gz"
+    ;;
+  arm64)
+    h=924829e54c983648f6f1419a2dc7f9433c861b2fb5bd57736ff096c24f133729
+    u="$u/powershell-7.6.6-linux-arm64.tar.gz"
+    ;;
+  *)
+    ci_err "pwsh: unsupported architecture $a"
+    return 1
+    ;;
   esac
   ci_tool pwsh "$v" "$u" "$h" dir
 }
@@ -223,9 +299,18 @@ ci_ensure_cargo_deny() {
   local u=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2 a h
   a="$(ci_arch)"
   case "$a" in
-    x64) h=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f; u="$u/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz" ;;
-    arm64) h=995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d; u="$u/cargo-deny-0.20.2-aarch64-unknown-linux-musl.tar.gz" ;;
-    *) ci_err "cargo-deny: unsupported architecture $a"; return 1 ;;
+  x64)
+    h=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+    u="$u/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz"
+    ;;
+  arm64)
+    h=995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d
+    u="$u/cargo-deny-0.20.2-aarch64-unknown-linux-musl.tar.gz"
+    ;;
+  *)
+    ci_err "cargo-deny: unsupported architecture $a"
+    return 1
+    ;;
   esac
   ci_tool cargo-deny 0.20.2 "$u" "$h" archive
 }
@@ -235,7 +320,7 @@ ci_ensure_cargo_audit() {
   source_root="${RUNNER_TOOL_CACHE:-$CI_DIR/tools}/gitrun-tools/cargo-audit/0.22.2-source-$(ci_arch)"
   if [ -x "$source_root/bin/cargo-audit" ] && "$source_root/bin/cargo-audit" --version 2>/dev/null | grep -q ' 0.22.2'; then
     export PATH="$source_root/bin:$PATH"
-    [ -z "${GITHUB_PATH:-}" ] || echo "$source_root/bin" >> "$GITHUB_PATH"
+    [ -z "${GITHUB_PATH:-}" ] || echo "$source_root/bin" >>"$GITHUB_PATH"
     return 0
   fi
 
@@ -255,7 +340,7 @@ ci_ensure_cargo_audit() {
     ci_run "cargo install cargo-audit (fallback)" cargo install --locked --version 0.22.2 --root "$source_root" cargo-audit || return 1
   fi
   export PATH="$source_root/bin:$PATH"
-  [ -z "${GITHUB_PATH:-}" ] || echo "$source_root/bin" >> "$GITHUB_PATH"
+  [ -z "${GITHUB_PATH:-}" ] || echo "$source_root/bin" >>"$GITHUB_PATH"
 }
 
 # ------------------------------------------------ system prerequisites ----
@@ -275,7 +360,7 @@ ci_apt() {
       return 1
     fi
     $sudo bash "$mirror_script"
-    : > "$CI_DIR/apt-mirror-forced"
+    : >"$CI_DIR/apt-mirror-forced"
   fi
 
   # GitHub's Ubuntu images may include Microsoft's optional package feed.
@@ -287,9 +372,9 @@ ci_apt() {
   local apt_sourcelist="$CI_DIR/apt-sources.list"
   if [ ! -f "$CI_DIR/apt-sources-prepared" ]; then
     mkdir -p "$apt_sourceparts"
-    : > "$apt_sourcelist"
+    : >"$apt_sourcelist"
     if [ -f /etc/apt/sources.list ]; then
-      grep -Eiv 'packages[.]microsoft[.]com' /etc/apt/sources.list > "$apt_sourcelist" || true
+      grep -Eiv 'packages[.]microsoft[.]com' /etc/apt/sources.list >"$apt_sourcelist" || true
     fi
     shopt -s nullglob
     local source
@@ -301,7 +386,7 @@ ci_apt() {
       fi
     done
     shopt -u nullglob
-    : > "$CI_DIR/apt-sources-prepared"
+    : >"$CI_DIR/apt-sources-prepared"
   fi
 
   # Bound network waits without changing the workflow/job timeout, and keep
@@ -309,14 +394,17 @@ ci_apt() {
   if [ ! -f "$CI_DIR/apt-updated" ]; then
     started=$(date +%s)
     echo "[$(date -Is)] apt-get update started (Ubuntu sources; optional Microsoft feed excluded)"
-    if (set -o pipefail; $sudo apt-get \
-      -o Dir::Etc::sourcelist="$apt_sourcelist" \
-      -o Dir::Etc::sourceparts="$apt_sourceparts/" \
-      -o Acquire::http::Timeout=30 \
-      -o Acquire::https::Timeout=30 \
-      -o Acquire::Retries=2 \
-      update 2>&1 | tee "$CI_LOGS/apt-update.log"); then
-      : > "$CI_DIR/apt-updated"
+    if (
+      set -o pipefail
+      $sudo apt-get \
+        -o Dir::Etc::sourcelist="$apt_sourcelist" \
+        -o Dir::Etc::sourceparts="$apt_sourceparts/" \
+        -o Acquire::http::Timeout=30 \
+        -o Acquire::https::Timeout=30 \
+        -o Acquire::Retries=2 \
+        update 2>&1 | tee "$CI_LOGS/apt-update.log"
+    ); then
+      : >"$CI_DIR/apt-updated"
       echo "[$(date -Is)] apt-get update finished in $(($(date +%s) - started))s"
     else
       rc=$?
@@ -327,11 +415,14 @@ ci_apt() {
 
   started=$(date +%s)
   echo "[$(date -Is)] apt-get install started: $*"
-  if (set -o pipefail; $sudo env DEBIAN_FRONTEND=noninteractive apt-get \
-    -o Acquire::http::Timeout=30 \
-    -o Acquire::https::Timeout=30 \
-    -o Acquire::Retries=2 \
-    install -y --no-install-recommends "$@" 2>&1 | tee "$CI_LOGS/apt.log"); then
+  if (
+    set -o pipefail
+    $sudo env DEBIAN_FRONTEND=noninteractive apt-get \
+      -o Acquire::http::Timeout=30 \
+      -o Acquire::https::Timeout=30 \
+      -o Acquire::Retries=2 \
+      install -y --no-install-recommends "$@" 2>&1 | tee "$CI_LOGS/apt.log"
+  ); then
     echo "[$(date -Is)] apt-get install finished in $(($(date +%s) - started))s"
     return 0
   else
@@ -344,7 +435,10 @@ ci_apt() {
 ci_need() {
   local c="$1" p="${2:-$1}"
   if command -v "$c" >/dev/null 2>&1; then return 0; fi
-  if ci_apt "$p" && command -v "$c" >/dev/null 2>&1; then ci_note "installed $p (provides $c)"; return 0; fi
+  if ci_apt "$p" && command -v "$c" >/dev/null 2>&1; then
+    ci_note "installed $p (provides $c)"
+    return 0
+  fi
   CI_MISSING+=("command '$c' (apt package: $p)")
 }
 # ci_need_pkg PACKAGE...  -> dpkg libraries (headers etc.)
@@ -353,11 +447,17 @@ ci_need_pkg() {
   for p in "$@"; do
     dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || miss+=("$p")
   done
-  if [ "${#miss[@]}" -gt 0 ] && ci_apt "${miss[@]}"; then ci_note "installed: ${miss[*]}"; miss=(); fi
+  if [ "${#miss[@]}" -gt 0 ] && ci_apt "${miss[@]}"; then
+    ci_note "installed: ${miss[*]}"
+    miss=()
+  fi
   for p in "${miss[@]}"; do CI_MISSING+=("package '$p'"); done
 }
 ci_need_report() {
-  [ "${#CI_MISSING[@]}" -eq 0 ] && { echo "✅ system prerequisites present"; return 0; }
+  [ "${#CI_MISSING[@]}" -eq 0 ] && {
+    echo "✅ system prerequisites present"
+    return 0
+  }
   local m pk=()
   for m in "${CI_MISSING[@]}"; do
     ci_err "missing on this runner image: $m"
@@ -385,7 +485,10 @@ ci_cargo_deny() {
 ci_image_fp() {
   {
     # shellcheck source=/dev/null
-    (. /etc/os-release 2>/dev/null; echo "${ID:-?}-${VERSION_ID:-?}")
+    (
+      . /etc/os-release 2>/dev/null
+      echo "${ID:-?}-${VERSION_ID:-?}"
+    )
     getconf GNU_LIBC_VERSION 2>/dev/null
     cc --version 2>/dev/null | head -n 1
     uname -m
@@ -396,7 +499,10 @@ ci_diag() {
   echo "::group::Runner diagnostics"
   echo "runner: ${RUNNER_NAME:-?} (${RUNNER_OS:-?}/${RUNNER_ARCH:-?})  job: ${GITHUB_JOB:-?}  sha: ${GITHUB_SHA:0:12}"
   # shellcheck source=/dev/null
-  echo "image : $( (. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}") ) | $(getconf GNU_LIBC_VERSION 2>/dev/null) | fingerprint $(ci_image_fp)"
+  echo "image : $( (
+    . /etc/os-release 2>/dev/null
+    echo "${PRETTY_NAME:-unknown}"
+  )) | $(getconf GNU_LIBC_VERSION 2>/dev/null) | fingerprint $(ci_image_fp)"
   echo "kernel: $(uname -srm)  cpus: $(nproc 2>/dev/null || echo ?)  load: $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
   df -hT "$ws" "$RUNNER_TEMP" 2>/dev/null || true
   df -i "$ws" "$RUNNER_TEMP" 2>/dev/null || true
@@ -411,7 +517,10 @@ ci_diag() {
   else
     echo "docker daemon: not installed"
   fi
-  if [ "${CI_VERBOSE:-0}" = 1 ]; then echo "--- environment (secrets filtered) ---"; env | grep -viE 'token|secret|password|key' | sort; fi
+  if [ "${CI_VERBOSE:-0}" = 1 ]; then
+    echo "--- environment (secrets filtered) ---"
+    env | grep -viE 'token|secret|password|key' | sort
+  fi
   echo "::endgroup::"
   avail_kb="$(df -Pk "$ws" | awk 'NR==2{print $4}')"
   temp_avail_kb="$(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}')"
@@ -431,16 +540,17 @@ ci_diag() {
 
 # ci_check LEVEL NAME CMD...   (error|warn) collects results, never exits
 ci_check() {
-  local lvl="$1" name="$2" out rc started elapsed result; shift 2
+  local lvl="$1" name="$2" out rc started elapsed result
+  shift 2
   started="$(date +%s)"
   if out="$("$@" 2>&1)"; then
-    elapsed=$(( $(date +%s) - started ))
+    elapsed=$(($(date +%s) - started))
     printf '✅ %s%s\n' "$name" "${out:+ — ${out%%$'\n'*}}"
-    printf '%s\tok\t%s\t%s\n' "$lvl" "$name" "${out%%$'\n'*}" >> "$CI_CHECKS"
+    printf '%s\tok\t%s\t%s\n' "$lvl" "$name" "${out%%$'\n'*}" >>"$CI_CHECKS"
     result=ok
   else
     rc=$?
-    elapsed=$(( $(date +%s) - started ))
+    elapsed=$(($(date +%s) - started))
     out="${out%%$'\n'*}"
     if [ "$lvl" = error ]; then
       printf '❌ %s — %s\n' "$name" "${out:-exit $rc}"
@@ -451,61 +561,72 @@ ci_check() {
       ci_annot warning "" "" "" "$name" "${out:-exit $rc}"
       result=warn
     fi
-    printf '%s\tfail\t%s\t%s\n' "$lvl" "$name" "${out:-exit $rc}" >> "$CI_CHECKS"
+    printf '%s\tfail\t%s\t%s\n' "$lvl" "$name" "${out:-exit $rc}" >>"$CI_CHECKS"
   fi
-  printf '%s\t%s\t%s\n' "$name" "$result" "$elapsed" >> "$CI_STEPS"
+  printf '%s\t%s\t%s\n' "$name" "$result" "$elapsed" >>"$CI_STEPS"
   return 0
 }
 # ci_checks_finish TITLE -> summary table, returns 1 if any error-level check failed
 ci_checks_finish() {
   local lvl st name detail bad=0
   {
-    echo "### $1"; echo; echo "| Check | Result | Detail |"; echo "|---|---|---|"
+    echo "### $1"
+    echo
+    echo "| Check | Result | Detail |"
+    echo "|---|---|---|"
     while IFS=$'\t' read -r lvl st name detail; do
-      if [ "$st" = ok ]; then echo "| $name | ✅ | ${detail//|/\\|} |"
-      elif [ "$lvl" = error ]; then echo "| $name | ❌ | ${detail//|/\\|} |"; bad=1
+      if [ "$st" = ok ]; then
+        echo "| $name | ✅ | ${detail//|/\\|} |"
+      elif [ "$lvl" = error ]; then
+        echo "| $name | ❌ | ${detail//|/\\|} |"
+        bad=1
       else echo "| $name | ⚠️ | ${detail//|/\\|} |"; fi
-    done < "$CI_CHECKS"
+    done <"$CI_CHECKS"
     echo
   } | ci_sum
-  while IFS=$'\t' read -r lvl st name detail; do if [ "$st" = fail ] && [ "$lvl" = error ]; then bad=1; fi; done < "$CI_CHECKS"
+  while IFS=$'\t' read -r lvl st name detail; do if [ "$st" = fail ] && [ "$lvl" = error ]; then bad=1; fi; done <"$CI_CHECKS"
   return "$bad"
 }
 
 # ci_gate LEVEL NAME CMD...  like ci_check, but the output is NOT captured: use it for
 # functions that print their own annotations. CMD returns non-zero when it found problems.
 ci_gate() {
-  local lvl="$1" name="$2" rc icon="❌" started elapsed result; shift 2
+  local lvl="$1" name="$2" rc icon="❌" started elapsed result
+  shift 2
   started="$(date +%s)"
   if "$@"; then
-    elapsed=$(( $(date +%s) - started ))
+    elapsed=$(($(date +%s) - started))
     printf '✅ %s\n' "$name"
-    printf '%s\tok\t%s\t\n' "$lvl" "$name" >> "$CI_CHECKS"
+    printf '%s\tok\t%s\t\n' "$lvl" "$name" >>"$CI_CHECKS"
     result=ok
   else
     rc=$?
-    elapsed=$(( $(date +%s) - started ))
-    if [ "$lvl" != error ]; then icon="⚠️"; result=warn; else result=fail; fi
+    elapsed=$(($(date +%s) - started))
+    if [ "$lvl" != error ]; then
+      icon="⚠️"
+      result=warn
+    else result=fail; fi
     printf '%s %s (exit %s)\n' "$icon" "$name" "$rc"
-    printf '%s\tfail\t%s\tsee annotations / log\n' "$lvl" "$name" >> "$CI_CHECKS"
+    printf '%s\tfail\t%s\tsee annotations / log\n' "$lvl" "$name" >>"$CI_CHECKS"
   fi
-  printf '%s\t%s\t%s\n' "$name" "$result" "$elapsed" >> "$CI_STEPS"
+  printf '%s\t%s\t%s\n' "$name" "$result" "$elapsed" >>"$CI_STEPS"
   return 0
 }
 
 # ------------------------------------------------------------ cache logs ----
 # ci_cache_note NAME PRIMARY_KEY MATCHED_KEY PATH...
 ci_cache_note() {
-  local name="$1" primary="$2" matched="$3" res size="-"; shift 3
+  local name="$1" primary="$2" matched="$3" res size="-"
+  shift 3
   if [ -z "$matched" ]; then res=miss; elif [ "$matched" = "$primary" ]; then res=exact; else res=partial; fi
   if [ "$res" != miss ] && [ "$#" -gt 0 ]; then size="$(du -sch "$@" 2>/dev/null | tail -n 1 | cut -f1)"; fi
   printf '🗄️  cache %-22s %-8s %s\n' "$name" "$res" "$size"
   case "$res" in
-    exact) echo "    ↳ identical inputs: nothing to rebuild" ;;
-    partial) echo "    ↳ restored from an older key (${matched}); only what changed gets rebuilt" ;;
-    miss) echo "    ↳ no usable cache: cold start, everything is built/downloaded" ;;
+  exact) echo "    ↳ identical inputs: nothing to rebuild" ;;
+  partial) echo "    ↳ restored from an older key (${matched}); only what changed gets rebuilt" ;;
+  miss) echo "    ↳ no usable cache: cold start, everything is built/downloaded" ;;
   esac
-  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$res" "$size" "$primary" "$matched" >> "$CI_CACHES"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$res" "$size" "$primary" "$matched" >>"$CI_CACHES"
 }
 
 # ---------------------------------------------------- output parsers (awk) ----
@@ -691,15 +812,15 @@ ci_tap() {
 ci_report() {
   local t0 secs lbl st d res sz primary matched line started_at generated_at status status_label report
   t0="$(cat "$CI_DIR/t0" 2>/dev/null || date +%s)"
-  secs=$(( $(date +%s) - t0 ))
+  secs=$(($(date +%s) - t0))
   started_at="$(cat "$CI_DIR/started_at" 2>/dev/null || printf 'unavailable')"
   generated_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
   status="${GITRUN_JOB_STATUS:-unknown}"
   case "$status" in
-    success) status_label="success" ;;
-    failure) status_label="failure" ;;
-    cancelled) status_label="cancelled" ;;
-    *) status_label="unavailable ($status)" ;;
+  success) status_label="success" ;;
+  failure) status_label="failure" ;;
+  cancelled) status_label="cancelled" ;;
+  *) status_label="unavailable ($status)" ;;
   esac
   report="$CI_DIR/report.md"
   # Every job emits the same machine-readable result artifact. The shared
@@ -732,11 +853,11 @@ ci_report() {
       echo "|---|---|---:|"
       while IFS=$'\t' read -r lbl st d; do
         case "$st" in
-          ok) echo "| ${lbl//|/\\|} | success | $(ci_dur "$d") |" ;;
-          warn) echo "| ${lbl//|/\\|} | warning | $(ci_dur "$d") |" ;;
-          *) echo "| ${lbl//|/\\|} | failure | $(ci_dur "$d") |" ;;
+        ok) echo "| ${lbl//|/\\|} | success | $(ci_dur "$d") |" ;;
+        warn) echo "| ${lbl//|/\\|} | warning | $(ci_dur "$d") |" ;;
+        *) echo "| ${lbl//|/\\|} | failure | $(ci_dur "$d") |" ;;
         esac
-      done < "$CI_STEPS"
+      done <"$CI_STEPS"
     else
       echo "_No instrumented command or check steps were recorded for this job. Setup/action step timing remains available in the Actions run view._"
     fi
@@ -748,7 +869,7 @@ ci_report() {
       echo "|---|---|---:|---|---|"
       while IFS=$'\t' read -r lbl res sz primary matched; do
         echo "| $lbl | $res | ${sz:-—} | ${matched:-—} | ${primary:-—} |"
-      done < "$CI_CACHES"
+      done <"$CI_CACHES"
     else
       echo "_No cache restore operation was recorded for this job._"
     fi
@@ -767,8 +888,8 @@ ci_report() {
       head -n 40 "$CI_ANNOT"
       echo
     fi
-  } > "$report"
-  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
+  } >"$report"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$report" >>"$GITHUB_STEP_SUMMARY"; fi
   line="$(awk -F'\t' '{printf "%s=%s ", $1, $2}' "$CI_CACHES")"
   {
     echo "secs=$secs"
@@ -777,5 +898,5 @@ ci_report() {
     if [ -s "$CI_ANNOT" ]; then head -c 1800 "$CI_ANNOT" | ci_strip; elif [ -s "$CI_TAILS" ]; then head -c 1800 "$CI_TAILS" | ci_strip; fi
     echo
     echo "GITRUN_EOF"
-  } >> "${GITHUB_OUTPUT:-/dev/null}"
+  } >>"${GITHUB_OUTPUT:-/dev/null}"
 }

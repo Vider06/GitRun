@@ -49,7 +49,6 @@ Current source target: GitRun <!-- gitrun-version:start -->1.9.1<!-- gitrun-vers
 - Correct the runner toolchain permission audit so symlink mode bits are not treated as ordinary file permissions.
 - Publish the release manifest, reference library, SBOM, provenance and Cargo dependency metadata alongside the Linux artifacts.
 
-
 ## GitRun 1.8.16 — GTUU runner recovery and privileged delegation
 
 - **Source/product target:** `1.8.16`, recorded in `version.txt`. This entry describes the source line and does not assert that a signed release artifact has been published.
@@ -77,7 +76,6 @@ Current source target: GitRun <!-- gitrun-version:start -->1.9.1<!-- gitrun-vers
 - Keep the plain SSH path usable: OSC 52 remains best effort, GitRun waits briefly, writes a private remote `.txt` fallback and shows receive commands for Windows and Linux. The helper token travels through SSH stdin into an owner-only remote file rather than in process arguments.
 - Use the original shell binary to bootstrap the protected GSR policy before the wrapped GSR agent starts, including the Minimum and Workbench images and the older pinned Workbench Dockerfile adapted by setup.
 - Bump `gitrun-cli` from 0.13.13 to 0.13.14 and `gitrun-setup` from 0.9.9 to 0.9.10; keep matching entries in `Cargo.lock` and synchronize current-source Markdown markers.
-
 
 ## GitRun 1.8.12 — reliable Logs clipboard delivery
 
@@ -191,14 +189,12 @@ Current source target: GitRun <!-- gitrun-version:start -->1.9.1<!-- gitrun-vers
 - Hardened CLI argument-error/help handling around the shared presenter and serialized Linux process-control regression tests to avoid unrelated-child `waitpid` races.
 - Bumped patch versions only for crates changed by this work: `gitrun-cli` 0.13.2 → 0.13.3, `gitrun-dashboard-tauri` 0.11.0 → 0.11.1, `gitrun-gsr` 0.6.2 → 0.6.3 and `gitrun-recovery` 0.6.6 → 0.6.7. Other crates retain their independent SemVer versions.
 
-
 ## GitRun 1.7.0 — Kitty queue-aware evaluation primitives
 
 - **Implementation PR:** [#110](https://github.com/Vider06/GitRun/pull/110). The feature's introduction remains a 1.7.0 historical milestone.
 - Added dependency-free Erlang-C M/M/c queue-wait estimation, deterministic bounded FCFS replay metrics and a capped runner-floor evaluation helper in `gitrun-smart-scheduler::queueing`.
 - The new helpers are evaluation primitives, not a live MPC controller. Production scaling remains behind the existing deterministic reconciliation and resource/policy gates. Erlang-C assumptions and future-data leakage are explicitly documented.
 - This source history entry does not imply a published signed 1.7.0 artifact; use GitHub Releases for installable artifacts.
-
 
 This page keeps the major historical milestones in one place. It is **not** a release download page and does not imply that every source version listed here was published as a signed binary. Use [GitHub Releases](https://github.com/Vider06/GitRun/releases) for published artifacts and inspect CI for the exact commit you intend to deploy.
 
@@ -229,7 +225,6 @@ See [v1.6.2 fixes](v1.6.2-fixes.md) for the shared settings loader and narrowly 
 ## Verification rule
 
 A green workflow is evidence only for the jobs and commit it actually checked. It does not prove that no open security alerts remain, that privileged desktop authorization works on every supported machine, that VM provisioning/recovery was tested on a real hypervisor, or that a customized runner image migrates safely. Validate those flows in the target environment before production rollout.
-
 
 ## 1.7.0 source-line additions — Future Mapping and Think
 

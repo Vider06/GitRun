@@ -39,7 +39,7 @@ else
   echo "sha256sum or shasum is required to hash the release archive" >&2
   exit 1
 fi
-printf '%s  %s\n' "$SHA" "$(basename "$ARCHIVE")" > "$ARCHIVE.sha256"
+printf '%s  %s\n' "$SHA" "$(basename "$ARCHIVE")" >"$ARCHIVE.sha256"
 
 python3 - "$VERSION" "$TARGET" "$(basename "$ARCHIVE")" "$SHA" <<'PY'
 import json

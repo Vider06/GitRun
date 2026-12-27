@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run tracked-file repository hygiene and syntax checks for GitRun CI."""
+
 from __future__ import annotations
 
 import json
@@ -30,7 +31,9 @@ def tracked_files(*patterns: str) -> list[str]:
     return [item for item in git("ls-files", "-z", *patterns).split("\0") if item]
 
 
-def annotate(level: str, message: str, path: str = "", line: int = 0, title: str = "") -> None:
+def annotate(
+    level: str, message: str, path: str = "", line: int = 0, title: str = ""
+) -> None:
     fields = []
     if path:
         fields.append(f"file={path.replace('%', '%25').replace(',', '%2C')}")
@@ -61,16 +64,30 @@ def run_checks() -> int:
             r"\.(example|sample|template|dist)$|(^|/)config/config\.example\.env$|\.example\.env$",
             path,
         ):
-            annotate("error", "looks like a credential or key file: remove it from git and rotate the secret", path, 1, "tracked secret/key file")
+            annotate(
+                "error",
+                "looks like a credential or key file: remove it from git and rotate the secret",
+                path,
+                1,
+                "tracked secret/key file",
+            )
             failures += 1
 
-    conflict = git("grep", "-nIE", "^(<<<<<<<|>>>>>>>) ", "--", ".", ":!*.md", check=False)
+    conflict = git(
+        "grep", "-nIE", "^(<<<<<<<|>>>>>>>) ", "--", ".", ":!*.md", check=False
+    )
     if conflict:
         for item in conflict.splitlines():
             path, _, remainder = item.partition(":")
             line_text, _, _ = remainder.partition(":")
             line = int(line_text) if line_text.isdigit() else 1
-            annotate("error", "unresolved merge conflict marker", path, line, "merge conflict marker")
+            annotate(
+                "error",
+                "unresolved merge conflict marker",
+                path,
+                line,
+                "merge conflict marker",
+            )
             failures += 1
 
     eol = git("ls-files", "--eol")
@@ -81,7 +98,13 @@ def run_checks() -> int:
         if not metadata.startswith("i/crlf"):
             continue
         if re.search(r"\.(sh|ya?ml|env)$|(^|/)Dockerfile[^/]*$|(^|/)Makefile$", path):
-            annotate("error", "file is committed with CRLF line endings: convert to LF", path, 1, "CRLF line endings")
+            annotate(
+                "error",
+                "file is committed with CRLF line endings: convert to LF",
+                path,
+                1,
+                "CRLF line endings",
+            )
             failures += 1
 
     lowered: dict[str, list[str]] = {}
@@ -89,10 +112,16 @@ def run_checks() -> int:
         lowered.setdefault(path.lower(), []).append(path)
     for paths in lowered.values():
         if len(paths) > 1:
-            annotate("error", "two tracked paths differ only by case: " + ", ".join(paths), title="case-insensitive name collision")
+            annotate(
+                "error",
+                "two tracked paths differ only by case: " + ", ".join(paths),
+                title="case-insensitive name collision",
+            )
             failures += 1
 
-    excluded_json = re.compile(r"(^|/)(tsconfig|jsconfig)[^/]*\.json$|(^|/)\.vscode/|devcontainer\.json$")
+    excluded_json = re.compile(
+        r"(^|/)(tsconfig|jsconfig)[^/]*\.json$|(^|/)\.vscode/|devcontainer\.json$"
+    )
     for path in tracked_files("*.json"):
         if excluded_json.search(path):
             continue
@@ -106,7 +135,11 @@ def run_checks() -> int:
     try:
         import yaml
     except ImportError:
-        annotate("error", "PyYAML is required for YAML syntax validation", title="YAML syntax")
+        annotate(
+            "error",
+            "PyYAML is required for YAML syntax validation",
+            title="YAML syntax",
+        )
         failures += 1
     else:
         for path in tracked_files("*.yml", "*.yaml"):
@@ -117,7 +150,9 @@ def run_checks() -> int:
                 mark = getattr(error, "problem_mark", None)
                 line = mark.line + 1 if mark else 1
                 column = mark.column + 1 if mark else 1
-                message = (getattr(error, "problem", None) or str(error)).replace("\n", " ")
+                message = (getattr(error, "problem", None) or str(error)).replace(
+                    "\n", " "
+                )
                 annotate("error", message, path, line, f"YAML syntax (column {column})")
                 failures += 1
 
@@ -132,17 +167,28 @@ def run_checks() -> int:
             except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
                 line_match = re.search(r"line (\d+)", str(error))
                 line = int(line_match.group(1)) if line_match else 1
-                annotate("error", str(error).replace("\n", " "), path, line, "TOML syntax")
+                annotate(
+                    "error", str(error).replace("\n", " "), path, line, "TOML syntax"
+                )
                 failures += 1
 
     # Diff whitespace is advisory, as are size, executable-bit, and Markdown-link
     # hygiene; preserve those severities from the previous workflow implementation.
     if EVENT == "pull_request":
-        diff = git("diff", "--check", "HEAD^1", "HEAD", "--", ".", ":!*.md", check=False)
-    elif EVENT == "push" and subprocess.run(
-        ("git", "rev-parse", "-q", "--verify", "HEAD^"),
-        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-    ).returncode == 0:
+        diff = git(
+            "diff", "--check", "HEAD^1", "HEAD", "--", ".", ":!*.md", check=False
+        )
+    elif (
+        EVENT == "push"
+        and subprocess.run(
+            ("git", "rev-parse", "-q", "--verify", "HEAD^"),
+            cwd=ROOT,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode
+        == 0
+    ):
         diff = git("diff", "--check", "HEAD^", "HEAD", "--", ".", ":!*.md", check=False)
     else:
         diff = ""
@@ -151,7 +197,13 @@ def run_checks() -> int:
     for item in diff.splitlines():
         match = re.match(r"(.+?):(\d+):\s*(.*)", item)
         if match:
-            annotate("warning", match.group(3), match.group(1), int(match.group(2)), "whitespace")
+            annotate(
+                "warning",
+                match.group(3),
+                match.group(1),
+                int(match.group(2)),
+                "whitespace",
+            )
 
     max_bytes = MAX_FILE_MB * 1024 * 1024
     for path in tracked_files():
@@ -163,7 +215,13 @@ def run_checks() -> int:
             continue
         if size > max_bytes:
             mb = size / (1024 * 1024)
-            annotate("warning", f"{mb:.1f} MB tracked in git (limit {MAX_FILE_MB} MB): consider Git LFS or a release asset", path, 1, "large file")
+            annotate(
+                "warning",
+                f"{mb:.1f} MB tracked in git (limit {MAX_FILE_MB} MB): consider Git LFS or a release asset",
+                path,
+                1,
+                "large file",
+            )
 
     for item in git("ls-files", "-s", "--", "*.sh").splitlines():
         metadata, _, path = item.partition("\t")
@@ -173,9 +231,17 @@ def run_checks() -> int:
         except OSError:
             first_two = b""
         if mode != "100755":
-            annotate("warning", "shell script is not executable in git (git update-index --chmod=+x)", path, 1, "script not executable")
+            annotate(
+                "warning",
+                "shell script is not executable in git (git update-index --chmod=+x)",
+                path,
+                1,
+                "script not executable",
+            )
         if first_two != b"#!":
-            annotate("warning", "shell script has no #! line", path, 1, "missing shebang")
+            annotate(
+                "warning", "shell script has no #! line", path, 1, "missing shebang"
+            )
 
     link_re = re.compile(r"\]\(([^)\s]+)\)")
     for markdown in tracked_files("*.md"):
@@ -186,7 +252,13 @@ def run_checks() -> int:
             if not target or target.startswith(("http", "mailto:", "tel:", "/")):
                 continue
             if not (ROOT / Path(markdown).parent / target).exists():
-                annotate("warning", f"relative link target not found: {link}", markdown, 1, "broken link")
+                annotate(
+                    "warning",
+                    f"relative link target not found: {link}",
+                    markdown,
+                    1,
+                    "broken link",
+                )
 
     return 1 if failures else 0
 

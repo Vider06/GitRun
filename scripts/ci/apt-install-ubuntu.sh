@@ -18,10 +18,10 @@ trap 'rm -rf "$apt_config"' EXIT
 sourceparts="$apt_config/sources.list.d"
 mkdir -p "$sourceparts"
 sourcelist="$apt_config/sources.list"
-: > "$sourcelist"
+: >"$sourcelist"
 
 if [ -f /etc/apt/sources.list ]; then
-  grep -Eiv 'packages[.]microsoft[.]com' /etc/apt/sources.list > "$sourcelist" || true
+  grep -Eiv 'packages[.]microsoft[.]com' /etc/apt/sources.list >"$sourcelist" || true
 fi
 
 shopt -s nullglob

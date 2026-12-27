@@ -73,17 +73,17 @@ Run the current Kani suite locally after installing the pinned release:
 ```sh
 cargo install --locked kani-verifier --version 0.68.0
 cargo kani setup
-bash scripts/ci/verify-rust-formal.sh
+python3 scripts/ci/ci-formal.py kani
 ```
 
 Kani remains outside production dependencies and shipped binaries.
 
 ## Verus status
 
-Verus is pinned to `0.2026.11.02.8bf68ee` and installed by
-`scripts/ci/install-verus.sh`. Its required Rust toolchain (`1.99.1`, with
-`rustc-dev` and `llvm-tools`) is installed separately from GitRun's primary
-Rust toolchain (`1.99.0`).
+Verus is pinned to `0.2026.11.22.1ce6a59` and installed by the Python CI
+orchestrator (`python3 scripts/ci/ci-workflow.py install-verus`). Its required
+Rust toolchain (`1.100.0`, with `rustc-dev` and `llvm-tools`) is installed
+separately from GitRun's primary Rust toolchain.
 
 The toolchain smoke proof in `verification/verus/smoke.rs` remains separate
 from source coverage. The Verus runner invokes a standalone verification target for each production

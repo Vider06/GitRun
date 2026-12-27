@@ -6,12 +6,12 @@ Installation, release-build and verification scripts for Linux, macOS and Window
 
 Choose the **GitRun-Server** asset matching the host distribution, architecture and libc from the signed [GitHub Release](https://github.com/Vider06/GitRun/releases) manifest. The current release workflow defines these Server package outputs:
 
-| Package | Targets | Service manager |
-| --- | --- | --- |
-| DEB / RPM | x86_64 and aarch64 GNU | systemd |
-| Arch | x86_64 and aarch64 GNU | systemd |
-| APK | x86_64 and aarch64 musl | OpenRC |
-| XBPS | x86_64 and aarch64 GNU/musl | runit |
+| Package   | Targets                     | Service manager |
+| --------- | --------------------------- | --------------- |
+| DEB / RPM | x86_64 and aarch64 GNU      | systemd         |
+| Arch      | x86_64 and aarch64 GNU      | systemd         |
+| APK       | x86_64 and aarch64 musl     | OpenRC          |
+| XBPS      | x86_64 and aarch64 GNU/musl | runit           |
 
 The workflow also publishes TAR.GZ updater archives and TAR.ZST portable archives for all four GNU/musl architecture targets. These are separate artifacts from native packages. The built-in `gitrun update` path installs the signed archive; it does not replace the distro package. Use the host package manager when updating a native package.
 

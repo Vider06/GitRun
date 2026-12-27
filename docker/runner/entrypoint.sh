@@ -106,7 +106,7 @@ trap 'rm -f "$tmp_policy"' EXIT
   printf 'GITRUN_GSR_COMMAND_WHITELIST_ENABLED=%s\n' "$GITRUN_GSR_COMMAND_WHITELIST_ENABLED"
   printf 'GITRUN_GSR_COMMAND_WHITELIST=%s\n' "$GITRUN_GSR_COMMAND_WHITELIST"
   printf 'GITRUN_GSR_VIOLATION_ACTION=%s\n' "$GITRUN_GSR_VIOLATION_ACTION"
-} > "$tmp_policy"
+} >"$tmp_policy"
 chown root:root "$tmp_policy"
 chmod 0444 "$tmp_policy"
 mv -f "$tmp_policy" "$GSR_POLICY_FILE"

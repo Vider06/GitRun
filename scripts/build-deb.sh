@@ -53,7 +53,7 @@ for size in 32 64 128 256 512; do
   install -D -m 0644 "$ROOT/assets/gitrun-icon-$size.png" "$root/usr/share/icons/hicolor/${size}x${size}/apps/gitrun.png"
 done
 
-cat > "$root/DEBIAN/control" <<CONTROL
+cat >"$root/DEBIAN/control" <<CONTROL
 Package: gitrun
 Version: $VERSION
 Section: utils

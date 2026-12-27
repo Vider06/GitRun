@@ -98,7 +98,6 @@ Use a protected Docker endpoint. Do not expose a guest Docker daemon to an untru
 
 A VM can provide a stronger boundary than a host Docker runner, but it is not automatically secure merely because it is a VM. Protect the VM's Docker endpoint, guest credentials and base image, and treat the guest as part of the GitRun trusted infrastructure.
 
-
 ## Verification and deployment boundaries
 
 The PR #83 source-head checks passed the VM configuration/resolution test set before merge; those results are historical and do not replace live provisioning/recovery on target machines. Validate the selected hypervisor, guest Docker endpoint, TLS material, recovery behavior and supplied base images on the actual host.

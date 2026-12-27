@@ -7,12 +7,12 @@ readonly source_file="crates/gitrun-updater/src/lib.rs"
 readonly coverage="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gitrun-miri-source-coverage.tsv"
 readonly summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-cargo "+$toolchain" miri test --locked -p gitrun-updater --lib -- --list \
-  | grep -F "$test_name: test" >/dev/null
+cargo "+$toolchain" miri test --locked -p gitrun-updater --lib -- --list |
+  grep -F "$test_name: test" >/dev/null
 
 cargo "+$toolchain" miri test --locked -p gitrun-updater --lib "$test_name"
 
-printf 'MIRI_TESTED\t%s\t%s\n' "$source_file" "$test_name" > "$coverage"
+printf 'MIRI_TESTED\t%s\t%s\n' "$source_file" "$test_name" >"$coverage"
 {
   echo "### Miri interpreter coverage"
   echo
@@ -23,4 +23,4 @@ printf 'MIRI_TESTED\t%s\t%s\n' "$source_file" "$test_name" > "$coverage"
   echo
   echo "Miri executes one deterministic, pure updater-source test under the interpreter. It does not claim whole-workspace Miri coverage or replace Kani, Clippy, Cargo tests, or package checks."
   echo
-} >> "$summary"
+} >>"$summary"

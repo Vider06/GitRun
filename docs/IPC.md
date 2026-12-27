@@ -78,7 +78,6 @@ The socket does not make an untrusted process privileged. The host-side authoriz
 
 The Docker socket remains a separate host-level trust boundary on Linux.
 
-
 ## Verification and deployment boundaries
 
 The PR #83 source HEAD [`5afbe14`](https://github.com/Vider06/GitRun/commit/5afbe14ef3144b8e27770e2058943eff8614bc7c) passed the listed 1.5.0 CI/security/format checks before merge. That is historical commit-scoped evidence, not a blanket guarantee for later changes or an end-to-end adversarial test of every runner disconnect, container replacement and cross-process race.

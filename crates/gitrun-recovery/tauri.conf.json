@@ -28,8 +28,6 @@
   },
   "bundle": {
     "active": false,
-    "icon": [
-      "../gitrun-dashboard-tauri/src-tauri/icons/gitrun-icon-512.png"
-    ]
+    "icon": ["../gitrun-dashboard-tauri/src-tauri/icons/gitrun-icon-512.png"]
   }
 }

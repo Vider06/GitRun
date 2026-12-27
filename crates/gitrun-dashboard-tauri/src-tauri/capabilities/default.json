@@ -2,11 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability granting the dashboard window access to GitRun's custom commands.",
-  "windows": [
-    "main"
-  ],
-  "permissions": [
-    "core:default",
-    "dashboard-commands"
-  ]
+  "windows": ["main"],
+  "permissions": ["core:default", "dashboard-commands"]
 }

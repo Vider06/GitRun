@@ -73,19 +73,19 @@ trap 'rm -f -- "$temp_env"' EXIT
   found_repositories=false
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
-      GITHUB_TOKEN=*)
-        printf 'GITHUB_TOKEN=%s\n' "$GITHUB_TOKEN"
-        found_token=true
-        ;;
-      GITRUN_REPOSITORIES=*)
-        printf 'GITRUN_REPOSITORIES=%s\n' "$GITRUN_REPOSITORIES"
-        found_repositories=true
-        ;;
-      *)
-        printf '%s\n' "$line"
-        ;;
+    GITHUB_TOKEN=*)
+      printf 'GITHUB_TOKEN=%s\n' "$GITHUB_TOKEN"
+      found_token=true
+      ;;
+    GITRUN_REPOSITORIES=*)
+      printf 'GITRUN_REPOSITORIES=%s\n' "$GITRUN_REPOSITORIES"
+      found_repositories=true
+      ;;
+    *)
+      printf '%s\n' "$line"
+      ;;
     esac
-  done < "$ENV_FILE"
+  done <"$ENV_FILE"
 
   if [[ "$found_token" != true ]]; then
     printf 'GITHUB_TOKEN=%s\n' "$GITHUB_TOKEN"
@@ -93,7 +93,7 @@ trap 'rm -f -- "$temp_env"' EXIT
   if [[ "$found_repositories" != true ]]; then
     printf 'GITRUN_REPOSITORIES=%s\n' "$GITRUN_REPOSITORIES"
   fi
-} > "$temp_env"
+} >"$temp_env"
 
 chmod 600 "$temp_env"
 mv -f -- "$temp_env" "$ENV_FILE"
@@ -112,15 +112,15 @@ container_health=""
 for _ in {1..30}; do
   container_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' gitrun-manager 2>/dev/null || true)"
   case "$container_health" in
-    healthy|running)
-      echo "GitRun installed and started."
-      exit 0
-      ;;
-    unhealthy|dead|exited)
-      echo "GitRun manager failed health check (state: $container_health)." >&2
-      docker logs --tail 50 gitrun-manager >&2 || true
-      exit 1
-      ;;
+  healthy | running)
+    echo "GitRun installed and started."
+    exit 0
+    ;;
+  unhealthy | dead | exited)
+    echo "GitRun manager failed health check (state: $container_health)." >&2
+    docker logs --tail 50 gitrun-manager >&2 || true
+    exit 1
+    ;;
   esac
   sleep 2
 done

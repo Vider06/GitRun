@@ -6,6 +6,7 @@ service lifecycle is supported on every distribution. The probes use the
 package names documented by Tauri for Debian, Fedora, Arch, openSUSE and Alpine,
 plus the Void musl packages used for the ARM64 Desktop build.
 """
+
 from __future__ import annotations
 
 import subprocess
@@ -63,7 +64,10 @@ def main() -> int:
     try:
         subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL)
     except (FileNotFoundError, subprocess.CalledProcessError):
-        print("Dashboard distro dependency probes require a working Docker daemon.", file=sys.stderr)
+        print(
+            "Dashboard distro dependency probes require a working Docker daemon.",
+            file=sys.stderr,
+        )
         return 2
 
     failed: list[str] = []
@@ -92,7 +96,9 @@ def main() -> int:
             print(f"PASS: {label}")
 
     if failed:
-        print("Dashboard dependency probes failed: " + ", ".join(failed), file=sys.stderr)
+        print(
+            "Dashboard dependency probes failed: " + ", ".join(failed), file=sys.stderr
+        )
         return 1
     print("Dashboard native dependency probes: PASS")
     return 0

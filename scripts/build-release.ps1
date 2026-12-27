@@ -4,13 +4,15 @@ Push-Location $Root
 try {
     $Target = if ($args.Count -ge 1) {
         [string]$args[0]
-    } else {
+    }
+    else {
         (rustc -vV | Select-String 'host:' | ForEach-Object { ($_ -split '\s+')[1] })
     }
 
     $Version = if ($args.Count -ge 2) {
         [string]$args[1]
-    } else {
+    }
+    else {
         git describe --tags --always --dirty
     }
 
@@ -56,10 +58,10 @@ try {
     )
 
     $manifest = @{
-        name = 'GitRun'
-        version = $Version
+        name       = 'GitRun'
+        version    = $Version
         git_commit = (git rev-parse HEAD)
-        artifacts = @(@{ target = $Target; file = (Split-Path $archive -Leaf); sha256 = $hash })
+        artifacts  = @(@{ target = $Target; file = (Split-Path $archive -Leaf); sha256 = $hash })
     } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText(
         (Join-Path $release 'release-manifest.json'),
@@ -69,6 +71,7 @@ try {
 
     Write-Host "GitRun release build complete: $Target -> $archive"
     Write-Host "Included: $gitrunBinary"
-    } finally {
+}
+finally {
     Pop-Location
 }

@@ -6,7 +6,7 @@
 
 **Your self-hosted GitHub Actions runners, under your control.**
 
-*Born from developer's problems, built to solve them.*
+_Born from developer's problems, built to solve them._
 
 GitRun is a Rust-native control plane for self-hosted GitHub Actions runners. It provisions and scales Docker runners, can route selected workloads to virtual machines, and brings secrets, security policy, recovery and day-to-day operations into one desktop dashboard and CLI.
 
@@ -44,19 +44,19 @@ GitRun does not ship guest operating-system images or silently install hyperviso
 <details>
 <summary><strong>Give workflows useful capabilities without a generic host shell</strong></summary>
 
-The workflow-facing **Git*Run API** is a closed set of named operations—not an arbitrary host-command endpoint.
+The workflow-facing **Git\*Run API** is a closed set of named operations—not an arbitrary host-command endpoint.
 
-| API | What it provides |
-|---|---|
-| `GitVaultRun` | Read, write, list, check and delete authorized secrets |
-| `GitDockRun` | Bind to the current runner; perform policy-checked container operations and supported local-Linux mounts |
-| `GitSaveRun` | Save approved workflow files or retrieve named logs |
-| `GitRegisterRun` | Register workflow paths for a run |
-| `GitInstallRun` | Policy-gated package install, removal and update inside the runner |
-| `GitReadRun` / `GitWriteRun` | Read and write approved runner paths |
-| `GitVerifyRun` | Calculate a SHA-256 digest for an approved file |
-| `GitStatusRun` | Query GitRun status |
-| `GitDispatchRun --plan` | Request an optional Kitty Dispatch plan with an explicit GitHub fallback |
+| API                          | What it provides                                                                                         |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `GitVaultRun`                | Read, write, list, check and delete authorized secrets                                                   |
+| `GitDockRun`                 | Bind to the current runner; perform policy-checked container operations and supported local-Linux mounts |
+| `GitSaveRun`                 | Save approved workflow files or retrieve named logs                                                      |
+| `GitRegisterRun`             | Register workflow paths for a run                                                                        |
+| `GitInstallRun`              | Policy-gated package install, removal and update inside the runner                                       |
+| `GitReadRun` / `GitWriteRun` | Read and write approved runner paths                                                                     |
+| `GitVerifyRun`               | Calculate a SHA-256 digest for an approved file                                                          |
+| `GitStatusRun`               | Query GitRun status                                                                                      |
+| `GitDispatchRun --plan`      | Request an optional Kitty Dispatch plan with an explicit GitHub fallback                                 |
 
 Requests are checked against the current runner/container identity, authoritative GitHub job state and effective repository/resource policy. GitDockRun operations additionally require a persisted binding to the exact runner container. Complex shell scripts should remain ordinary workflow steps and pass through GSR's command supervision.
 
@@ -120,16 +120,16 @@ The CLI supports setup, repository connection, diagnostics, update checks, dashb
 
 The installed `gitrun` CLI provides these operator commands:
 
-| Command | Purpose |
-| --- | --- |
-| `gitrun uninstall` | Remove GitRun services, runtime resources, package registration and application data. |
-| `gitrun reinstall` | Download, verify and reinstall the latest official release. |
-| `gitrun status --runner <ID>` | Inspect a GitHub Actions runner and its GitRun container. |
-| `gitrun desired <min> <max> <busy> <queued>` | Calculate a desired runner count for the supplied inputs. |
-| `gitrun settings` | Print the current security/API settings as JSON. |
-| `gitrun api-list` | List the supported workflow-facing GitRun APIs. |
+| Command                                          | Purpose                                                                                                   |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `gitrun uninstall`                               | Remove GitRun services, runtime resources, package registration and application data.                     |
+| `gitrun reinstall`                               | Download, verify and reinstall the latest official release.                                               |
+| `gitrun status --runner <ID>`                    | Inspect a GitHub Actions runner and its GitRun container.                                                 |
+| `gitrun desired <min> <max> <busy> <queued>`     | Calculate a desired runner count for the supplied inputs.                                                 |
+| `gitrun settings`                                | Print the current security/API settings as JSON.                                                          |
+| `gitrun api-list`                                | List the supported workflow-facing GitRun APIs.                                                           |
 | `gitrun api-policy GitDockRun --operation mount` | Inspect the GitDockRun mount operation in the API policy contract. Use `--operation unmount` for unmount. |
-| `gitrun check-compatibility [workflow-path]` | Analyze workflow files for compatibility and GitDockRun requirements; defaults to `.github/workflows`. |
+| `gitrun check-compatibility [workflow-path]`     | Analyze workflow files for compatibility and GitDockRun requirements; defaults to `.github/workflows`.    |
 
 `uninstall` is destructive. Review the command's confirmation prompts and ensure any required configuration or state is backed up before proceeding.
 
@@ -143,13 +143,13 @@ For the standard Linux host deployment, prepare a dedicated Linux machine with D
 
 Choose the **GitRun-Server** package matching the host distribution, architecture and libc from the signed [GitHub Releases](https://github.com/Vider06/GitRun/releases) manifest. Do not use the one-time 1.9.1 migration DEB for a fresh installation; it exists only for existing 1.8.23 Debian/Ubuntu hosts.
 
-| Distribution / package | Published targets | Native service integration |
-| --- | --- | --- |
-| Debian / Ubuntu DEB | x86_64 and aarch64, GNU | systemd |
-| Fedora / RHEL RPM | x86_64 and aarch64, GNU | systemd |
-| Arch Linux package | x86_64 and aarch64, GNU | systemd |
-| Alpine APK | x86_64 and aarch64, musl | OpenRC |
-| Void XBPS | x86_64 and aarch64, GNU and musl | runit |
+| Distribution / package | Published targets                | Native service integration |
+| ---------------------- | -------------------------------- | -------------------------- |
+| Debian / Ubuntu DEB    | x86_64 and aarch64, GNU          | systemd                    |
+| Fedora / RHEL RPM      | x86_64 and aarch64, GNU          | systemd                    |
+| Arch Linux package     | x86_64 and aarch64, GNU          | systemd                    |
+| Alpine APK             | x86_64 and aarch64, musl         | OpenRC                     |
+| Void XBPS              | x86_64 and aarch64, GNU and musl | runit                      |
 
 Verify the downloaded artifact against its SHA-256 entry in the signed release manifest before installing it. For example, on Debian/Ubuntu:
 
@@ -219,19 +219,19 @@ The `fast-stop` command requires confirmation and requests force-cancellation of
 
 The example environment file is [config/config.example.env](config/config.example.env). GitRun supports GitHub App and PAT authentication.
 
-| Setting | Purpose |
-|---|---|
-| `GITRUN_STATE_DIR` | Persistent scheduler and dashboard state |
-| `GITRUN_LOG_DIR` | Runtime logs |
-| `GITRUN_VAULT_DIR` | GitVault storage |
-| `GITRUN_RUNNER_IMAGE` | Default runner image |
-| `GITRUN_RUNNER_HOME_BACKEND` | Runner home storage; volume is the hardened default |
-| `GITRUN_RUNNER_ROOTFS_READ_ONLY` | Read-only Linux runner root filesystem; enabled by default |
+| Setting                                  | Purpose                                                             |
+| ---------------------------------------- | ------------------------------------------------------------------- |
+| `GITRUN_STATE_DIR`                       | Persistent scheduler and dashboard state                            |
+| `GITRUN_LOG_DIR`                         | Runtime logs                                                        |
+| `GITRUN_VAULT_DIR`                       | GitVault storage                                                    |
+| `GITRUN_RUNNER_IMAGE`                    | Default runner image                                                |
+| `GITRUN_RUNNER_HOME_BACKEND`             | Runner home storage; volume is the hardened default                 |
+| `GITRUN_RUNNER_ROOTFS_READ_ONLY`         | Read-only Linux runner root filesystem; enabled by default          |
 | `GITRUN_RUNNER_WINDOWS_HYPERV_ISOLATION` | Hyper-V isolation for Windows runner containers; enabled by default |
-| `GITRUN_RUNNER_NETWORK` | Dedicated network for managed Linux runners |
-| `GITRUN_RESOURCE_PRESSURE_PATHS` | Critical filesystem paths used for resource-pressure backpressure |
-| `GITRUN_GSR_*` | GSR policy, hardening and workflow validation |
-| `GITRUN_API_SOCKET` | Workflow API socket path; defaults to `/run/gitrun/api.sock` |
+| `GITRUN_RUNNER_NETWORK`                  | Dedicated network for managed Linux runners                         |
+| `GITRUN_RESOURCE_PRESSURE_PATHS`         | Critical filesystem paths used for resource-pressure backpressure   |
+| `GITRUN_GSR_*`                           | GSR policy, hardening and workflow validation                       |
+| `GITRUN_API_SOCKET`                      | Workflow API socket path; defaults to `/run/gitrun/api.sock`        |
 
 VM definitions are stored in `{GITRUN_STATE_DIR}/vm-configs.json`; Logic Containers rules are shared between the scheduler and dashboard.
 
@@ -243,20 +243,20 @@ Read [Security](SECURITY.md) and the detailed [security model](docs/SECURITY_MOD
 
 ## Documentation
 
-| If you want to… | Start here |
-|---|---|
-| Understand the system and its trust boundaries | [Architecture](docs/ARCHITECTURE.md) |
-| Learn the workflow APIs and their exact argument/security rules | [Git*Run API reference](docs/GITRUN_API.md) |
-| Configure VM-backed runners | [VM-backed runners](docs/VM.md) |
-| Understand sockets and executor authentication | [IPC and socket architecture](docs/IPC.md) |
-| Configure Kitty, adaptive resources and Fast Stop | [Smart Scheduler guide](docs/SMART_SCHEDULER.md) |
-| Understand security assumptions and residual risks | [Security model](docs/SECURITY_MODEL.md) and [Security policy](SECURITY.md) |
-| Diagnose or report a problem | [Support](SUPPORT.md) |
-| Repair JSON safely or restore the Main Library | [CLI recovery guide](crates/gitrun-cli/README.md#json-integrity-and-recovery) and [Recovery component](crates/gitrun-recovery/README.md) |
-| Understand dashboard CPU history and freshness | [Dashboard guide](crates/gitrun-dashboard-tauri/README.md#host-cpu-history) |
-| Understand accessibility behavior and known limitations | [Accessibility](ACCESSIBILITY.md) |
-| Contribute code | [Contributing](CONTRIBUTING.md) |
-| Understand version-specific changes | [Release history](docs/RELEASE_HISTORY.md) |
+| If you want to…                                                 | Start here                                                                                                                               |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Understand the system and its trust boundaries                  | [Architecture](docs/ARCHITECTURE.md)                                                                                                     |
+| Learn the workflow APIs and their exact argument/security rules | [Git\*Run API reference](docs/GITRUN_API.md)                                                                                             |
+| Configure VM-backed runners                                     | [VM-backed runners](docs/VM.md)                                                                                                          |
+| Understand sockets and executor authentication                  | [IPC and socket architecture](docs/IPC.md)                                                                                               |
+| Configure Kitty, adaptive resources and Fast Stop               | [Smart Scheduler guide](docs/SMART_SCHEDULER.md)                                                                                         |
+| Understand security assumptions and residual risks              | [Security model](docs/SECURITY_MODEL.md) and [Security policy](SECURITY.md)                                                              |
+| Diagnose or report a problem                                    | [Support](SUPPORT.md)                                                                                                                    |
+| Repair JSON safely or restore the Main Library                  | [CLI recovery guide](crates/gitrun-cli/README.md#json-integrity-and-recovery) and [Recovery component](crates/gitrun-recovery/README.md) |
+| Understand dashboard CPU history and freshness                  | [Dashboard guide](crates/gitrun-dashboard-tauri/README.md#host-cpu-history)                                                              |
+| Understand accessibility behavior and known limitations         | [Accessibility](ACCESSIBILITY.md)                                                                                                        |
+| Contribute code                                                 | [Contributing](CONTRIBUTING.md)                                                                                                          |
+| Understand version-specific changes                             | [Release history](docs/RELEASE_HISTORY.md)                                                                                               |
 
 ## Development
 

@@ -11,16 +11,16 @@ fi
 # because third-party archive mirrors may lag the noble-security package pool.
 mirror="${GITRUN_APT_MIRROR:-https://archive.ubuntu.com/ubuntu/}"
 case "$mirror" in
-  https://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu/)
-    mirror="https://archive.ubuntu.com/ubuntu/"
-    ;;
-  https://ubuntu.mirror.garr.it/ubuntu-archive|https://ubuntu.mirror.garr.it/ubuntu-archive/)
-    mirror="https://ubuntu.mirror.garr.it/ubuntu-archive/"
-    ;;
-  *)
-    echo "Unsupported GITRUN_APT_MIRROR: $mirror" >&2
-    exit 1
-    ;;
+https://archive.ubuntu.com/ubuntu | https://archive.ubuntu.com/ubuntu/)
+  mirror="https://archive.ubuntu.com/ubuntu/"
+  ;;
+https://ubuntu.mirror.garr.it/ubuntu-archive | https://ubuntu.mirror.garr.it/ubuntu-archive/)
+  mirror="https://ubuntu.mirror.garr.it/ubuntu-archive/"
+  ;;
+*)
+  echo "Unsupported GITRUN_APT_MIRROR: $mirror" >&2
+  exit 1
+  ;;
 esac
 
 sources=(
@@ -41,12 +41,12 @@ done
 # Keep security.ubuntu.com canonical for the noble-security pocket: archive
 # mirrors can publish its index before all referenced package files are synced.
 case "$mirror" in
-  https://ubuntu.mirror.garr.it/ubuntu-archive/)
-    forbidden='https?://(([[:alnum:]-]+[.])*archive[.]ubuntu[.]com)/ubuntu'
-    ;;
-  *)
-    forbidden='https?://(azure|[[:alnum:]-]+[.]ec2)[.]archive[.]ubuntu[.]com/ubuntu'
-    ;;
+https://ubuntu.mirror.garr.it/ubuntu-archive/)
+  forbidden='https?://(([[:alnum:]-]+[.])*archive[.]ubuntu[.]com)/ubuntu'
+  ;;
+*)
+  forbidden='https?://(azure|[[:alnum:]-]+[.]ec2)[.]archive[.]ubuntu[.]com/ubuntu'
+  ;;
 esac
 
 for source in "${sources[@]}"; do

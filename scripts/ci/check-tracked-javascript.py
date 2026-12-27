@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run Node's syntax checker over tracked JavaScript files in one package."""
+
 from __future__ import annotations
 
 import subprocess
@@ -11,18 +12,29 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def main() -> int:
     if len(sys.argv) != 3:
-        print("usage: check-tracked-javascript.py <path-prefix> <package-label>", file=sys.stderr)
+        print(
+            "usage: check-tracked-javascript.py <path-prefix> <package-label>",
+            file=sys.stderr,
+        )
         return 2
     prefix, label = sys.argv[1:]
     result = subprocess.run(
         (
-            "git", "ls-files", "-z", "--",
-            f"{prefix}*.js", f"{prefix}*.mjs", f"{prefix}*.cjs",
+            "git",
+            "ls-files",
+            "-z",
+            "--",
+            f"{prefix}*.js",
+            f"{prefix}*.mjs",
+            f"{prefix}*.cjs",
         ),
-        cwd=ROOT, check=True, capture_output=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
     )
     files = [
-        item for item in result.stdout.decode("utf-8", errors="replace").split("\0")
+        item
+        for item in result.stdout.decode("utf-8", errors="replace").split("\0")
         if item and not item.endswith(".min.js")
     ]
     if not files:
@@ -33,7 +45,10 @@ def main() -> int:
     for relative in files:
         checked = subprocess.run(
             ("node", "--check", relative),
-            cwd=ROOT, check=False, capture_output=True, text=True,
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
         )
         if checked.stdout:
             print(checked.stdout, end="")

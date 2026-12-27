@@ -8,21 +8,21 @@ GitRun is a Rust-native control plane. The workspace separates policy, execution
 
 The installed Linux service runs the Rust scheduler through the `gitrun` executable. The retired Python autoscaler and legacy egui dashboard are not part of the current runtime; the operator dashboard is the Tauri 2 application. The Rust service does not require a separate Python manager to remain synchronized.
 
-| Component | Responsibility |
-|---|---|
-| `gitrun-core` | Shared configuration, policy, authentication, state and domain models |
-| `gitrun-platform` | Conservative host distribution, libc ABI, package-manager and active init detection; Android runtime rejection |
-| `gitrun-management` | Shared management operations, validation, general configuration persistence, typed dispatcher and privileged Control Manager; updater adapter; headless by default |
-| `gitrun-cli` | Operator CLI, keyboard-driven headless management console, and shared terminal mascot/presentation layer |
-| `gitrun-scheduler` | GitHub polling, deterministic reconciliation, autoscaling, runner lifecycle, Docker and VM backends |
-| `gitrun-exe` | Internal authorized execution model and IPC/authentication primitives |
-| `gitrun-gsr` | Security enforcement, watchdog, workflow API authorization and API launcher |
+| Component                | Responsibility                                                                                                                                                                                             |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gitrun-core`            | Shared configuration, policy, authentication, state and domain models                                                                                                                                      |
+| `gitrun-platform`        | Conservative host distribution, libc ABI, package-manager and active init detection; Android runtime rejection                                                                                             |
+| `gitrun-management`      | Shared management operations, validation, general configuration persistence, typed dispatcher and privileged Control Manager; updater adapter; headless by default                                         |
+| `gitrun-cli`             | Operator CLI, keyboard-driven headless management console, and shared terminal mascot/presentation layer                                                                                                   |
+| `gitrun-scheduler`       | GitHub polling, deterministic reconciliation, autoscaling, runner lifecycle, Docker and VM backends                                                                                                        |
+| `gitrun-exe`             | Internal authorized execution model and IPC/authentication primitives                                                                                                                                      |
+| `gitrun-gsr`             | Security enforcement, watchdog, workflow API authorization and API launcher                                                                                                                                |
 | `gitrun-smart-scheduler` | Optional bounded statistical workload model, Erlang-C queue-wait estimates, offline FCFS replay, Future Mapping and Think. New capabilities are disabled by default; the model has no execution authority. |
-| `gitrun-vault` | AES-256-GCM encrypted secret storage |
-| `gitrun-setup` | First-run preflight and installation preparation |
-| `gitrun-updater` | Release update, verification and rollback; shared update policy, host diagnostics and operation history |
-| `gitrun-recovery` | Headless startup/repair diagnostics and recovery engine; optional Tauri UI behind the `desktop` feature |
-| `gitrun-dashboard-tauri` | Tauri operator dashboard |
+| `gitrun-vault`           | AES-256-GCM encrypted secret storage                                                                                                                                                                       |
+| `gitrun-setup`           | First-run preflight and installation preparation                                                                                                                                                           |
+| `gitrun-updater`         | Release update, verification and rollback; shared update policy, host diagnostics and operation history                                                                                                    |
+| `gitrun-recovery`        | Headless startup/repair diagnostics and recovery engine; optional Tauri UI behind the `desktop` feature                                                                                                    |
+| `gitrun-dashboard-tauri` | Tauri operator dashboard                                                                                                                                                                                   |
 
 ## Workflow API flow
 
@@ -87,11 +87,9 @@ Runner caches default to per-runner isolation. Repository/global scopes are expl
 
 The Docker socket remains a host-level privilege boundary on Linux. See [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
-
 ## Verification and deployment boundaries
 
 The PR #83 source-head checks are historical evidence for the 1.5.0 refactor commit, not certification of every later change. PR [#103](https://github.com/Vider06/GitRun/pull/103) added protected-state reporting and guarded legacy runtime/systemd repair; see the [release history](RELEASE_HISTORY.md) and check the exact CI results for the commit being deployed. PR [#109](https://github.com/Vider06/GitRun/pull/109) adds a fixed-purpose privileged read for protected GitRun security settings when the desktop user receives a real permission-denied error; it does not weaken state-file permissions. Live desktop `pkexec` transitions, repair on the actual legacy host, real KVM/VirtualBox provisioning/recovery, the full authorized disconnect API path, and customized/pre-existing runner-image migration still require environment-specific validation.
-
 
 ## Future Mapping decision boundary
 

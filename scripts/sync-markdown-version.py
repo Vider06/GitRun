@@ -22,7 +22,9 @@ from pathlib import Path
 
 START = "<!-- gitrun-version:start -->"
 END = "<!-- gitrun-version:end -->"
-MARKER = re.compile(r"<!--\s*gitrun-version:start\s*-->(.*?)<!--\s*gitrun-version:end\s*-->", re.DOTALL)
+MARKER = re.compile(
+    r"<!--\s*gitrun-version:start\s*-->(.*?)<!--\s*gitrun-version:end\s*-->", re.DOTALL
+)
 VERSION_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 SKIP_DIRS = {".git", ".gitrun-ci", "node_modules", "target", "vendor"}
 
@@ -49,9 +51,15 @@ def repository_root() -> Path:
 
 
 def resolve_version(root: Path, argument: str | None) -> str:
-    version = argument if argument is not None else (root / "version.txt").read_text(encoding="utf-8").strip()
+    version = (
+        argument
+        if argument is not None
+        else (root / "version.txt").read_text(encoding="utf-8").strip()
+    )
     if not VERSION_PATTERN.fullmatch(version):
-        raise ValueError(f"expected stable product version in MAJOR.MINOR.PATCH form, got {version!r}")
+        raise ValueError(
+            f"expected stable product version in MAJOR.MINOR.PATCH form, got {version!r}"
+        )
     return version
 
 
@@ -82,16 +90,24 @@ def check_coverage(root: Path, by_path: dict[str, list[str]]) -> None:
     for relative, expected in REQUIRED_MARKERS.items():
         actual = len(by_path.get(relative, []))
         if actual != expected:
-            errors.append(f"{relative}: expected {expected} current-version marker(s), found {actual}")
+            errors.append(
+                f"{relative}: expected {expected} current-version marker(s), found {actual}"
+            )
     if errors:
-        raise ValueError("current-version marker coverage is incomplete:\n  " + "\n  ".join(errors))
+        raise ValueError(
+            "current-version marker coverage is incomplete:\n  " + "\n  ".join(errors)
+        )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", help="version to write (defaults to version.txt)")
     checks = parser.add_mutually_exclusive_group()
-    checks.add_argument("--check", action="store_true", help="check marker values against the requested/current version")
+    checks.add_argument(
+        "--check",
+        action="store_true",
+        help="check marker values against the requested/current version",
+    )
     checks.add_argument(
         "--check-structure",
         action="store_true",
@@ -108,7 +124,9 @@ def main() -> int:
         for path in files:
             text = path.read_text(encoding="utf-8")
             contents[path] = text
-            by_path[path.relative_to(root).as_posix()] = markers_in(text, path.relative_to(root))
+            by_path[path.relative_to(root).as_posix()] = markers_in(
+                text, path.relative_to(root)
+            )
         check_coverage(root, by_path)
 
         if args.check_structure:
@@ -135,16 +153,23 @@ def main() -> int:
         if args.check:
             if drift:
                 for path, values in drift:
-                    print(f"STALE {path.relative_to(root)}: {values!r}; expected {version}", file=sys.stderr)
+                    print(
+                        f"STALE {path.relative_to(root)}: {values!r}; expected {version}",
+                        file=sys.stderr,
+                    )
                 return 1
-            print(f"Markdown source-version markers: PASS ({sum(len(v) for v in by_path.values())} markers, version {version})")
+            print(
+                f"Markdown source-version markers: PASS ({sum(len(v) for v in by_path.values())} markers, version {version})"
+            )
             return 0
 
         # Re-read after changes so the same validation also guards write mode.
         for path in files:
             if path.exists():
                 markers_in(path.read_text(encoding="utf-8"), path.relative_to(root))
-        print(f"Markdown source-version markers: {version} ({len(changed)} file(s) updated)")
+        print(
+            f"Markdown source-version markers: {version} ({len(changed)} file(s) updated)"
+        )
         for relative in changed:
             print(f"  updated {relative}")
         return 0

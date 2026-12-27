@@ -201,9 +201,11 @@ pub fn cleanup_orphans(root:&Path,live_names:&std::collections::HashSet<String>)
  let meta=std::fs::symlink_metadata(root).map_err(|e|e.to_string())?;
  if meta.file_type().is_symlink()||!meta.is_dir(){return Err("runner storage root must be a real directory".into());}
  let root=root.canonicalize().map_err(|e|format!("canonicalize runner storage root: {e}"))?;
+ let entries=std::fs::read_dir(&root).map_err(|e|format!("read runner storage root: {e}"))?;
+ let entries=entries.collect::<Result<Vec<_>,_>>().map_err(|e|format!("read runner storage entry: {e}"))?;
+ if !entries.iter().any(|entry|entry.file_type().is_ok_and(|kind|kind.is_dir())){return Ok(0);}
  let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 root")?])?;
  let backend=match fs.as_str(){"xfs"=>Backend::Xfs,"btrfs"=>Backend::Btrfs,_=>return Err(format!("refusing orphan cleanup on unsupported filesystem {fs}"))};
- let entries=std::fs::read_dir(&root).map_err(|e|format!("read runner storage root: {e}"))?;
  let mut removed=0usize;
  for entry in entries {
   let entry=entry.map_err(|e|format!("read runner storage entry: {e}"))?;
@@ -225,23 +227,9 @@ pub fn cleanup_registered(root:&Path,name:&str)->Result<(),String>{
  if meta.file_type().is_symlink()||!meta.is_dir(){return Err("runner storage root must be a real directory".into());}
  let root=root.canonicalize().map_err(|e|format!("canonicalize runner storage root: {e}"))?;
  let path=root.join(&name);
+ if !path.exists(){return Ok(());}
  let fs=output("findmnt",&["-n","-o","FSTYPE","--target",root.to_str().ok_or("non-UTF8 root")?])?;
  let backend=match fs.as_str(){"xfs"=>Backend::Xfs,"btrfs"=>Backend::Btrfs,_=>return Err(format!("refusing cleanup on unexpected filesystem {fs}"))};
- if !path.exists(){
-  match backend{
-   Backend::Xfs=>{
-    let id=qgroup_id(&name);let project=format!("gitrun-{id}");
-    if let Ok(mount)=mountpoint(&root){if let Some(mount_s)=mount.to_str(){let _=output("xfs_quota",&["-x","-c",&format!("project -C {project}"),mount_s]);}}
-    remove_registry_entry(Path::new("/etc/projects"),&format!("{id}:"))?;
-    remove_registry_entry(Path::new("/etc/projid"),&format!("{project}:"))?;
-   },
-   Backend::Btrfs=>{
-    let qgroup=format!("1/{}",qgroup_id(&name));
-    let _=output("btrfs",&["qgroup","destroy",&qgroup,root.to_str().ok_or("non-UTF8 root")?]);
-   }
-  }
-  return Ok(());
- }
  cleanup(backend,&path)
 }
 

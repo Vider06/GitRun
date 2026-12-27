@@ -1997,16 +1997,13 @@ fn atomic_replace_installed_file(
     let temp = temporary_sibling(destination, ".gitrun-update");
     let result = (|| -> Result<(), UpdateError> {
         let mut input = fs::File::open(source)?;
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        io::copy(&mut input, &mut output)?;
+        let mut output = create_private_new_file(&temp)?;
         copy_file_owner(
             &output,
             destination_metadata.as_ref().unwrap_or(&source_meta),
         )?;
-        set_file_mode(&temp, mode)?;
+        io::copy(&mut input, &mut output)?;
+        set_open_file_mode(&output, mode)?;
         output.sync_all()?;
         drop(output);
         replace_temp_file(&temp, destination)?;
@@ -3585,6 +3582,32 @@ fn run_command(command: &mut Command) -> Result<(), UpdateError> {
 #[cfg(test)]
 #[cfg(not(any(kani, verus)))]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn atomic_replace_restores_file_without_exposing_contents_before_publish() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-updater-atomic-restore-{}-{}",
+            std::process::id(),
+            super::SystemTime::now()
+                .duration_since(super::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("backup.json");
+        let destination = root.join("config.json");
+        std::fs::write(&source, br#"{"credential":"private"}"#).unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        super::atomic_replace_installed_file(&source, &destination, 0o600).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), std::fs::read(&source).unwrap());
+        assert_eq!(
+            std::fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn private_new_file_is_mode_0600_at_inode_creation() {

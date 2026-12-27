@@ -3482,16 +3482,29 @@ fn get_runner_home_storage_status() -> Result<serde_json::Value, String> {
     let config = load_config()?;
     let root = Path::new("/var/lib/gitrun/runner-homes");
     let status = gitrun_scheduler::runner_home_storage::inspect(root);
+    let filesystem = status.filesystem.clone();
+    let configured_backend = config.runner_home_backend.clone();
+    let supported = match configured_backend.as_str() {
+        "tmpfs" => true,
+        "xfs" => filesystem == "xfs" && status.quota_enabled,
+        "btrfs" => filesystem == "btrfs" && status.quota_enabled,
+        _ => false,
+    };
+    let detail = if configured_backend == "tmpfs" {
+        "tmpfs runner homes are bounded by the container memory limit; disk quota support is not required".to_owned()
+    } else {
+        status.detail.clone()
+    };
     Ok(serde_json::json!({
-        "configured_backend": config.runner_home_backend,
+        "configured_backend": configured_backend,
         "configured_size": config.runner_home_size,
         "storage_root": root.display().to_string(),
-        "filesystem": status.filesystem,
-        "supported": status.supported,
+        "filesystem": filesystem,
+        "supported": supported,
         "quota_enabled": status.quota_enabled,
         "xfs_quota_tool": status.xfs_quota_tool,
         "btrfs_tool": status.btrfs_tool,
-        "detail": status.detail,
+        "detail": detail,
         "local_docker_only": true
     }))
 }

@@ -79,7 +79,7 @@ pub fn provision(backend:Backend,root:&Path,name:&str,size:&str)->Result<PathBuf
     output("btrfs",&["qgroup","create",&qgroup,root_s])?;
     output("btrfs",&["qgroup","assign",&format!("0/{subvol_id}"),&qgroup,root_s])?;
     output("btrfs",&["qgroup","limit",&bytes.to_string(),&qgroup,root_s])?;
-    let show=output("btrfs",&["quota","rescan","-w",root_s])?;
+    output("btrfs",&["quota","rescan","-w",root_s])?;
     let show=output("btrfs",&["qgroup","show","--raw","-r",root_s])?;
     let row=show.lines().find(|line|line.split_whitespace().next()==Some(qgroup.as_str())).ok_or("Btrfs qgroup missing from accounting report")?;
     let fields:Vec<&str>=row.split_whitespace().collect();
@@ -125,6 +125,10 @@ fn append_registry(path:&Path,line:&str)->Result<(),String>{
   let key=line.split_once(':').map(|(k,_)|k).unwrap_or(line);
   if let Some(existing)=contents.lines().find(|v|v.split_once(':').map(|(k,_)|k)==Some(key)){
    if existing==line{return Ok(());}return Err(format!("XFS project registry collision for {key}"));
+  }
+  let value=line.split_once(':').map(|(_,v)|v).unwrap_or("");
+  if contents.lines().any(|v|v.split_once(':').is_some_and(|(_,existing_value)|existing_value==value)&&v!=line){
+   return Err(format!("XFS project registry value collision for {value}"));
   }
   let mut file=std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e|format!("open {}: {e}",path.display()))?;
   writeln!(file,"{line}").map_err(|e|format!("update {}: {e}",path.display()))?;file.sync_all().map_err(|e|e.to_string())

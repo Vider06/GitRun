@@ -84,6 +84,11 @@ GitDockRun's dock-only lifecycle marker is stored in a dedicated per-container c
 
 Linux runner containers mount their root filesystem read-only by default. Writable state is explicitly provided through:
 
+- a bounded `tmpfs`, XFS project-quota directory, or Btrfs qgroup-limited subvolume at `/home/runner/actions-runner`;
+- a 256 MiB tmpfs at `/tmp`;
+- a small tmpfs at `/run/gitrun`;
+- a mounted package-manager cache volume;
+
 - a per-runner size-limited tmpfs at `/home/runner/actions-runner`, bounded by `GITRUN_RUNNER_HOME_SIZE` and the container memory limit;
 - a 256 MiB tmpfs at `/tmp`;
 - a small tmpfs at `/run/gitrun`;

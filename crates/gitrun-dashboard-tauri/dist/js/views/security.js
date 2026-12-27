@@ -291,17 +291,15 @@ export async function renderSecurity() {
     enabled.addEventListener("change", updateOperations);
     updateOperations();
   });
-  content
-    .querySelectorAll("[data-open-repo]")
-    .forEach((button) =>
-      button.addEventListener("click", () =>
-        window.dispatchEvent(
-          new CustomEvent("gitrun:navigate", {
-            detail: "repo:" + button.dataset.openRepo,
-          }),
-        ),
+  content.querySelectorAll("[data-open-repo]").forEach((button) =>
+    button.addEventListener("click", () =>
+      window.dispatchEvent(
+        new CustomEvent("gitrun:navigate", {
+          detail: "repo:" + button.dataset.openRepo,
+        }),
       ),
-    );
+    ),
+  );
   const apiSaveButton = document.getElementById("save-api-policy");
   apiSaveButton.addEventListener("click", async () => {
     if (

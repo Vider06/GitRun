@@ -70,8 +70,10 @@ def verify_variables():
 
 def detect():
     files = run(["git", "ls-files"], capture=True).stdout.splitlines()
+
     def has(pattern):
         return any(re.search(pattern, path) for path in files)
+
     vals = {
         "rust": has(r"^Cargo\.toml$"),
         "python": has(r"\.py$"),
@@ -269,9 +271,7 @@ def run_cargo_group(commands):
         )
         if os.getenv("CI_STEPS"):
             with open(os.environ["CI_STEPS"], "a", encoding="utf-8") as stream:
-                stream.write(
-                    f"{label}\t{'ok' if succeeded else 'fail'}\t{elapsed}\n"
-                )
+                stream.write(f"{label}\t{'ok' if succeeded else 'fail'}\t{elapsed}\n")
         if not succeeded and os.getenv("CI_TAILS"):
             with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as stream:
                 stream.write(

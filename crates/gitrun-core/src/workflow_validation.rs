@@ -110,12 +110,17 @@ impl ValidationReport {
 /// logical job name. This never talks to Docker and never executes a job.
 #[cfg(not(any(kani, verus)))]
 pub fn scan_dock_requests(file_label: &str, content: &str) -> Vec<DockRequest> {
+    // Workflow content is repository-controlled; cap extracted routing entries.
+    const MAX_DOCK_REQUESTS_PER_WORKFLOW: usize = 64;
     let mut requests = Vec::new();
     let mut in_jobs = false;
     let mut current_job: Option<String> = None;
     let mut run_block_indent: Option<usize> = None;
 
     for (idx, raw_line) in content.lines().enumerate() {
+        if requests.len() >= MAX_DOCK_REQUESTS_PER_WORKFLOW {
+            break;
+        }
         let indent = raw_line.chars().take_while(|c| c.is_whitespace()).count();
         let line = raw_line.trim_start();
         if line == "jobs:" {

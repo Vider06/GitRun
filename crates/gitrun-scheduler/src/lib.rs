@@ -2753,8 +2753,21 @@ fn load_dock_target_jobs(
             ));
         }
     }
+    const MAX_PERSISTED_DOCK_REQUEST_BYTES: u64 = 1024 * 1024;
+    if metadata.len() > MAX_PERSISTED_DOCK_REQUEST_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "GitDockRun requirements exceed the 1 MiB safety limit",
+        ));
+    }
     let mut raw = String::new();
-    file.read_to_string(&mut raw)?;
+    file.take(MAX_PERSISTED_DOCK_REQUEST_BYTES + 1).read_to_string(&mut raw)?;
+    if raw.len() as u64 > MAX_PERSISTED_DOCK_REQUEST_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "GitDockRun requirements exceed the 1 MiB safety limit",
+        ));
+    }
 
     let requests =
         serde_json::from_str::<Vec<gitrun_core::DockRequest>>(&raw).map_err(|error| {
@@ -2763,9 +2776,10 @@ fn load_dock_target_jobs(
                 path.display()
             ))
         })?;
+    let mut seen = std::collections::HashSet::new();
     let mut jobs = Vec::new();
-    for request in requests {
-        if !jobs.iter().any(|job| job == &request.target_job) {
+    for request in requests.into_iter().take(256) {
+        if seen.insert(request.target_job.clone()) {
             jobs.push(request.target_job);
         }
     }
@@ -3057,22 +3071,63 @@ fn validate_repo_workflows_best_effort(
 }
 
 #[cfg(not(any(kani, verus)))]
+fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
+    let mut jobs = std::collections::HashSet::new();
+    let mut in_jobs = false;
+    for raw_line in content.lines() {
+        let indent = raw_line.chars().take_while(|c| c.is_whitespace()).count();
+        let line = raw_line.trim_start();
+        if line == "jobs:" {
+            in_jobs = true;
+            continue;
+        }
+        if in_jobs && !line.is_empty() && indent == 0 && !line.starts_with('#') {
+            break;
+        }
+        if in_jobs && indent == 2 && line.ends_with(':') && !line.starts_with('#') {
+            let job = line[..line.len() - 1].trim();
+            if !job.is_empty() {
+                jobs.insert(job.to_owned());
+            }
+        }
+    }
+    jobs
+}
+
+#[cfg(not(any(kani, verus)))]
 fn process_workflow_files(
     state_dir: &str,
     repo: &str,
     files: &[(String, String)],
     advisory_scan_enabled: bool,
 ) -> Result<Vec<gitrun_core::Finding>, String> {
+    const MAX_DOCK_TARGETS_PER_REPOSITORY: usize = 256;
     let mut findings = Vec::new();
     let mut dock_requests = Vec::new();
+    let mut workflow_jobs = std::collections::HashSet::new();
 
+    for (_, content) in files {
+        workflow_jobs.extend(workflow_job_ids(content));
+    }
+
+    let mut seen_targets = std::collections::HashSet::new();
     for (name, content) in files {
         if advisory_scan_enabled {
             findings.extend(gitrun_core::scan(name, content));
         }
-        // This metadata protects scheduler routing and is refreshed regardless
-        // of whether the advisory scanner is enabled.
-        dock_requests.extend(gitrun_core::scan_dock_requests(name, content));
+        // Preserve first-seen order while making membership checks constant-time.
+        for request in gitrun_core::scan_dock_requests(name, content) {
+            if workflow_jobs.contains(&request.target_job)
+                && seen_targets.insert(request.target_job.clone())
+            {
+                if seen_targets.len() > MAX_DOCK_TARGETS_PER_REPOSITORY {
+                    return Err(format!(
+                        "GitDockRun routing metadata exceeds the {MAX_DOCK_TARGETS_PER_REPOSITORY}-target repository limit"
+                    ));
+                }
+                dock_requests.push(request);
+            }
+        }
     }
 
     save_workflow_dock_requirements(state_dir, repo, &dock_requests).map_err(|error| {

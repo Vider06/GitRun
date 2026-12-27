@@ -1183,6 +1183,16 @@ def pinned_checksum(name):
         raise RuntimeError(f"Missing pinned checksum for {name}") from exc
 
 
+def find_archive_file(root, member, tool_name):
+    matches = [item for item in Path(root).rglob(member) if item.is_file()]
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"expected exactly one {member} executable in {tool_name} archive; "
+            f"found {len(matches)}"
+        )
+    return matches[0]
+
+
 def ensure_pinned_tool(name, version, url, sha, mode="bin", member=None):
     member = member or name
     arch = os.getenv("RUNNER_ARCH", "X64").lower()
@@ -1219,13 +1229,8 @@ def ensure_pinned_tool(name, version, url, sha, mode="bin", member=None):
             tempdir.mkdir()
             with tarfile.open(archive, "r:*") as tar:
                 tar.extractall(tempdir, filter="data")
-            matches = [item for item in tempdir.rglob(member) if item.is_file()]
-            if len(matches) != 1:
-                raise RuntimeError(
-                    f"expected exactly one {member} executable in {name} archive; "
-                    f"found {len(matches)}"
-                )
-            shutil.copy2(matches[0], executable)
+            source = find_archive_file(tempdir, member, name)
+            shutil.copy2(source, executable)
             shutil.rmtree(tempdir)
         else:
             raise RuntimeError("unknown tool installation mode: " + mode)

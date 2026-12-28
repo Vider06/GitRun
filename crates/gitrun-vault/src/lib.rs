@@ -1272,18 +1272,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stale_vault_handles_merge_concurrent_scoped_mutations() {
-        let dir = temp_vault_dir();
+        let dir = temp_dir("stale-handles");
         let mut first = Vault::open(&dir).unwrap();
         let mut second = Vault::open(&dir).unwrap();
         first.set_scoped("FIRST", "one", Scope::Repo("owner/one".into())).unwrap();
         second.set_scoped("SECOND", "two", Scope::Repo("owner/two".into())).unwrap();
+
+        // The first handle predates SECOND, but its later write must reload
+        // the committed store instead of publishing its stale snapshot.
+        first.delete_scoped("FIRST", &Scope::Repo("owner/one".into())).unwrap();
         let current = Vault::open(&dir).unwrap();
-        assert_eq!(current.get_scoped("FIRST", &Scope::Repo("owner/one".into())).unwrap(), "one");
+        assert!(matches!(
+            current.get_scoped("FIRST", &Scope::Repo("owner/one".into())),
+            Err(VaultError::NotFound(_))
+        ));
         assert_eq!(current.get_scoped("SECOND", &Scope::Repo("owner/two".into())).unwrap(), "two");
-        first.delete_scoped("SECOND", &Scope::Repo("owner/two".into())).unwrap_err();
-        let current = Vault::open(&dir).unwrap();
-        assert_eq!(current.get_scoped("SECOND", &Scope::Repo("owner/two".into())).unwrap(), "two");
-        fs::remove_dir_all(dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

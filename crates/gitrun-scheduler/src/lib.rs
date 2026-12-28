@@ -2341,18 +2341,6 @@ fn execute(
             }
             state.clear_recovery(name);
         }
-        Action::RestartUnresponsive { name } => {
-            ensure_not_dock_bound(state_dir, repo, name, "restart unresponsive runner")?;
-            let container = expected_container(inventory, name)?;
-            let expected_id = container.id.as_str();
-            let backend = &container.host;
-            ensure_current_container_identity(backend, name, expected_id)?;
-            // Track when this container first needed a restart, so the
-            // cooldown in ReconcileInput.recovery_age is meaningful on the
-            // *next* cycle. This call also seeds the timer on first sight.
-            state.recovery_age(name);
-            docker::restart_container_on(backend, expected_id)?;
-        }
         Action::RemoveIdle { name } => {
             ensure_not_dock_bound(state_dir, repo, name, "remove idle runner")?;
             let container = expected_container(inventory, name)?;

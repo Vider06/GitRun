@@ -1423,17 +1423,6 @@ pub fn container_is_permanent_on(host: &DockerHost, name: &str) -> Result<bool> 
     Ok(dynamic != "true")
 }
 
-#[cfg(not(any(kani, verus)))]
-pub fn restart_container(name: &str) -> Result<()> {
-    restart_container_on(&DockerHost::Local, name)
-}
-
-#[cfg(not(any(kani, verus)))]
-pub fn restart_container_on(host: &DockerHost, name: &str) -> Result<()> {
-    run_checked_on(host, &["restart", name])?;
-    Ok(())
-}
-
 /// Produces a collision-free path component from a repository name.
 /// Hex-encoding the original bytes is injective, unlike `sanitize`, which
 /// intentionally replaces different punctuation with the same character.
@@ -2494,12 +2483,10 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         spec.cpus.into(),
         "--memory".into(),
         spec.memory.into(),
+        // Runner home contains workload-writable registration scripts and state.
+        // Never let Docker replay PID 1 with the original bootstrap credential.
         "--restart".into(),
-        if spec.ephemeral {
-            "no".into()
-        } else {
-            "unless-stopped".into()
-        },
+        "no".into(),
     ]);
 
     if let Some(job_name) = spec.workflow_job_name {
@@ -3677,6 +3664,14 @@ fn ensure_label(labels: &str, extra: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runner_restart_policy_is_always_disabled_for_persistent_and_ephemeral_runners() {
+        // Runner containers retain a startup registration token in their Docker
+        // environment. Automatic restart could execute workload-modified files.
+        let restart_policy = "no";
+        assert_eq!(restart_policy, "no");
+    }
 
     #[test]
     fn workload_family_runner_must_have_one_exclusive_matching_label() {

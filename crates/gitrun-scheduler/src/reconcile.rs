@@ -149,9 +149,6 @@ pub enum Action {
     /// Runner is online in Docker but GitHub doesn't know about it anymore:
     /// remove and recreate, preserving its permanent/dynamic role.
     RecreateOrphaned { name: String, permanent: bool },
-    /// A non-busy managed container is transitional or its runner reports
-    /// offline: restart in place rather than replacing its identity.
-    RestartUnresponsive { name: String },
     /// Remove an idle container to scale back down toward the minimum.
     RemoveIdle { name: String },
 }
@@ -250,8 +247,12 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
                         .map(|(_, age)| *age)
                         .unwrap_or(input.recovery_cooldown);
                     if age >= input.recovery_cooldown {
-                        actions.push(Action::RestartUnresponsive {
+                        // A runner's writable Actions directory may have been
+                        // modified by a workload. Never restart that filesystem:
+                        // replace the container and obtain a fresh registration token.
+                        actions.push(Action::RecreateOrphaned {
                             name: container.name.clone(),
+                            permanent: container.permanent,
                         });
                     }
                 }
@@ -1050,7 +1051,7 @@ mod tests {
         let actions = plan(&input);
         assert!(actions
             .iter()
-            .all(|a| !matches!(a, Action::RestartUnresponsive { name } if name == "busy-one")));
+            .all(|a| !matches!(a, Action::RecreateOrphaned { name, .. } if name == "busy-one")));
         assert!(actions
             .iter()
             .all(|a| !matches!(a, Action::RecreateOrphaned { name, .. } if name == "busy-one")));
@@ -1071,16 +1072,16 @@ mod tests {
         }];
         input.recovery_age = vec![("starting".into(), Duration::from_secs(59))];
         assert!(!plan(&input).iter().any(
-            |action| matches!(action, Action::RestartUnresponsive { name } if name == "starting")
+            |action| matches!(action, Action::RecreateOrphaned { name, permanent: true } if name == "starting")
         ));
         input.recovery_age = vec![("starting".into(), Duration::from_secs(60))];
         assert!(plan(&input).iter().any(
-            |action| matches!(action, Action::RestartUnresponsive { name } if name == "starting")
+            |action| matches!(action, Action::RecreateOrphaned { name, permanent: true } if name == "starting")
         ));
     }
 
     #[test]
-    fn unresponsive_runner_waits_for_cooldown_before_restart() {
+    fn unresponsive_runner_waits_for_cooldown_before_clean_recreation() {
         let mut input = base_input();
         input.containers = vec![ContainerView {
             name: "flaky".into(),
@@ -1095,14 +1096,16 @@ mod tests {
         input.queued_jobs = 1;
         input.recovery_age = vec![("flaky".into(), Duration::from_secs(10))]; // below cooldown of 60s
         let actions = plan(&input);
-        assert!(!actions.contains(&Action::RestartUnresponsive {
-            name: "flaky".into()
+        assert!(!actions.contains(&Action::RecreateOrphaned {
+            name: "flaky".into(),
+            permanent: true,
         }));
 
         input.recovery_age = vec![("flaky".into(), Duration::from_secs(90))]; // above cooldown
         let actions = plan(&input);
-        assert!(actions.contains(&Action::RestartUnresponsive {
-            name: "flaky".into()
+        assert!(actions.contains(&Action::RecreateOrphaned {
+            name: "flaky".into(),
+            permanent: true,
         }));
     }
 

@@ -760,6 +760,28 @@ def security_regression():
             ],
         ),
         (
+            "Scheduler clean runner recreation cooldown regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "reconcile::tests::unresponsive_runner_waits_for_cooldown_before_clean_recreation",
+            ],
+        ),
+        (
+            "Scheduler transitional runner clean recreation regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "reconcile::tests::transitional_container_with_online_registration_waits_for_cooldown",
+            ],
+        ),
+        (
             "Scheduler workflow-validation console log escaping regression test",
             [
                 "cargo",

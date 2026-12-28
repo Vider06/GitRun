@@ -4795,7 +4795,7 @@ mod reconcile_identity_pin_tests {
         }];
         assert_eq!(
             expected_container_id(&inventory, "gitrun-owner-repo-1").unwrap(),
-            "immutable-container-id"
+            "a".repeat(64)
         );
         assert!(expected_container_id(&inventory, "replacement-name").is_err());
     }

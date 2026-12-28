@@ -40,14 +40,12 @@ fn main() {
     let exit_code = match arguments.first().map(String::as_str) {
         Some(SUPERVISE_ARG) => gitrun_gsr::agent::supervise_runner(events_path, &config),
         Some(SUPERVISE_EXEC_ARG) => match supervised_exec_arguments(&arguments) {
-            Some((program, command_arguments)) => {
-                gitrun_gsr::agent::supervise_command(
-                    events_path,
-                    &config,
-                    program,
-                    command_arguments,
-                )
-            }
+            Some((program, command_arguments)) => gitrun_gsr::agent::supervise_command(
+                events_path,
+                &config,
+                program,
+                command_arguments,
+            ),
             None => {
                 eprintln!("gitrun-gsr-agent: --supervise-exec requires -- followed by an executable and optional arguments");
                 125
@@ -57,7 +55,6 @@ fn main() {
     };
     std::process::exit(exit_code);
 }
-
 
 #[cfg(test)]
 mod tests {

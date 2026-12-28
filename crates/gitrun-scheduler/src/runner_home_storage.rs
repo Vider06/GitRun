@@ -705,7 +705,16 @@ mod tests {
     fn validates_runner_storage_names() {
         assert!(safe_name("gitrun-runner_123").is_ok());
         assert!(safe_name(&"a".repeat(120)).is_ok());
-        for name in ["../escape", "a/b", "", "a b", ".", "..", "runner\0name", "é"] {
+        for name in [
+            "../escape",
+            "a/b",
+            "",
+            "a b",
+            ".",
+            "..",
+            "runner\0name",
+            "é",
+        ] {
             assert!(safe_name(name).is_err(), "accepted invalid name {name:?}");
         }
         assert!(safe_name(&"a".repeat(121)).is_err());
@@ -1035,10 +1044,17 @@ esac
                 .env("GITRUN_TEST_MOUNTPOINT", temp.path())
                 .env("GITRUN_XFS_PROJECTS_FILE", temp.path().join("etc-projects"))
                 .env("GITRUN_XFS_PROJID_FILE", temp.path().join("etc-projid"))
-                .env("GITRUN_XFS_REGISTRY_LOCK", temp.path().join("registry.lock"))
+                .env(
+                    "GITRUN_XFS_REGISTRY_LOCK",
+                    temp.path().join("registry.lock"),
+                )
                 .env("GITRUN_HARNESS_ROOT", temp.path())
-                .status().unwrap();
-            assert!(child.success(), "isolated runner-home backend harness failed");
+                .status()
+                .unwrap();
+            assert!(
+                child.success(),
+                "isolated runner-home backend harness failed"
+            );
             return;
         }
 
@@ -1051,12 +1067,20 @@ esac
         assert!(xfs_home.is_dir());
         let projects_path = std::env::var_os("GITRUN_XFS_PROJECTS_FILE").unwrap();
         let projid_path = std::env::var_os("GITRUN_XFS_PROJID_FILE").unwrap();
-        assert!(std::fs::read_to_string(&projects_path).unwrap().contains(xfs_home.to_str().unwrap()));
-        assert!(std::fs::read_to_string(&projid_path).unwrap().contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
+        assert!(std::fs::read_to_string(&projects_path)
+            .unwrap()
+            .contains(xfs_home.to_str().unwrap()));
+        assert!(std::fs::read_to_string(&projid_path)
+            .unwrap()
+            .contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
         cleanup(Backend::Xfs, &xfs_home).unwrap();
         assert!(!xfs_home.exists());
-        assert!(!std::fs::read_to_string(&projects_path).unwrap().contains(xfs_home.to_str().unwrap()));
-        assert!(!std::fs::read_to_string(&projid_path).unwrap().contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
+        assert!(!std::fs::read_to_string(&projects_path)
+            .unwrap()
+            .contains(xfs_home.to_str().unwrap()));
+        assert!(!std::fs::read_to_string(&projid_path)
+            .unwrap()
+            .contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
 
         let btrfs_root = harness_root.join("btrfs-root");
         std::fs::create_dir(&btrfs_root).unwrap();
@@ -1071,7 +1095,8 @@ esac
         std::env::set_var("GITRUN_TEST_FAIL", "btrfs-limit");
         assert!(provision(Backend::Btrfs, &rollback_root, "runner-1", "1m").is_err());
         assert!(!rollback_root.join("runner-1").exists());
-        let rollback_log = std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
+        let rollback_log =
+            std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
         assert!(rollback_log.contains("btrfs subvolume delete"));
         assert!(rollback_log.contains("btrfs qgroup destroy"));
         std::env::remove_var("GITRUN_TEST_FAIL");
@@ -1082,9 +1107,14 @@ esac
         std::env::set_var("GITRUN_TEST_FAIL", "xfs-report");
         assert!(provision(Backend::Xfs, &xfs_rollback_root, "runner-1", "1m").is_err());
         assert!(!xfs_rollback_root.join("runner-1").exists());
-        assert!(!std::fs::read_to_string(&projects_path).unwrap().contains(xfs_rollback_root.to_str().unwrap()));
-        assert!(!std::fs::read_to_string(&projid_path).unwrap().contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
-        let rollback_log = std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
+        assert!(!std::fs::read_to_string(&projects_path)
+            .unwrap()
+            .contains(xfs_rollback_root.to_str().unwrap()));
+        assert!(!std::fs::read_to_string(&projid_path)
+            .unwrap()
+            .contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
+        let rollback_log =
+            std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
         assert!(rollback_log.contains("project -C gitrun-"));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
@@ -1093,10 +1123,10 @@ esac
         std::fs::create_dir(orphan_root.join("runner-live")).unwrap();
         std::fs::create_dir(orphan_root.join("runner-orphan")).unwrap();
         std::env::set_var("GITRUN_TEST_FILESYSTEM", "btrfs");
-        let removed = cleanup_orphans(&orphan_root, &HashSet::from(["runner-live".to_owned()])).unwrap();
+        let removed =
+            cleanup_orphans(&orphan_root, &HashSet::from(["runner-live".to_owned()])).unwrap();
         assert_eq!(removed, 1);
         assert!(orphan_root.join("runner-live").is_dir());
         assert!(!orphan_root.join("runner-orphan").exists());
     }
-
 }

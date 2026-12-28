@@ -238,6 +238,8 @@ pub fn provision(
             output("btrfs", &["subvolume", "create", path_string])?;
 
             let mut qgroup_created = false;
+            let mut qgroup_registry_recorded = false;
+            let mut subvolume_id_for_rollback = None;
             let setup = (|| {
                 let root_string = root.to_str().ok_or("non-UTF8 root")?;
                 let status_before =
@@ -265,6 +267,7 @@ pub fn provision(
                     .trim()
                     .parse::<u64>()
                     .map_err(|_| "invalid Btrfs subvolume ID")?;
+                subvolume_id_for_rollback = Some(subvolume_id);
                 let qgroup = format!("1/{}", qgroup_id(&name));
                 let existing = output("btrfs", &["qgroup", "show", "--raw", root_string])?;
                 if existing
@@ -277,6 +280,11 @@ pub fn provision(
                     );
                 }
 
+                append_registry(
+                    &btrfs_qgroup_registry_path(&root),
+                    &btrfs_qgroup_registry_entry(&name),
+                )?;
+                qgroup_registry_recorded = true;
                 output("btrfs", &["qgroup", "create", &qgroup, root_string])?;
                 qgroup_created = true;
                 output(
@@ -314,14 +322,44 @@ pub fn provision(
 
             if let Err(error) = setup {
                 let qgroup = format!("1/{}", qgroup_id(&name));
-                let _ = Command::new("btrfs")
-                    .args(["subvolume", "delete", path_string])
-                    .status();
+                let root_string = root.to_str().unwrap_or("");
                 if qgroup_created {
-                    let _ = Command::new("btrfs")
-                        .args(["qgroup", "destroy", &qgroup, root.to_str().unwrap_or("")])
-                        .status();
+                    if let Some(subvolume_id) = subvolume_id_for_rollback {
+                        let _ = output(
+                            "btrfs",
+                            &[
+                                "qgroup",
+                                "remove",
+                                &format!("0/{subvolume_id}"),
+                                &qgroup,
+                                root_string,
+                            ],
+                        );
+                    }
+                    if let Err(cleanup_error) =
+                        output("btrfs", &["qgroup", "destroy", &qgroup, root_string])
+                    {
+                        return Err(format!(
+                            "{error}; qgroup rollback failed ({cleanup_error}); preserving the subvolume and registry entry for retry"
+                        ));
+                    }
+                } else if qgroup_registry_recorded {
+                    remove_registry_entry(
+                        &btrfs_qgroup_registry_path(&root),
+                        &format!("{}:", qgroup_id(&name)),
+                    )?;
                 }
+
+                if qgroup_created {
+                    remove_registry_entry(
+                        &btrfs_qgroup_registry_path(&root),
+                        &format!("{}:", qgroup_id(&name)),
+                    )?;
+                }
+                output("btrfs", &["subvolume", "delete", path_string])
+                    .map_err(|cleanup_error| {
+                        format!("{error}; subvolume rollback failed: {cleanup_error}")
+                    })?;
                 return Err(error);
             }
         }
@@ -420,6 +458,134 @@ pub fn provision(
     }
 
     Ok(path)
+}
+
+fn btrfs_qgroup_registry_path(root: &Path) -> PathBuf {
+    root.join(".gitrun-btrfs-qgroups")
+}
+
+fn btrfs_qgroup_registry_entry(name: &str) -> String {
+    format!("{}:{name}", qgroup_id(name))
+}
+
+fn qgroup_exists(report: &str, qgroup: &str) -> bool {
+    report
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some(qgroup))
+}
+
+fn cleanup_missing_btrfs_qgroups(
+    root: &Path,
+    live_names: &HashSet<String>,
+    only_name: Option<&str>,
+) -> Result<usize, String> {
+    let registry = btrfs_qgroup_registry_path(root);
+    let contents = read_registry(&registry)?;
+    let root_string = root.to_str().ok_or("non-UTF8 Btrfs root")?;
+    let mut cleaned = 0usize;
+
+    for line in contents.lines() {
+        let Some((id, raw_name)) = line.split_once(':') else {
+            return Err("invalid Btrfs qgroup registry entry".into());
+        };
+        let name = safe_name(raw_name)?;
+        let id_value = id.parse::<u32>().map_err(|_| "invalid Btrfs qgroup registry ID")?;
+        if id_value != qgroup_id(&name) {
+            return Err(format!("Btrfs qgroup registry ID does not match runner {name}"));
+        }
+        if only_name.is_some_and(|selected| selected != name)
+            || live_names.contains(&name)
+        {
+            continue;
+        }
+
+        let home = root.join(&name);
+        match std::fs::symlink_metadata(&home) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!(
+                    "refusing to retire Btrfs qgroup for non-directory runner path {}",
+                    home.display()
+                ));
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("inspect missing runner home: {error}")),
+        }
+
+        let qgroup = format!("1/{id_value}");
+        let report = output("btrfs", &["qgroup", "show", "--raw", root_string])?;
+        if qgroup_exists(&report, &qgroup) {
+            output("btrfs", &["qgroup", "destroy", &qgroup, root_string])?;
+        }
+        remove_registry_entry(&registry, &format!("{id_value}:"))?;
+        cleaned += 1;
+    }
+
+    Ok(cleaned)
+}
+
+fn cleanup_missing_xfs_projects(
+    root: &Path,
+    live_names: &HashSet<String>,
+    only_name: Option<&str>,
+) -> Result<usize, String> {
+    let projects = projects_registry_path();
+    let project_ids = projid_registry_path();
+    let contents = read_registry(&projects)?;
+    let root_string = root.to_str().ok_or("non-UTF8 XFS root")?;
+    let mount = mountpoint(root)?;
+    let mount_string = mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
+    let project_ids_contents = read_registry(&project_ids)?;
+    let mut cleaned = 0usize;
+
+    for line in contents.lines() {
+        let Some((id, raw_path)) = line.split_once(':') else {
+            return Err("invalid XFS projects registry entry".into());
+        };
+        let id_value = id.parse::<u32>().map_err(|_| "invalid XFS project ID")?;
+        let home = Path::new(raw_path);
+        if home.parent() != Some(root) {
+            continue;
+        }
+        let Some(raw_name) = home.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let name = safe_name(raw_name)?;
+        if only_name.is_some_and(|selected| selected != name)
+            || live_names.contains(&name)
+        {
+            continue;
+        }
+
+        match std::fs::symlink_metadata(home) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!(
+                    "refusing to retire XFS project {id_value} for non-directory runner path {}",
+                    home.display()
+                ));
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("inspect missing XFS runner home: {error}")),
+        }
+
+        let project = format!("gitrun-{id_value}");
+        let project_id_present = project_ids_contents
+            .lines()
+            .any(|entry| entry.split_once(':').is_some_and(|(key, _)| key == project));
+        if project_id_present {
+            output(
+                "xfs_quota",
+                &["-x", "-c", &format!("project -C {project}"), mount_string],
+            )?;
+        }
+        remove_registry_entry(&project_ids, &format!("{project}:"))?;
+        remove_registry_entry(&projects, &format!("{id_value}:"))?;
+        cleaned += 1;
+    }
+
+    let _ = root_string;
+    Ok(cleaned)
 }
 
 fn projects_registry_path() -> PathBuf {
@@ -581,37 +747,57 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             let root_string = root.to_str().ok_or("non-UTF8 root")?;
             let path_string = canonical.to_str().ok_or("non-UTF8 runner path")?;
             let subvolume_id = output("btrfs", &["inspect-internal", "rootid", path_string])?
+                .trim()
                 .parse::<u64>()
                 .map_err(|_| "invalid Btrfs subvolume ID")?;
             let qgroup = format!("1/{}", qgroup_id(&name));
+            let report = output("btrfs", &["qgroup", "show", "--raw", root_string])?;
 
-            let _ = output(
-                "btrfs",
-                &[
-                    "qgroup",
-                    "remove",
-                    &format!("0/{subvolume_id}"),
-                    &qgroup,
-                    root_string,
-                ],
-            );
+            if qgroup_exists(&report, &qgroup) {
+                let _ = output(
+                    "btrfs",
+                    &[
+                        "qgroup",
+                        "remove",
+                        &format!("0/{subvolume_id}"),
+                        &qgroup,
+                        root_string,
+                    ],
+                );
+                output("btrfs", &["qgroup", "destroy", &qgroup, root_string])?;
+            }
+            remove_registry_entry(
+                &btrfs_qgroup_registry_path(&root),
+                &format!("{}:", qgroup_id(&name)),
+            )?;
             output("btrfs", &["subvolume", "delete", path_string])?;
-            let _ = output("btrfs", &["qgroup", "destroy", &qgroup, root_string]);
         }
         Backend::Xfs => {
             let id = qgroup_id(&name);
             let project = format!("gitrun-{id}");
             let mount = mountpoint(&root)?;
             let mount_string = mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
+            let projects = projects_registry_path();
+            let project_ids = projid_registry_path();
+            let projects_contents = read_registry(&projects)?;
+            let project_ids_contents = read_registry(&project_ids)?;
+            let project_registered = projects_contents
+                .lines()
+                .any(|line| line.split_once(':').is_some_and(|(key, _)| key == id.to_string()));
+            let project_id_registered = project_ids_contents
+                .lines()
+                .any(|line| line.split_once(':').is_some_and(|(key, _)| key == project));
 
-            let _ = output(
-                "xfs_quota",
-                &["-x", "-c", &format!("project -C {project}"), mount_string],
-            );
+            if project_registered && project_id_registered {
+                output(
+                    "xfs_quota",
+                    &["-x", "-c", &format!("project -C {project}"), mount_string],
+                )?;
+            }
+            remove_registry_entry(&project_ids, &format!("{project}:"))?;
+            remove_registry_entry(&projects, &format!("{id}:"))?;
             std::fs::remove_dir_all(&canonical)
                 .map_err(|error| format!("remove XFS runner home: {error}"))?;
-            remove_registry_entry(&projects_registry_path(), &format!("{id}:"))?;
-            remove_registry_entry(&projid_registry_path(), &format!("{project}:"))?;
         }
     }
 
@@ -639,13 +825,6 @@ pub fn cleanup_orphans(root: &Path, live_names: &HashSet<String>) -> Result<usiz
         .map_err(|error| format!("read runner storage root: {error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("read runner storage entry: {error}"))?;
-    if !entries
-        .iter()
-        .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-    {
-        return Ok(0);
-    }
-
     let filesystem = output(
         "findmnt",
         &[
@@ -688,6 +867,11 @@ pub fn cleanup_orphans(root: &Path, live_names: &HashSet<String>) -> Result<usiz
         removed += 1;
     }
 
+    removed += match backend {
+        Backend::Btrfs => cleanup_missing_btrfs_qgroups(&root, live_names, None)?,
+        Backend::Xfs => cleanup_missing_xfs_projects(&root, live_names, None)?,
+    };
+
     Ok(removed)
 }
 
@@ -710,9 +894,6 @@ pub fn cleanup_registered(root: &Path, runner_name: &str) -> Result<(), String> 
     }
     let root = canonical_root;
     let path = root.join(&name);
-    if !path.exists() {
-        return Ok(());
-    }
 
     let filesystem = output(
         "findmnt",
@@ -733,6 +914,18 @@ pub fn cleanup_registered(root: &Path, runner_name: &str) -> Result<(), String> 
             ));
         }
     };
+
+    if !path.exists() {
+        match backend {
+            Backend::Btrfs => {
+                cleanup_missing_btrfs_qgroups(&root, &HashSet::new(), Some(&name))?;
+            }
+            Backend::Xfs => {
+                cleanup_missing_xfs_projects(&root, &HashSet::new(), Some(&name))?;
+            }
+        }
+        return Ok(());
+    }
 
     cleanup(backend, &path)
 }

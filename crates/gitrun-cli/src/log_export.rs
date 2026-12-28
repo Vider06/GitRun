@@ -725,7 +725,24 @@ pub(crate) fn run(_target: Option<&str>, _source: Option<&str>) -> io::Result<i3
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::linux::{valid_source, valid_target};
+    use super::linux::{read_line, read_payload, valid_source, valid_target};
+    use std::{
+        io::Write,
+        net::{TcpListener, TcpStream},
+        thread,
+    };
+
+    fn stream_with_bytes(bytes: &'static [u8]) -> TcpStream {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let writer = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(bytes).unwrap();
+        });
+        let (stream, _) = listener.accept().unwrap();
+        writer.join().unwrap();
+        stream
+    }
 
     #[cfg(unix)]
     #[test]
@@ -795,4 +812,39 @@ mod tests {
         )
         .is_none());
     }
-}
+
+    #[test]
+    fn protocol_line_reader_accepts_crlf_and_rejects_oversized_or_invalid_utf8() {
+        let mut valid = stream_with_bytes(b"READY\\r\\n");
+        assert_eq!(read_line(&mut valid, 5).unwrap(), "READY");
+
+        let mut oversized = stream_with_bytes(b"ABCD\\n");
+        assert!(read_line(&mut oversized, 3).is_err());
+
+        let mut invalid_utf8 = stream_with_bytes(b"\\xff\\n");
+        assert!(read_line(&mut invalid_utf8, 8).is_err());
+    }
+
+    #[test]
+    fn payload_reader_enforces_header_and_size_before_allocating() {
+        let mut invalid_header = stream_with_bytes(b"DATA 3\\n");
+        assert!(read_payload(&mut invalid_header, "DATA 3").is_err());
+
+        let mut invalid_length = stream_with_bytes(b"unused");
+        assert!(read_payload(&mut invalid_length, "LOGS 12x").is_err());
+
+        let mut oversized = stream_with_bytes(b"unused");
+        assert!(read_payload(&mut oversized, "LOGS 33554433").is_err());
+
+        let mut too_many_digits = stream_with_bytes(b"unused");
+        assert!(read_payload(&mut too_many_digits, "LOGS 123456789").is_err());
+    }
+
+    #[test]
+    fn payload_reader_returns_exactly_the_declared_bytes() {
+        let mut stream = stream_with_bytes(b"hello");
+        assert_eq!(read_payload(&mut stream, "LOGS 5").unwrap(), b"hello");
+
+        let mut empty = stream_with_bytes(b"");
+        assert!(read_payload(&mut empty, "LOGS 0").unwrap().is_empty());
+    }

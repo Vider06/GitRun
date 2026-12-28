@@ -8,6 +8,9 @@ use std::{env, fs, io::Read, path::Path};
 #[cfg(not(any(kani, verus)))]
 use thiserror::Error;
 
+#[cfg(not(any(kani, verus)))]
+const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
+
 #[derive(Debug, Error)]
 #[cfg(not(any(kani, verus)))]
 pub enum ConfigError {
@@ -335,7 +338,14 @@ impl Config {
                 ));
             }
             let mut content = String::new();
-            file.read_to_string(&mut content)?;
+            file.take(MAX_CONFIG_FILE_BYTES + 1)
+                .read_to_string(&mut content)?;
+            if content.len() as u64 > MAX_CONFIG_FILE_BYTES {
+                return Err(ConfigError::Invalid(format!(
+                    "configuration file exceeds the {}-byte limit",
+                    MAX_CONFIG_FILE_BYTES
+                )));
+            }
             Ok(content)
         }
         #[cfg(not(unix))]
@@ -347,7 +357,14 @@ impl Config {
                 ));
             }
             let mut content = String::new();
-            file.read_to_string(&mut content)?;
+            file.take(MAX_CONFIG_FILE_BYTES + 1)
+                .read_to_string(&mut content)?;
+            if content.len() as u64 > MAX_CONFIG_FILE_BYTES {
+                return Err(ConfigError::Invalid(format!(
+                    "configuration file exceeds the {}-byte limit",
+                    MAX_CONFIG_FILE_BYTES
+                )));
+            }
             Ok(content)
         }
     }

@@ -2216,6 +2216,17 @@ fn sync_parent_directory(path: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
+#[cfg(all(unix, not(any(kani, verus))))]
+fn source_file_mode(metadata: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o7777
+}
+
+#[cfg(all(not(unix), not(any(kani, verus))))]
+fn source_file_mode(_metadata: &fs::Metadata) -> u32 {
+    0o600
+}
+
 #[cfg(not(any(kani, verus)))]
 fn copy_file_durable(source: &Path, destination: &Path) -> Result<(), UpdateError> {
     let metadata = fs::symlink_metadata(source)?;
@@ -2229,7 +2240,7 @@ fn copy_file_durable(source: &Path, destination: &Path) -> Result<(), UpdateErro
     let mut output = create_private_new_file(destination)?;
     copy_file_owner(&output, &metadata)?;
     io::copy(&mut input, &mut output)?;
-    set_open_file_mode(&output, metadata.permissions().mode() & 0o7777)?;
+    set_open_file_mode(&output, source_file_mode(&metadata))?;
     output.sync_all()?;
     drop(output);
     sync_parent_directory(destination)?;

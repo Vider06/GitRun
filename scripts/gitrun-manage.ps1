@@ -23,7 +23,6 @@ function Read-ProtocolLine {
 
     $bytes = New-Object 'System.Collections.Generic.List[byte]'
     $wireBytes = 0
-    $previousReadTimeout = $Stream.ReadTimeout
     $clock = $null
     if ($DeadlineMilliseconds -gt 0) {
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -31,11 +30,16 @@ function Read-ProtocolLine {
     try {
         while ($true) {
             if ($null -ne $clock) {
-                $remaining = $DeadlineMilliseconds - [int][Math]::Ceiling($clock.Elapsed.TotalMilliseconds)
-                if ($remaining -le 0) { throw 'GitRun protocol handshake deadline exceeded.' }
-                # NetworkStream.ReadTimeout applies to each read, so recompute it
-                # from a monotonic clock before every byte to enforce one total deadline.
-                $Stream.ReadTimeout = [Math]::Max(1, $remaining)
+                # Poll before each synchronous read: socket read timeouts can be
+                # rounded by the host OS, while this monotonic deadline cannot.
+                while (-not $Stream.DataAvailable) {
+                    $remaining = $DeadlineMilliseconds - [int][Math]::Ceiling($clock.Elapsed.TotalMilliseconds)
+                    if ($remaining -le 0) { throw 'GitRun protocol handshake deadline exceeded.' }
+                    Start-Sleep -Milliseconds ([Math]::Min(10, $remaining))
+                }
+                if (($DeadlineMilliseconds - [int][Math]::Ceiling($clock.Elapsed.TotalMilliseconds)) -le 0) {
+                    throw 'GitRun protocol handshake deadline exceeded.'
+                }
             }
 
             $value = $Stream.ReadByte()
@@ -51,7 +55,6 @@ function Read-ProtocolLine {
         return [System.Text.Encoding]::ASCII.GetString($bytes.ToArray())
     }
     finally {
-        if ($Stream.CanRead) { $Stream.ReadTimeout = $previousReadTimeout }
         if ($null -ne $clock) { $clock.Stop() }
     }
 }

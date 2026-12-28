@@ -1535,6 +1535,27 @@ if ($bad -gt 0) { exit 1 }
     print(p.stderr, end="")
     if p.returncode:
         raise SystemExit(p.returncode)
+    protocol_test = ROOT / "scripts/tests/test_gitrun_manage_protocol.ps1"
+    test = subprocess.run(
+        [
+            pwsh,
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(protocol_test),
+            "-SourcePath",
+            str(ROOT / "scripts/gitrun-manage.ps1"),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    print(test.stdout, end="")
+    print(test.stderr, end="")
+    if test.returncode:
+        raise SystemExit(test.returncode)
 
 
 def zizmor_audit():

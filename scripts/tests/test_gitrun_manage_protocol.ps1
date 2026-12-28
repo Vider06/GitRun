@@ -1,0 +1,72 @@
+[CmdletBinding()]
+param([Parameter(Mandatory = $true)][string]$SourcePath)
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $SourcePath).Path, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors.Count -gt 0) { throw 'Source PowerShell file has parse errors.' }
+$functionAst = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Read-ProtocolLine'
+}, $true)
+if ($null -eq $functionAst) { throw 'Read-ProtocolLine function was not found.' }
+. ([scriptblock]::Create($functionAst.Extent.Text))
+
+function New-ConnectedStreams {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $endpoint = [System.Net.IPEndPoint]$listener.LocalEndpoint
+    $client = [System.Net.Sockets.TcpClient]::new()
+    $connect = $client.ConnectAsync([System.Net.IPAddress]::Loopback, $endpoint.Port)
+    $server = $listener.AcceptTcpClient()
+    $connect.GetAwaiter().GetResult()
+    $listener.Stop()
+    return @{ Client = $client; Server = $server; ClientStream = $client.GetStream(); ServerStream = $server.GetStream() }
+}
+function Assert-True([bool]$Condition, [string]$Message) {
+    if (-not $Condition) { throw $Message }
+}
+
+$pair = New-ConnectedStreams
+try {
+    $pair.ClientStream.Write([byte[]](13, 13, 13, 13), 0, 4)
+    $pair.ClientStream.Flush()
+    $threw = $false
+    try { [void](Read-ProtocolLine -Stream $pair.ServerStream -MaxBytes 3) }
+    catch { $threw = $_.Exception.Message -like '*too long*' }
+    Assert-True $threw 'Carriage returns were not included in the protocol byte limit.'
+}
+finally { $pair.Client.Close(); $pair.Server.Close() }
+
+$pair = New-ConnectedStreams
+$sender = [System.Threading.Tasks.Task]::Run([Action]{
+    foreach ($value in [byte[]](71, 73, 84, 10)) {
+        Start-Sleep -Milliseconds 350
+        try { $pair.ClientStream.WriteByte($value); $pair.ClientStream.Flush() } catch { break }
+    }
+})
+try {
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $threw = $false
+    try { [void](Read-ProtocolLine -Stream $pair.ServerStream -MaxBytes 512 -DeadlineMilliseconds 700) }
+    catch { $threw = $_.Exception.Message -like '*deadline exceeded*' -or $_.Exception -is [System.IO.IOException] }
+    $clock.Stop()
+    Assert-True $threw 'A slow-drip greeting did not time out.'
+    Assert-True ($clock.ElapsedMilliseconds -lt 1800) 'The greeting exceeded its absolute deadline by too much.'
+}
+finally {
+    $pair.Client.Close()
+    $pair.Server.Close()
+    try { [void]$sender.Wait(1000) } catch {}
+}
+
+$pair = New-ConnectedStreams
+try {
+    $payload = [System.Text.Encoding]::ASCII.GetBytes(('GITRUN' + [char]13 + [char]10))
+    $pair.ClientStream.Write($payload, 0, $payload.Length)
+    $pair.ClientStream.Flush()
+    $actual = Read-ProtocolLine -Stream $pair.ServerStream -MaxBytes 16 -DeadlineMilliseconds 1000
+    Assert-True ($actual -ceq 'GITRUN') 'A valid CRLF protocol line did not parse correctly.'
+}
+finally { $pair.Client.Close(); $pair.Server.Close() }
+Write-Output 'GitRun PowerShell protocol regression tests passed (byte cap, absolute deadline, CRLF).'

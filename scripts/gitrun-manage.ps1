@@ -13,18 +13,45 @@ $ErrorActionPreference = 'Stop'
 $MaximumLogBytes = 32 * 1024 * 1024
 
 function Read-ProtocolLine {
-    param([System.Net.Sockets.NetworkStream]$Stream)
+    param(
+        [System.Net.Sockets.NetworkStream]$Stream,
+        [int]$MaxBytes = 512,
+        [int]$DeadlineMilliseconds = 0
+    )
+    if ($MaxBytes -lt 1) { throw 'GitRun protocol line limit must be positive.' }
+    if ($DeadlineMilliseconds -lt 0) { throw 'GitRun protocol deadline cannot be negative.' }
+
     $bytes = New-Object 'System.Collections.Generic.List[byte]'
-    while ($true) {
-        $value = $Stream.ReadByte()
-        if ($value -lt 0) { return $null }
-        if ($value -eq 10) { break }
-        if ($value -ne 13) {
-            if ($bytes.Count -ge 512) { throw 'GitRun protocol line is too long.' }
-            [void]$bytes.Add([byte]$value)
-        }
+    $previousReadTimeout = $Stream.ReadTimeout
+    $clock = $null
+    if ($DeadlineMilliseconds -gt 0) {
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
     }
-    return [System.Text.Encoding]::ASCII.GetString($bytes.ToArray())
+    try {
+        while ($true) {
+            if ($null -ne $clock) {
+                $remaining = $DeadlineMilliseconds - [int][Math]::Ceiling($clock.Elapsed.TotalMilliseconds)
+                if ($remaining -le 0) { throw 'GitRun protocol handshake deadline exceeded.' }
+                # NetworkStream.ReadTimeout applies to each read, so recompute it
+                # from a monotonic clock before every byte to enforce one total deadline.
+                $Stream.ReadTimeout = [Math]::Max(1, $remaining)
+            }
+
+            $value = $Stream.ReadByte()
+            if ($value -lt 0) { return $null }
+            # Account for every wire byte, including CR and the terminating LF.
+            if (($bytes.Count + 1) -gt $MaxBytes) {
+                throw 'GitRun protocol line is too long.'
+            }
+            if ($value -eq 10) { break }
+            if ($value -ne 13) { [void]$bytes.Add([byte]$value) }
+        }
+        return [System.Text.Encoding]::ASCII.GetString($bytes.ToArray())
+    }
+    finally {
+        if ($Stream.CanRead) { $Stream.ReadTimeout = $previousReadTimeout }
+        if ($null -ne $clock) { $clock.Stop() }
+    }
 }
 function Write-ProtocolLine {
     param([System.Net.Sockets.NetworkStream]$Stream, [string]$Line)
@@ -155,7 +182,7 @@ function Handle-LogExportClient {
     $stream.ReadTimeout = 5000
     $stream.WriteTimeout = 5000
     try {
-        $hello = Read-ProtocolLine -Stream $stream
+        $hello = Read-ProtocolLine -Stream $stream -MaxBytes 512 -DeadlineMilliseconds 5000
         if ($hello -cne ('GITRUN_LOGS_V1 ' + $ExpectedToken)) { Write-ProtocolLine $stream 'DENIED'; return }
         Write-ProtocolLine $stream 'READY'
         $header = Read-ProtocolLine -Stream $stream

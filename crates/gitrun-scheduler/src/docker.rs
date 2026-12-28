@@ -1349,11 +1349,16 @@ fn container_label_format(label: &str) -> String {
 
 #[cfg(not(any(kani, verus)))]
 pub fn container_image_on(host: &DockerHost, container_id: &str) -> Result<String> {
-    let image = run_checked_on(host, &["inspect", "-f", "{{.Config.Image}}", container_id])?;
+    // Use the immutable local image ID, not Config.Image's potentially mutable
+    // tag, so recovery cannot silently pull a different image under the same tag.
+    let image = run_checked_on(host, &["inspect", "-f", "{{.Image}}", container_id])?;
     let image = image.trim();
-    if image.is_empty() || image.chars().any(char::is_control) {
+    if !image.starts_with("sha256:")
+        || image.len() != 71
+        || !image[7..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
         return Err(DockerError::Command(
-            "managed runner has an invalid configured image reference".into(),
+            "managed runner has an invalid immutable image ID".into(),
         ));
     }
     Ok(image.to_owned())

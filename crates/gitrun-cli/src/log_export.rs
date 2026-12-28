@@ -258,7 +258,7 @@ mod linux {
                     ])
                     .arg(format!("--filename={}", proposed.display()))
                     .output();
-                return match result {
+                return Ok(match result {
                     Ok(output) if output.status.success() => {
                         let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                         if value.is_empty() {
@@ -268,7 +268,7 @@ mod linux {
                         }
                     }
                     _ => (None, true, false),
-                };
+                });
             }
             if command_exists("kdialog") {
                 let result = Command::new("kdialog")
@@ -276,7 +276,7 @@ mod linux {
                     .arg(&proposed)
                     .args(["*.txt|Text files", "--title", "Save GitRun logs"])
                     .output();
-                return match result {
+                return Ok(match result {
                     Ok(output) if output.status.success() => {
                         let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                         if value.is_empty() {
@@ -286,7 +286,7 @@ mod linux {
                         }
                     }
                     _ => (None, true, false),
-                };
+                });
             }
         }
         let downloads = automatic_download_dir()?;
@@ -300,7 +300,7 @@ mod linux {
         automatic_download_dir_for(home)
     }
 
-    fn automatic_download_dir_for(home: Option<PathBuf>) -> io::Result<PathBuf> {
+    pub(super) fn automatic_download_dir_for(home: Option<PathBuf>) -> io::Result<PathBuf> {
         if let Some(home) = home {
             let downloads = home.join("Downloads");
             fs::create_dir_all(&downloads)?;
@@ -333,7 +333,7 @@ mod linux {
         ))
     }
 
-    fn create_automatic_export(
+    pub(super) fn create_automatic_export(
         directory: &std::path::Path,
         default_name: &str,
         payload: &[u8],

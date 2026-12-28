@@ -661,7 +661,8 @@ impl Config {
                 self.shared_cache_volume
             )));
         }
-        let valid_runner_home_size = if matches!(self.runner_home_backend.as_str(), "xfs" | "btrfs") {
+        let valid_runner_home_size = if matches!(self.runner_home_backend.as_str(), "xfs" | "btrfs")
+        {
             is_valid_quota_size(&self.runner_home_size)
         } else {
             is_positive_docker_size(&self.runner_home_size)

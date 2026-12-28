@@ -110,17 +110,15 @@ impl ValidationReport {
 /// logical job name. This never talks to Docker and never executes a job.
 #[cfg(not(any(kani, verus)))]
 pub fn scan_dock_requests(file_label: &str, content: &str) -> Vec<DockRequest> {
-    // Workflow content is repository-controlled; cap extracted routing entries.
-    const MAX_DOCK_REQUESTS_PER_WORKFLOW: usize = 64;
+    // The scheduler filters against declared jobs and deduplicates targets
+    // before enforcing its repository-wide routing limit. Capping raw
+    // scanner output here could hide a valid target after unrelated entries.
     let mut requests = Vec::new();
     let mut in_jobs = false;
     let mut current_job: Option<String> = None;
     let mut run_block_indent: Option<usize> = None;
 
     for (idx, raw_line) in content.lines().enumerate() {
-        if requests.len() >= MAX_DOCK_REQUESTS_PER_WORKFLOW {
-            break;
-        }
         let indent = raw_line.chars().take_while(|c| c.is_whitespace()).count();
         let line = raw_line.trim_start();
         if line == "jobs:" {
@@ -660,6 +658,19 @@ pub enum InstallOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scans_requests_after_the_old_per_workflow_limit() {
+        let mut workflow = String::from("jobs:\\n  caller:\\n    steps:\\n");
+        for index in 0..65 {
+            workflow.push_str(&format!(
+                "      - run: GitDockRun --job target-{index} --connect\\n"
+            ));
+        }
+        let requests = scan_dock_requests("ci.yml", &workflow);
+        assert_eq!(requests.len(), 65);
+        assert_eq!(requests.last().unwrap().target_job, "target-64");
+    }
 
     #[test]
     fn detects_gitdockrun_job_reference() {

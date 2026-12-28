@@ -493,6 +493,12 @@ impl Config {
                 c.runner_home_backend = trimmed.to_ascii_lowercase();
             }
         }
+        // Older setup releases persisted "volume", which is no longer a
+        // supported backend. Migrate it to bounded tmpfs before validation;
+        // never translate it into an unbounded Docker named volume.
+        if c.runner_home_backend == "volume" {
+            c.runner_home_backend = "tmpfs".into();
+        }
         c.github_connect_timeout = value_u64(
             &get("GITRUN_GITHUB_CONNECT_TIMEOUT"),
             "GITRUN_GITHUB_CONNECT_TIMEOUT",
@@ -655,12 +661,16 @@ impl Config {
                 self.shared_cache_volume
             )));
         }
-        if self.runner_home_size.trim() != self.runner_home_size
-            || !is_positive_docker_size(&self.runner_home_size)
-        {
+        let valid_runner_home_size = if matches!(self.runner_home_backend.as_str(), "xfs" | "btrfs") {
+            is_valid_quota_size(&self.runner_home_size)
+        } else {
+            is_positive_docker_size(&self.runner_home_size)
+        };
+        if self.runner_home_size.trim() != self.runner_home_size || !valid_runner_home_size {
             return Err(ConfigError::Invalid(format!(
-                "runner home size must be a positive Docker size without surrounding whitespace, got {:?}",
-                self.runner_home_size
+                "runner home size {:?} is invalid for backend {:?}; XFS/Btrfs require a positive integer size with a supported byte, k, m, g, or t suffix (for example 1536m)",
+                self.runner_home_size,
+                self.runner_home_backend
             )));
         }
         if !self.runner_rootfs_read_only && !self.gsr_allow_unsafe_runner {
@@ -1081,6 +1091,28 @@ fn is_positive_docker_size(value: &str) -> bool {
         suffix.as_str(),
         "b" | "k" | "kb" | "m" | "mb" | "g" | "gb" | "t" | "tb" | "p" | "pb"
     )
+}
+
+#[cfg(not(any(kani, verus)))]
+fn is_valid_quota_size(value: &str) -> bool {
+    if value.trim() != value || value.is_empty() {
+        return false;
+    }
+    let split = value
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(value.len());
+    let Ok(amount) = value[..split].parse::<u64>() else {
+        return false;
+    };
+    let factor = match value[split..].to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024u64.pow(2),
+        "g" | "gb" | "gib" => 1024u64.pow(3),
+        "t" | "tb" | "tib" => 1024u64.pow(4),
+        _ => return false,
+    };
+    amount.checked_mul(factor).is_some_and(|bytes| bytes > 0)
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -1560,6 +1592,33 @@ mod tests {
 
         config.runner_home_backend = "volume".into();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn quota_backends_reject_decimal_sizes_but_accept_integer_sizes() {
+        let mut config = Config::default();
+        config.runner_home_backend = "xfs".into();
+        config.runner_home_size = "1.5g".into();
+        assert!(config.validate().is_err());
+        config.runner_home_size = "1536m".into();
+        assert!(config.validate().is_ok());
+
+        config.runner_home_backend = "btrfs".into();
+        config.runner_home_size = "1.5g".into();
+        assert!(config.validate().is_err());
+        config.runner_home_size = "1536m".into();
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn legacy_volume_backend_is_migrated_to_bounded_tmpfs() {
+        let lookup = std::collections::HashMap::from([(
+            "GITRUN_RUNNER_HOME_BACKEND".to_owned(),
+            "volume".to_owned(),
+        )]);
+        let config = Config::from_lookup(&lookup).unwrap();
+        assert_eq!(config.runner_home_backend, "tmpfs");
+        assert!(config.validate().is_ok());
     }
 
     #[test]

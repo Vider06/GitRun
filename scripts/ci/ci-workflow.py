@@ -449,8 +449,7 @@ def supervised_execute_e2e():
             "sudo",
             "-n",
             executable,
-            "--exact",
-            "exec_supervisor::command_validation_tests::supervisor_denies_blacklisted_descendant_exec",
+            "exec_supervisor::command_validation_tests::",
             "--ignored",
             "--nocapture",
         ]
@@ -493,7 +492,8 @@ def docker_supervised_execute_e2e():
                     "COPY gitrun-gsr-agent /usr/local/bin/gitrun-gsr-agent",
                     "COPY gsr-policy.env /tmp/gsr-policy.env",
                     "COPY blocked-child /tmp/gitrun-blocked-child",
-                    "RUN mkdir -p /home/runner /run/gitrun"
+                    "RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*"
+                    " && mkdir -p /home/runner /run/gitrun"
                     " && printf 'runner:x:1001:1001:runner:/home/runner:/usr/sbin/nologin\\n' >> /etc/passwd"
                     " && printf 'runner:x:1001:\\n' >> /etc/group"
                     " && chown -R runner:runner /home/runner"

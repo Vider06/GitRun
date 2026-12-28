@@ -402,6 +402,14 @@ mod linux {
                 jf: 0,
                 k: SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
             },
+            // Prevent tracees from stacking filters whose higher-precedence
+            // actions (such as USER_NOTIF) could suppress this filter's TRACE.
+            libc::sock_filter { code: BPF_JMP | BPF_JEQ | BPF_K, jt: 0, jf: 1, k: libc::SYS_seccomp as u32 },
+            libc::sock_filter { code: BPF_RET | BPF_K, jt: 0, jf: 0, k: SECCOMP_RET_ERRNO | libc::EPERM as u32 },
+            libc::sock_filter { code: BPF_JMP | BPF_JEQ | BPF_K, jt: 0, jf: 3, k: libc::SYS_prctl as u32 },
+            libc::sock_filter { code: BPF_LD | BPF_W | BPF_ABS, jt: 0, jf: 0, k: SECCOMP_DATA_ARGS_OFFSET },
+            libc::sock_filter { code: BPF_JMP | BPF_JEQ | BPF_K, jt: 0, jf: 1, k: libc::PR_SET_SECCOMP as u32 },
+            libc::sock_filter { code: BPF_RET | BPF_K, jt: 0, jf: 0, k: SECCOMP_RET_ERRNO | libc::EPERM as u32 },
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
                 jt: 9,
@@ -1814,6 +1822,48 @@ mod command_validation_tests {
             &[],
         );
         assert!(matches!(result, Err(SupervisorError::Ptrace("invalid supervised command arguments"))));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "requires root and a dedicated runner account; invoked explicitly by CI"]
+    fn supervisor_rejects_seccomp_filter_installation_through_both_interfaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(unsafe { libc::geteuid() }, 0, "test must run as root");
+        let directory = std::env::temp_dir().join(format!(
+            "gitrun-gsr-seccomp-install-e2e-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create isolated test directory");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
+            .expect("make isolated test directory accessible to runner");
+        let events = directory.join("gsr-events.jsonl");
+        let probe = r#"
+import ctypes, errno, sys
+libc = ctypes.CDLL(None, use_errno=True)
+ctypes.set_errno(0)
+prctl_result = libc.prctl(22, 2, 0, 0, 0)
+prctl_errno = ctypes.get_errno()
+ctypes.set_errno(0)
+seccomp_result = libc.syscall(317, 1, 0, 0)
+seccomp_errno = ctypes.get_errno()
+if (prctl_result, prctl_errno) != (-1, errno.EPERM):
+    print("prctl(PR_SET_SECCOMP) was not denied:", prctl_result, prctl_errno)
+    sys.exit(1)
+if (seccomp_result, seccomp_errno) != (-1, errno.EPERM):
+    print("seccomp(SECCOMP_SET_MODE_FILTER) was not denied:", seccomp_result, seccomp_errno)
+    sys.exit(1)
+"#;
+        let result = run_supervisor_command(
+            &events,
+            &empty_policy(),
+            "/usr/bin/python3",
+            &["-c".to_owned(), probe.to_owned()],
+        );
+        let exit_code = result.expect("supervisor should complete seccomp installation probe");
+        assert_eq!(exit_code, 0, "runner installed an additional seccomp filter");
+        std::fs::remove_dir_all(&directory).expect("remove isolated test directory");
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

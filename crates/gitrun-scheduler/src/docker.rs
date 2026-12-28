@@ -3941,6 +3941,35 @@ mod tests {
     fn supervised_docker_execute_wrappers_enforce_descendant_policy() {
         let container = std::env::var("GITRUN_DOCKER_EXEC_E2E_CONTAINER")
             .expect("CI must provide the Docker E2E container name");
+        let seccomp_probe = [
+            "/usr/bin/python3",
+            "-c",
+            "import ctypes,errno,sys; l=ctypes.CDLL(None,use_errno=True); ctypes.set_errno(0); p=l.prctl(22,2,0,0,0); pe=ctypes.get_errno(); ctypes.set_errno(0); s=l.syscall(317,1,0,0); se=ctypes.get_errno(); sys.exit(0 if (p,pe,s,se)==(-1,errno.EPERM,-1,errno.EPERM) else 1)",
+        ];
+        let seccomp_output = exec_container_supervised_as_runner(&container, &seccomp_probe)
+            .expect("non-streaming seccomp installation probe must run");
+        assert!(
+            seccomp_output.status.success(),
+            "non-streaming Execute allowed seccomp filter installation: {}",
+            String::from_utf8_lossy(&seccomp_output.stderr)
+        );
+        let mut seccomp_stream = Vec::new();
+        let seccomp_stream_status = exec_container_stream_supervised_as_runner(
+            &container,
+            &seccomp_probe,
+            |is_stderr, bytes| {
+                if is_stderr {
+                    seccomp_stream.extend_from_slice(bytes);
+                }
+            },
+        )
+        .expect("streaming seccomp installation probe must run");
+        assert_eq!(
+            seccomp_stream_status, 0,
+            "streaming Execute allowed seccomp filter installation: {}",
+            String::from_utf8_lossy(&seccomp_stream)
+        );
+
         let allowed = ["/bin/echo", "gitrun-docker-supervised-ok"];
         let output = exec_container_supervised_as_runner(&container, &allowed)
             .expect("non-streaming supervised Docker Execute must start");

@@ -6187,7 +6187,6 @@ mod package_operation_dispatch_tests {
             workflow: "ci.yml".into(),
             run_id: Some(1),
             job: "test".into(),
-            runner: "runner".into(),
             resource: None,
             arguments: BTreeMap::from([("package".into(), "curl".into())]),
         }

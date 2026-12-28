@@ -821,6 +821,19 @@ def security_regression():
             ],
         )
     )
+    tests.append(
+        (
+            "GitInstallRun operation-to-package-manager dispatch regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "package_operation_dispatch_tests",
+            ],
+        )
+    )
     if not run_cargo_group(tests):
         raise SystemExit(1)
     supervised_execute_e2e()

@@ -5114,7 +5114,7 @@ mod verus_verification {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(any(kani, verus))))]
 mod workflow_job_ids_regression_tests {
     use super::workflow_job_ids;
 

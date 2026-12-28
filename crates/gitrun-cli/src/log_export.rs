@@ -95,7 +95,7 @@ mod linux {
         }
     }
 
-    fn read_line(stream: &mut TcpStream, limit: usize) -> io::Result<String> {
+    pub(super) fn read_line(stream: &mut TcpStream, limit: usize) -> io::Result<String> {
         let mut bytes = Vec::with_capacity(64);
         loop {
             let mut byte = [0_u8; 1];
@@ -120,7 +120,7 @@ mod linux {
         stream.write_all(b"\n")
     }
 
-    fn read_payload(stream: &mut TcpStream, header: &str) -> io::Result<Vec<u8>> {
+    pub(super) fn read_payload(stream: &mut TcpStream, header: &str) -> io::Result<Vec<u8>> {
         let Some(length_text) = header.strip_prefix("LOGS ") else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,

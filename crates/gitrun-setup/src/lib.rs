@@ -3784,7 +3784,7 @@ mod tests {
         let uid = unsafe { libc::geteuid() };
         let gid = unsafe { libc::getegid() };
 
-        publish_root_owned_snapshot(&path, Some(uid), uid, gid, 0o600, 1024).unwrap();
+        publish_root_owned_snapshot(&path, Some(uid), uid, gid, 0o600, 1024, None).unwrap();
 
         let new_metadata = fs::metadata(&path).unwrap();
         assert_ne!(new_metadata.ino(), old_inode);
@@ -3812,7 +3812,7 @@ mod tests {
         fs::write(&path, b"12345").unwrap();
         let uid = unsafe { libc::geteuid() };
         let gid = unsafe { libc::getegid() };
-        assert!(publish_root_owned_snapshot(&path, Some(uid), uid, gid, 0o600, 4).is_err());
+        assert!(publish_root_owned_snapshot(&path, Some(uid), uid, gid, 0o600, 4, None).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"12345");
         fs::remove_dir_all(root).unwrap();
     }

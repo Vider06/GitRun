@@ -275,7 +275,7 @@ impl VaultTransactionLock {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&path)?;
-        let mut metadata = file.metadata()?;
+        let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(VaultError::UnsafePath(
                 "vault transaction lock is not a regular, single-link file".into(),
@@ -298,10 +298,9 @@ impl VaultTransactionLock {
                     "vault transaction lock is not owned by the vault directory owner".into(),
                 ));
             }
-            metadata = file.metadata()?;
         }
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
-        metadata = file.metadata()?;
+        let metadata = file.metadata()?;
         if metadata.uid() != directory_metadata.uid()
             || metadata.mode() & 0o077 != 0
             || metadata.nlink() != 1

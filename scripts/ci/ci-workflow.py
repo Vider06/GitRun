@@ -114,7 +114,7 @@ def bootstrap():
             )
         url, digest = assets[arch]
         jq = ensure_pinned_tool("jq", "1.8.2", url, digest)
-    ghfile("GITHUB_PATH", str(Path(jq).parent) + "\\n")
+    ghfile("GITHUB_PATH", str(Path(jq).parent) + "\n")
     print(f"jq: {jq}")
 
 

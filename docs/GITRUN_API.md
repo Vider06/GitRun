@@ -38,7 +38,7 @@ Vault resolution follows repository > group > global scope.
 
 ### GitDockRun
 
-Operations: `connect`, `disconnect`, `read`, `write`, `execute`, `melt`, `mount` and `unmount`.
+Operations: `connect`, `disconnect`, `read`, `write`, `melt`, `mount` and `unmount`. `execute` is currently fail-closed and unavailable until Docker exec is integrated with descendant execution supervision.
 
 ```text
 GitDockRun --connect --job "$GITHUB_JOB"
@@ -55,7 +55,7 @@ GitDockRun --unmount MOUNT_ID --docked runner
 
 Read/write/execute/melt/mount/unmount operations must match an authorized binding. The host revalidates the immutable Docker ID before privileged operations. `melt` is a filesystem transfer into a target followed by source-container removal; it is not a live mount.
 
-`GitDockRun --execute` runs as the unprivileged `runner` account, regardless of the container entrypoint's initial root identity. The backend tokenizes the accepted command and invokes it directly with Docker exec; it does not wrap the input in a shell. The grammar is intentionally limited to one executable and plain whitespace-separated arguments. Shell operators, pipelines, separators, quoting, variable/command expansion, redirection, globs and control characters are rejected before execution. This avoids authorizing only the first token of a compound shell command while a shell executes additional unreviewed commands. For complex scripts, commit the script to the workflow/repository and run it as a normal Actions step so GSR supervises each executed program.
+`GitDockRun --execute` is currently rejected by the host authorization gate, even when a command whitelist matches. Docker exec starts outside the long-lived runner's GSR ptrace tree, so checking only the requested executable cannot enforce policy on native child processes. Execute will remain unavailable until both streaming and non-streaming paths launch commands through a supervisor that checks every descendant execve/execveat. Run commands as ordinary Actions workflow steps in the meantime; those execute inside the runner's supervised process tree.
 
 ### Host mounts (Linux local Docker only)
 

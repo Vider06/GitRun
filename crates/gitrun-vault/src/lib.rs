@@ -1624,7 +1624,10 @@ mod tests {
         let lock_path = dir.join(TRANSACTION_LOCK_FILE);
         std::fs::write(&lock_path, b"").unwrap();
         let directory = CString::new(dir.as_os_str().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::chown(directory.as_ptr(), 65_534, 65_534) }, 0);
+        assert_eq!(
+            unsafe { libc::chown(directory.as_ptr(), 65_534, 65_534) },
+            0
+        );
 
         let lock = VaultTransactionLock::acquire(&dir).unwrap();
         assert_eq!(lock.metadata().unwrap().uid(), 65_534);

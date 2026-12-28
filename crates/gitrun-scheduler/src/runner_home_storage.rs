@@ -597,16 +597,21 @@ fn cleanup_missing_xfs_projects(
         if id_value != qgroup_id(&name) {
             return Err(format!("XFS project ID does not match runner {name}"));
         }
-        if only_name.is_some_and(|selected| selected != name.as_str()) || live_names.contains(&name) {
+        if only_name.is_some_and(|selected| selected != name.as_str()) || live_names.contains(&name)
+        {
             continue;
         }
         let project = format!("gitrun-{id_value}");
         let expected_project_id_line = format!("{project}:{id_value}");
-        let project_id_entry = project_ids_contents
-            .lines()
-            .find(|entry| entry.split_once(':').is_some_and(|(key, _)| key == project.as_str()));
+        let project_id_entry = project_ids_contents.lines().find(|entry| {
+            entry
+                .split_once(':')
+                .is_some_and(|(key, _)| key == project.as_str())
+        });
         if project_id_entry.is_some_and(|entry| entry != expected_project_id_line.as_str()) {
-            return Err(format!("XFS project ID registry conflicts for runner {name}"));
+            return Err(format!(
+                "XFS project ID registry conflicts for runner {name}"
+            ));
         }
 
         match std::fs::symlink_metadata(home) {
@@ -841,7 +846,9 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             if project_entry.is_some_and(|entry| entry != expected_project_line.as_str())
                 || project_id_entry.is_some_and(|entry| entry != expected_project_id_line)
             {
-                return Err("XFS project registry entry conflicts with this runner-home path".into());
+                return Err(
+                    "XFS project registry entry conflicts with this runner-home path".into(),
+                );
             }
             let project_registered = project_entry == Some(expected_project_line.as_str());
             let project_id_registered = project_id_entry == Some(expected_project_id_line.as_str());

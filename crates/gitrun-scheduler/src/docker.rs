@@ -1348,6 +1348,18 @@ fn container_label_format(label: &str) -> String {
 }
 
 #[cfg(not(any(kani, verus)))]
+pub fn container_image_on(host: &DockerHost, container_id: &str) -> Result<String> {
+    let image = run_checked_on(host, &["inspect", "-f", "{{.Config.Image}}", container_id])?;
+    let image = image.trim();
+    if image.is_empty() || image.chars().any(char::is_control) {
+        return Err(DockerError::Command(
+            "managed runner has an invalid configured image reference".into(),
+        ));
+    }
+    Ok(image.to_owned())
+}
+
+#[cfg(not(any(kani, verus)))]
 fn container_label_on(host: &DockerHost, name: &str, label: &str) -> Result<Option<String>> {
     let format = container_label_format(label);
     let output = run_on(host, &["inspect", "-f", &format, name])?;

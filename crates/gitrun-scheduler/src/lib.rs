@@ -2244,6 +2244,7 @@ fn execute(
                     prewarm_target_epoch: None,
                     prewarm_hold_until_epoch: None,
                     resource_allocation,
+                    recreation: None,
                 },
             )? {
                 return Err(std::io::Error::other(
@@ -2279,6 +2280,7 @@ fn execute(
                     prewarm_target_epoch: Some(*target_epoch),
                     prewarm_hold_until_epoch: Some(*hold_until_epoch),
                     resource_allocation,
+                    recreation: None,
                 },
             )? {
                 return Err(std::io::Error::other(
@@ -2324,6 +2326,32 @@ fn execute(
                 Vec::new()
             };
             let job_labels = route_labels.unwrap_or(prior_runner_labels);
+            let prior_container = prior.ok_or_else(|| {
+                std::io::Error::other("orphaned runner disappeared from the inventory snapshot")
+            })?;
+            let image = docker::container_image_on(backend, expected_id)?;
+            let is_windows = if let Some(vm_name) = prior_container.backend_id.strip_prefix("vm:") {
+                let vm_configs = vm::load_vm_configs(state_dir)?;
+                vm::find_vm_config(&vm_configs, vm_name)
+                    .ok_or_else(|| {
+                        std::io::Error::other(format!(
+                            "orphaned runner backend VM '{vm_name}' is no longer configured; refusing to recreate it on another host"
+                        ))
+                    })?
+                    .is_windows
+            } else if prior_container.backend_id == "local" {
+                false
+            } else {
+                return Err(std::io::Error::other(format!(
+                    "orphaned runner has unknown backend identity '{}'; refusing to recreate it on the default host",
+                    prior_container.backend_id
+                )).into());
+            };
+            let recreation = RunnerRecreationConfig {
+                backend: backend.clone(),
+                image,
+                is_windows,
+            };
             let prewarm_workload_id =
                 prior.and_then(|container| container.prewarm_workload_id.as_deref());
             let prewarm_target_epoch = prior.and_then(|container| container.prewarm_target_epoch);
@@ -2349,6 +2377,7 @@ fn execute(
                     prewarm_target_epoch,
                     prewarm_hold_until_epoch,
                     resource_allocation,
+                    recreation: Some(recreation),
                 },
             )? {
                 return Err(std::io::Error::other(
@@ -2633,6 +2662,13 @@ fn remove_if_still_idle(
 }
 
 #[cfg(not(any(kani, verus)))]
+struct RunnerRecreationConfig {
+    backend: docker::DockerHost,
+    image: String,
+    is_windows: bool,
+}
+
+#[cfg(not(any(kani, verus)))]
 struct RunnerCreateContext<'a> {
     permanent: bool,
     job_name: Option<&'a str>,
@@ -2643,6 +2679,7 @@ struct RunnerCreateContext<'a> {
     prewarm_target_epoch: Option<u64>,
     prewarm_hold_until_epoch: Option<u64>,
     resource_allocation: Option<&'a RunnerResourceAllocation>,
+    recreation: Option<RunnerRecreationConfig>,
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2665,6 +2702,7 @@ fn create_runner(
         prewarm_target_epoch,
         prewarm_hold_until_epoch,
         resource_allocation,
+        recreation,
     } = context;
     let dispatch_route_id = explicit_dispatch_route_id(job_labels)?;
     let explicit_workload_id = explicit_workload_routing_id(job_labels)?;
@@ -2740,12 +2778,20 @@ fn create_runner(
     };
     let secret_env = vault_env_for_repo(config, repo)?;
 
-    let Some((backend, image, is_windows)) =
-        resolve_backend_and_image(config, state_dir, vm_registry, backend_labels)
-    else {
-        // Never create a VM-targeted job runner on the local host while VM
-        // resolution is pending; doing so could let it claim the wrong job.
-        return Ok(false);
+    let (backend, image, is_windows) = if let Some(recreation) = recreation {
+        // A recovery replacement must use the exact daemon and image that
+        // backed the original runner; labels alone are not a durable snapshot
+        // if Logic Containers configuration changes between reconciliations.
+        (recreation.backend, recreation.image, recreation.is_windows)
+    } else {
+        let Some(resolved) =
+            resolve_backend_and_image(config, state_dir, vm_registry, backend_labels)
+        else {
+            // Never create a VM-targeted job runner on the local host while VM
+            // resolution is pending; doing so could let it claim the wrong job.
+            return Ok(false);
+        };
+        resolved
     };
     // Logic Containers settings are dashboard-editable and were checked before
     // allocation. Re-check the actual resolved backend here to close the

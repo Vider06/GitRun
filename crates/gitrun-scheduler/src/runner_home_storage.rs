@@ -711,7 +711,8 @@ mod tests {
 
     #[test]
     fn qgroup_ids_are_stable_nonzero_and_fit_the_supported_range() {
-        for name in ["runner", "runner-1", "gitrun_runner.2", "a".repeat(120).as_str()] {
+        let long_name = "a".repeat(120);
+        for name in ["runner", "runner-1", "gitrun_runner.2", long_name.as_str()] {
             let first = qgroup_id(name);
             assert_eq!(first, qgroup_id(name));
             assert!((1..=0x7fff_ffff).contains(&first));
@@ -854,5 +855,21 @@ mod tests {
 
         assert!(cleanup_registered(&root, "../escape").is_err());
         assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_registered_rejects_a_symlinked_storage_root() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TestDir::new("registered-symlink-root");
+        let target = temp.path().join("target");
+        let root = temp.path().join("root-link");
+        std::fs::create_dir(&target).unwrap();
+        symlink(&target, &root).unwrap();
+
+        let error = cleanup_registered(&root, "runner-1").unwrap_err();
+        assert!(error.contains("runner storage root must be a real directory"));
+        assert!(target.is_dir());
     }
 }

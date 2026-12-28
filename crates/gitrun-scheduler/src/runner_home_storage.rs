@@ -102,6 +102,18 @@ fn command_exists(program: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+fn btrfs_quotas_enabled(report: &str) -> bool {
+    report.lines().any(|line| {
+        let Some((key, value)) = line.split_once(':') else { return false };
+        key.trim().eq_ignore_ascii_case("enabled")
+            && matches!(value.trim().to_ascii_lowercase().as_str(), "yes" | "on" | "true")
+    }) || report.lines().any(|line| {
+        let Some((key, value)) = line.split_once(':') else { return false };
+        key.trim().eq_ignore_ascii_case("status")
+            && matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "enabled")
+    })
+}
+
 pub fn inspect(root: &Path) -> Status {
     let target = root
         .ancestors()
@@ -120,7 +132,7 @@ pub fn inspect(root: &Path) -> Status {
                 report.contains("accounting: on") && report.contains("enforcement: on")
             }),
         "btrfs" if btrfs_tool => output("btrfs", &["quota", "status", target_path])
-            .is_ok_and(|report| report.to_ascii_lowercase().contains("status: on")),
+            .is_ok_and(|report| btrfs_quotas_enabled(&report)),
         _ => false,
     };
 
@@ -218,15 +230,16 @@ pub fn provision(
             let path_string = path.to_str().ok_or("non-UTF8 runner path")?;
             output("btrfs", &["subvolume", "create", path_string])?;
 
+            let mut qgroup_created = false;
             let setup = (|| {
                 let root_string = root.to_str().ok_or("non-UTF8 root")?;
                 let status_before =
                     output("btrfs", &["quota", "status", root_string]).unwrap_or_default();
-                let was_enabled = status_before.to_ascii_lowercase().contains("status: on");
+                let was_enabled = btrfs_quotas_enabled(&status_before);
                 if !was_enabled {
                     if let Err(enable_error) = output("btrfs", &["quota", "enable", root_string]) {
                         let already_enabled = output("btrfs", &["quota", "status", root_string])
-                            .is_ok_and(|status| status.to_ascii_lowercase().contains("status: on"));
+                            .is_ok_and(|status| btrfs_quotas_enabled(&status));
                         if !already_enabled {
                             return Err(format!("enable Btrfs qgroup quotas: {enable_error}"));
                         }
@@ -258,6 +271,7 @@ pub fn provision(
                 }
 
                 output("btrfs", &["qgroup", "create", &qgroup, root_string])?;
+                qgroup_created = true;
                 output(
                     "btrfs",
                     &[
@@ -296,9 +310,11 @@ pub fn provision(
                 let _ = Command::new("btrfs")
                     .args(["subvolume", "delete", path_string])
                     .status();
-                let _ = Command::new("btrfs")
-                    .args(["qgroup", "destroy", &qgroup, root.to_str().unwrap_or("")])
-                    .status();
+                if qgroup_created {
+                    let _ = Command::new("btrfs")
+                        .args(["qgroup", "destroy", &qgroup, root.to_str().unwrap_or("")])
+                        .status();
+                }
                 return Err(error);
             }
         }
@@ -351,7 +367,12 @@ pub fn provision(
                 let id_string = id.to_string();
                 let row = report
                     .lines()
-                    .find(|line| line.split_whitespace().next() == Some(id_string.as_str()))
+                                        .find(|line| {
+                        line.split_whitespace()
+                            .next()
+                            .and_then(|field| field.strip_prefix('#').or(Some(field)))
+                            == Some(id_string.as_str())
+                    })
                     .ok_or("XFS project is absent from quota report")?;
                 let fields: Vec<&str> = row.split_whitespace().collect();
                 let hard_kib = fields
@@ -450,11 +471,19 @@ fn with_registry_lock<T>(operation: impl FnOnce() -> Result<T, String>) -> Resul
     }
 }
 
+fn read_registry(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("read {}: {error}", path.display())),
+    }
+}
+
 fn append_registry(path: &Path, line: &str) -> Result<(), String> {
     with_registry_lock(|| {
         use std::io::Write;
 
-        let contents = std::fs::read_to_string(path).unwrap_or_default();
+        let contents = read_registry(path)?;
         let key = line.split_once(':').map(|(key, _)| key).unwrap_or(line);
         if let Some(existing) = contents
             .lines()
@@ -488,7 +517,10 @@ fn append_registry(path: &Path, line: &str) -> Result<(), String> {
 
 fn remove_registry_entry(path: &Path, prefix: &str) -> Result<(), String> {
     with_registry_lock(|| {
-        let contents = std::fs::read_to_string(path).unwrap_or_default();
+        let contents = read_registry(path)?;
+        if contents.is_empty() && !path.exists() {
+            return Ok(());
+        }
         let filtered = contents
             .lines()
             .filter(|line| !line.starts_with(prefix))
@@ -857,6 +889,28 @@ mod tests {
         assert!(target.is_dir());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn registry_read_errors_never_truncate_non_utf8_files() {
+        let temp = TestDir::new("registry-invalid-utf8");
+        let registry = temp.path().join("projects");
+        let original = b"123:/srv/gitrun/runner-1\\n\\xff\\n";
+        std::fs::write(&registry, original).unwrap();
+
+        assert!(append_registry(&registry, "456:/srv/gitrun/runner-2").is_err());
+        assert_eq!(std::fs::read(&registry).unwrap(), original);
+        assert!(remove_registry_entry(&registry, "123:").is_err());
+        assert_eq!(std::fs::read(&registry).unwrap(), original);
+    }
+
+    #[test]
+    fn btrfs_quota_status_parser_accepts_the_real_enabled_field() {
+        assert!(btrfs_quotas_enabled("  Enabled: yes\\n"));
+        assert!(btrfs_quotas_enabled("Status: ON\\n"));
+        assert!(!btrfs_quotas_enabled("Enabled: no\\n"));
+        assert!(!btrfs_quotas_enabled("Rescan status: running\\n"));
+    }
+
     #[test]
     fn registry_append_is_idempotent_for_the_same_entry() {
         let temp = TestDir::new("registry-idempotent");
@@ -1113,6 +1167,16 @@ esac
             std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
         assert!(rollback_log.contains("btrfs subvolume delete"));
         assert!(rollback_log.contains("btrfs qgroup destroy"));
+        std::env::remove_var("GITRUN_TEST_FAIL");
+
+        let collision_root = harness_root.join("collision-root");
+        std::fs::create_dir(&collision_root).unwrap();
+        std::env::set_var("GITRUN_TEST_FAIL", "btrfs-collision");
+        assert!(provision(Backend::Btrfs, &collision_root, "runner-1", "1m").is_err());
+        let collision_log =
+            std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
+        let collision_attempt = collision_log.rsplit("btrfs subvolume create").next().unwrap();
+        assert!(!collision_attempt.contains("btrfs qgroup destroy"));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let xfs_rollback_root = harness_root.join("xfs-rollback-root");

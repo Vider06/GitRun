@@ -447,13 +447,10 @@ mod tests {
 
     #[test]
     fn every_catalogued_runner_image_protects_executable_toolchain_roots() {
-        let catalogued_workbench = include_str!(
-            "../../../Core/Dockers/runners/linux-x86_64/workbench/Dockerfile"
-        );
+        let catalogued_workbench =
+            include_str!("../../../Core/Dockers/runners/linux-x86_64/workbench/Dockerfile");
         let bootstrap_workbench = include_str!("../../../docker/runner/Dockerfile");
-        let minimum = include_str!(
-            "../../../Core/Dockers/runners/linux-x86_64/minimum/Dockerfile"
-        );
+        let minimum = include_str!("../../../Core/Dockers/runners/linux-x86_64/minimum/Dockerfile");
 
         assert_toolchain_roots_are_protected(catalogued_workbench, "catalogued Workbench");
         assert_toolchain_roots_are_protected(bootstrap_workbench, "bootstrap Workbench");
@@ -475,7 +472,9 @@ mod tests {
             .find("stat -c")
             .expect("control validation must inspect metadata");
         let runner_path = entrypoint
-            .find("PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .find(
+                "PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
             .expect("toolchain PATH must be restored for the runner workload");
         let supervisor = entrypoint
             .find("exec /usr/local/bin/gitrun-gsr-agent --supervise-runner")

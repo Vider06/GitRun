@@ -1330,7 +1330,12 @@ fn parse_setup_request(
         .get("AUTH_MODE")
         .ok_or("setup request is missing AUTH_MODE")?;
     let allowed_for_mode: &[&str] = match auth_mode.as_str() {
-        "pat" => &["AUTH_MODE", "GITHUB_TOKEN", "GITRUN_REPOSITORIES", "RUNNER_PROFILE"],
+        "pat" => &[
+            "AUTH_MODE",
+            "GITHUB_TOKEN",
+            "GITRUN_REPOSITORIES",
+            "RUNNER_PROFILE",
+        ],
         "app" => &[
             "AUTH_MODE",
             "GITRUN_GITHUB_APP_ID",
@@ -1345,10 +1350,9 @@ fn parse_setup_request(
         .keys()
         .find(|key| !allowed_for_mode.contains(&key.as_str()))
     {
-        return Err(format!(
-            "setup request field {key} is not valid for this authentication mode"
-        )
-        .into());
+        return Err(
+            format!("setup request field {key} is not valid for this authentication mode").into(),
+        );
     }
     Ok(values)
 }
@@ -6064,8 +6068,7 @@ mod privileged_setup_request_parser_tests {
     #[test]
     fn setup_request_parser_rejects_duplicate_fields_instead_of_overwriting() {
         let request = "AUTH_MODE=app\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/selected.pem\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/etc/shadow\nGITRUN_REPOSITORIES=owner/repo\n";
-        let error =
-            parse_setup_request(request).expect_err("duplicate fields must be rejected");
+        let error = parse_setup_request(request).expect_err("duplicate fields must be rejected");
         assert!(error
             .to_string()
             .contains("duplicate field GITRUN_GITHUB_APP_PRIVATE_KEY_PATH"));

@@ -1168,7 +1168,9 @@ pub fn managed_containers_on_backend(
     repo: &str,
 ) -> Result<Vec<ManagedContainer>> {
     if backend_id.trim().is_empty() || backend_id.chars().any(char::is_control) {
-        return Err(DockerError::Command("invalid managed Docker backend identity".into()));
+        return Err(DockerError::Command(
+            "invalid managed Docker backend identity".into(),
+        ));
     }
     let output = run_checked_on(
         host,
@@ -1840,16 +1842,15 @@ pub fn rename_container(from: &str, to: &str) -> Result<()> {
 
 #[cfg(not(any(kani, verus)))]
 pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
-    let resolved_runner_name =
-        match run_on(host, &["inspect", "-f", "{{.Name}}", name_or_id]) {
-            Ok(output) if output.status.success() => Some(
-                String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .trim_start_matches('/')
-                    .to_owned(),
-            ),
-            _ => Some(name_or_id.trim_start_matches('/').to_owned()),
-        };
+    let resolved_runner_name = match run_on(host, &["inspect", "-f", "{{.Name}}", name_or_id]) {
+        Ok(output) if output.status.success() => Some(
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .trim_start_matches('/')
+                .to_owned(),
+        ),
+        _ => Some(name_or_id.trim_start_matches('/').to_owned()),
+    };
     // Resolve deterministic home/control volume names before removing the container.
     // Callers may pass an immutable container ID, so deriving volume names
     // from that ID would leak per-runner state.
@@ -1919,7 +1920,10 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
     }
 
     if matches!(host, DockerHost::Local) {
-        if let Some(name) = resolved_runner_name.as_deref().filter(|name| !name.is_empty()) {
+        if let Some(name) = resolved_runner_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        {
             crate::runner_home_storage::cleanup_registered(
                 Path::new("/var/lib/gitrun/runner-homes"),
                 name,
@@ -2695,9 +2699,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let docker_result = match run_checked_on_with_env(host, &arg_refs, &forwarded_env) {
         Ok(_) => Ok(()),
-        Err(DockerError::Command(detail))
-            if missing_network_error(&detail, spec.network) =>
-        {
+        Err(DockerError::Command(detail)) if missing_network_error(&detail, spec.network) => {
             match ensure_runner_network(host, spec.network, !spec.is_windows) {
                 Ok(()) => run_checked_on_with_env(host, &arg_refs, &forwarded_env).map(|_| ()),
                 Err(error) => Err(error),
@@ -4006,7 +4008,8 @@ mod tests {
         )
         .expect("streaming seccomp installation probe must run");
         assert_eq!(
-            seccomp_stream_status, 0,
+            seccomp_stream_status,
+            0,
             "streaming Execute allowed seccomp filter installation: {}",
             String::from_utf8_lossy(&seccomp_stream)
         );
@@ -4022,20 +4025,21 @@ mod tests {
         assert!(String::from_utf8_lossy(&output.stdout).contains("gitrun-docker-supervised-ok"));
 
         let mut streamed = Vec::new();
-        let stream_status = exec_container_stream_supervised_as_runner(
-            &container,
-            &allowed,
-            |is_stderr, bytes| {
+        let stream_status =
+            exec_container_stream_supervised_as_runner(&container, &allowed, |is_stderr, bytes| {
                 if !is_stderr {
                     streamed.extend_from_slice(bytes);
                 }
-            },
-        )
-        .expect("streaming supervised Docker Execute must start");
+            })
+            .expect("streaming supervised Docker Execute must start");
         assert_eq!(stream_status, 0, "streaming allowed command must succeed");
         assert!(String::from_utf8_lossy(&streamed).contains("gitrun-docker-supervised-ok"));
 
-        let blocked = ["/bin/sh", "-c", "child=/tmp/gitrun-; child=${child}blocked-child; \"$child\""];
+        let blocked = [
+            "/bin/sh",
+            "-c",
+            "child=/tmp/gitrun-; child=${child}blocked-child; \"$child\"",
+        ];
         let blocked_output = exec_container_supervised_as_runner(&container, &blocked)
             .expect("non-streaming blocked Docker Execute must return an exit status");
         assert!(
@@ -4053,16 +4057,13 @@ mod tests {
         );
 
         let mut blocked_stream = Vec::new();
-        let blocked_stream_status = exec_container_stream_supervised_as_runner(
-            &container,
-            &blocked,
-            |is_stderr, bytes| {
+        let blocked_stream_status =
+            exec_container_stream_supervised_as_runner(&container, &blocked, |is_stderr, bytes| {
                 if is_stderr {
                     blocked_stream.extend_from_slice(bytes);
                 }
-            },
-        )
-        .expect("streaming blocked Docker Execute must return an exit status");
+            })
+            .expect("streaming blocked Docker Execute must return an exit status");
         assert_ne!(
             blocked_stream_status, 0,
             "streaming Execute allowed a blacklisted descendant"
@@ -4181,7 +4182,9 @@ mod tests {
         let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Volume)
             .expect_err("unbounded disk-backed home must fail closed");
         assert!(
-            error.to_string().contains("do not enforce GITRUN_RUNNER_HOME_SIZE"),
+            error
+                .to_string()
+                .contains("do not enforce GITRUN_RUNNER_HOME_SIZE"),
             "{error}"
         );
     }
@@ -4189,29 +4192,35 @@ mod tests {
     #[test]
     fn docker_env_passthrough_keeps_secret_values_out_of_argv() {
         let mut runner_home_path: Option<PathBuf> = None;
-    if matches!(spec.home_backend, RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs) {
-        if !matches!(host, DockerHost::Local) {
-            return Err(DockerError::Command("XFS/Btrfs runner-home quotas require the Docker daemon and quota filesystem on the same local host".into()));
+        if matches!(
+            spec.home_backend,
+            RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs
+        ) {
+            if !matches!(host, DockerHost::Local) {
+                return Err(DockerError::Command("XFS/Btrfs runner-home quotas require the Docker daemon and quota filesystem on the same local host".into()));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let backend = if spec.home_backend == RunnerHomeBackend::Xfs {
+                    crate::runner_home_storage::Backend::Xfs
+                } else {
+                    crate::runner_home_storage::Backend::Btrfs
+                };
+                let path = crate::runner_home_storage::provision(
+                    backend,
+                    Path::new("/var/lib/gitrun/runner-homes"),
+                    spec.name,
+                    spec.runner_home_size,
+                )
+                .map_err(DockerError::Command)?;
+                runner_home_path = Some(path);
+            }
+            #[cfg(not(target_os = "linux"))]
+            return Err(DockerError::Command(
+                "XFS/Btrfs runner-home quotas require Linux".into(),
+            ));
         }
-        #[cfg(target_os = "linux")]
-        {
-            let backend = if spec.home_backend == RunnerHomeBackend::Xfs {
-                crate::runner_home_storage::Backend::Xfs
-            } else {
-                crate::runner_home_storage::Backend::Btrfs
-            };
-            let path = crate::runner_home_storage::provision(
-                backend,
-                Path::new("/var/lib/gitrun/runner-homes"),
-                spec.name,
-                spec.runner_home_size,
-            ).map_err(DockerError::Command)?;
-            runner_home_path = Some(path);
-        }
-        #[cfg(not(target_os = "linux"))]
-        return Err(DockerError::Command("XFS/Btrfs runner-home quotas require Linux".into()));
-    }
-    let mut args = vec![
+        let mut args = vec![
             "run".to_owned(),
             "-e".to_owned(),
             "RUNNER_TOKEN".to_owned(),

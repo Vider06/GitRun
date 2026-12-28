@@ -17,30 +17,35 @@ checks = {
     "legacy Debian package identity": "Package: gitrun" in release
     and 'artifact="GitRun-$VERSION-linux-x86_64-deb.deb"' in release,
     "legacy updater target retained": 'artifact_for("linux-x86_64-deb")' in release,
-    "legacy updater source uses verified immutable tag checkout": release.count("python3 scripts/ci/checkout-legacy-source.py") == 2,
+    "legacy updater source uses verified immutable tag checkout": release.count(
+        "python3 scripts/ci/checkout-legacy-source.py"
+    )
+    == 2,
     "legacy trust anchor is matched to the release signing key": 'test "$GITRUN_UPDATE_PUBLIC_KEY_HEX" = "$legacy_key_hex"'
     in release
     and 'test "$GITRUN_UPDATE_SIGNING_KEY_ID" = "$legacy_key_id"' in release,
     "actual legacy reinstall command is executed": "--no-cat --reinstall-latest-root"
     in release,
-
-    "both release jobs use the verified legacy source checkout": release.count("python3 scripts/ci/checkout-legacy-source.py") == 2,
-    "legacy checkout verifies the resolved tag and detached HEAD": "if resolved != APPROVED_COMMIT" in Path(
-        "scripts/ci/checkout-legacy-source.py"
-    ).read_text(encoding="utf-8")
-    and "if head != APPROVED_COMMIT" in Path(
-        "scripts/ci/checkout-legacy-source.py"
-    ).read_text(encoding="utf-8"),
-    "legacy tag commit is pinned to approved immutable commit": "APPROVED_COMMIT = \"7dd195d9853d39754fd9ec8df67f8cdec52ff98d\"" in Path(
-        "scripts/ci/checkout-legacy-source.py"
-    ).read_text(encoding="utf-8")
-    and "refs/tags/{LEGACY_TAG}:refs/tags/{LEGACY_TAG}" in Path(
-        "scripts/ci/checkout-legacy-source.py"
-    ).read_text(encoding="utf-8"),
+    "both release jobs use the verified legacy source checkout": release.count(
+        "python3 scripts/ci/checkout-legacy-source.py"
+    )
+    == 2,
+    "legacy checkout verifies the resolved tag and detached HEAD": "if resolved != APPROVED_COMMIT"
+    in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8")
+    and "if head != APPROVED_COMMIT"
+    in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8"),
+    "legacy tag commit is pinned to approved immutable commit": 'APPROVED_COMMIT = "7dd195d9853d39754fd9ec8df67f8cdec52ff98d"'
+    in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8")
+    and "refs/tags/{LEGACY_TAG}:refs/tags/{LEGACY_TAG}"
+    in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8"),
     "Python migration packaging uses verified immutable tag checkout": "checkout-legacy-source.py"
     in ci_packaging
-    and '"--branch"' not in ci_packaging[ci_packaging.index("def migration_checkout():"):ci_packaging.index("def migration_build():")],
-
+    and '"--branch"'
+    not in ci_packaging[
+        ci_packaging.index("def migration_checkout():") : ci_packaging.index(
+            "def migration_build():"
+        )
+    ],
     "legacy updater uses latest manifest resolution": 'latest_manifest_download_url("Vider06/GitRun")'
     in release,
     "migration preserves service state during legacy package replacement": "gitrun-v1.8.23-packaging/packaging/gitrun-postinst"

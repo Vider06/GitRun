@@ -757,7 +757,6 @@ fn cleanup_user_application_data() -> Result<(), SetupError> {
     Ok(())
 }
 
-
 /// Remove one GitRun-owned path beneath an account home without following any
 /// symlink. Every ancestor is opened relative to an already-pinned directory
 /// descriptor, and recursive deletion remains relative to those descriptors.
@@ -3073,9 +3072,9 @@ fn publish_root_owned_snapshot(
 ) -> Result<(), SetupError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-    let parent = path.parent().ok_or_else(|| {
-        SetupError::Command("trusted file path has no parent directory".into())
-    })?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| SetupError::Command("trusted file path has no parent directory".into()))?;
     // Callers validate the containing directory chain before entering this
     // helper; keeping that precondition explicit also permits isolated tests.
     let path_before = fs::symlink_metadata(path)?;
@@ -3186,7 +3185,14 @@ pub fn secure_system_settings_file(
     } else {
         (0o600, 0)
     };
-    publish_root_owned_snapshot(path, Some(metadata.uid()), 0, expected_gid, mode, 1024 * 1024)?;
+    publish_root_owned_snapshot(
+        path,
+        Some(metadata.uid()),
+        0,
+        expected_gid,
+        mode,
+        1024 * 1024,
+    )?;
 
     let final_metadata = fs::symlink_metadata(path)?;
     if final_metadata.file_type().is_symlink()
@@ -3742,8 +3748,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn account_cleanup_rejects_symlink_ancestors_without_touching_external_data() {
-        use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        use std::{
+            fs,
+            os::unix::fs::symlink,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("gitrun-uninstall-symlink-{nonce}"));
         let home = root.join("home");
         let outside = root.join("outside");
@@ -3756,15 +3769,25 @@ mod tests {
         remove_path_beneath_home(&home, ".config/gitrun").unwrap();
 
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "must survive");
-        assert!(fs::symlink_metadata(home.join(".config")).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(home.join(".config"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
         fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn account_cleanup_unlinks_leaf_symlink_without_following_target() {
-        use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        use std::{
+            fs,
+            os::unix::fs::symlink,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("gitrun-uninstall-leaf-link-{nonce}"));
         let home = root.join("home");
         let outside = root.join("outside.txt");
@@ -3782,8 +3805,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn account_cleanup_recursively_removes_real_gitrun_directory() {
-        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("gitrun-uninstall-tree-{nonce}"));
         let home = root.join("home");
         fs::create_dir_all(home.join(".config/gitrun/nested")).unwrap();
@@ -3987,7 +4016,10 @@ mod tests {
             fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777,
             0o755
         );
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -4249,11 +4281,19 @@ mod tests {
             .next()
             .unwrap();
         let parse = repair.find("Config::from_env_file(config_path)").unwrap();
-        let path_policy = repair.find("state_dir != Path::new(\"/var/lib/gitrun\")").unwrap();
+        let path_policy = repair
+            .find("state_dir != Path::new(\"/var/lib/gitrun\")")
+            .unwrap();
         let settings_preflight = repair.find("fs::symlink_metadata(&settings_path)").unwrap();
-        let state_migration = repair.find("repair_system_runtime_directory(&state_dir, desktop_uid)").unwrap();
-        let settings_migration = repair.find("secure_system_settings_file(&settings_path, desktop_uid)").unwrap();
-        let config_promotion = repair.find("secure_system_config_file(config_path, desktop_uid)").unwrap();
+        let state_migration = repair
+            .find("repair_system_runtime_directory(&state_dir, desktop_uid)")
+            .unwrap();
+        let settings_migration = repair
+            .find("secure_system_settings_file(&settings_path, desktop_uid)")
+            .unwrap();
+        let config_promotion = repair
+            .find("secure_system_config_file(config_path, desktop_uid)")
+            .unwrap();
 
         assert!(parse < path_policy);
         assert!(path_policy < settings_preflight);
@@ -4618,7 +4658,6 @@ exit 0
     }
 }
 
-
 #[cfg(all(test, unix, not(any(kani, verus))))]
 mod github_app_key_path_security_tests {
     use super::secure_github_app_private_key;
@@ -4643,7 +4682,9 @@ mod github_app_key_path_security_tests {
         let error = secure_github_app_private_key(&key)
             .expect_err("canonical path containing a newline must be rejected");
         assert!(
-            error.to_string().contains("canonical GitHub App private key path"),
+            error
+                .to_string()
+                .contains("canonical GitHub App private key path"),
             "unexpected error: {error}"
         );
         let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;

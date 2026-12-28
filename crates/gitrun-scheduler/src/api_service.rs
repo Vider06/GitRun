@@ -1247,7 +1247,6 @@ fn validate_verified_caller_binding(
     Ok(())
 }
 
-
 const PACKAGE_MANAGER_SCRIPT: &str = r#"
 case "$1" in
   install)
@@ -1311,7 +1310,9 @@ fn package_operation_arguments(
         | (GitRunOperation::Remove, None)
         | (GitRunOperation::Update, None) => package.to_owned(),
         (GitRunOperation::Remove | GitRunOperation::Update, Some(_)) => {
-            return Err(failed("version is only supported for GitInstallRun --install"));
+            return Err(failed(
+                "version is only supported for GitInstallRun --install",
+            ));
         }
         _ => return Err(failed("unsupported GitInstallRun package operation")),
     };
@@ -2067,13 +2068,14 @@ impl ApiExecutionBackend {
             container.as_str(),
             &argv,
             |is_stderr, bytes| {
-            let value = String::from_utf8_lossy(bytes).into_owned();
-            if is_stderr {
-                sink(ExecutionEvent::Stderr(value));
-            } else {
-                sink(ExecutionEvent::Stdout(value));
-            }
-        })
+                let value = String::from_utf8_lossy(bytes).into_owned();
+                if is_stderr {
+                    sink(ExecutionEvent::Stderr(value));
+                } else {
+                    sink(ExecutionEvent::Stdout(value));
+                }
+            },
+        )
         .map_err(|error| failed(error.to_string()))
     }
 
@@ -3661,7 +3663,11 @@ fn execute_mount_namespace(
                             root_fd,
                             c"run".as_ptr(),
                             &OpenHow {
-                                flags: (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+                                flags: (libc::O_PATH
+                                    | libc::O_DIRECTORY
+                                    | libc::O_CLOEXEC
+                                    | libc::O_NOFOLLOW)
+                                    as u64,
                                 mode: 0,
                                 resolve: 0x02 | 0x04 | 0x08,
                             } as *const OpenHow,
@@ -3703,7 +3709,11 @@ fn execute_mount_namespace(
                             libc::openat(
                                 run_fd,
                                 staging_name.as_ptr(),
-                                libc::O_CREAT | libc::O_EXCL | libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                                libc::O_CREAT
+                                    | libc::O_EXCL
+                                    | libc::O_RDONLY
+                                    | libc::O_CLOEXEC
+                                    | libc::O_NOFOLLOW,
                                 0o600,
                             )
                         };
@@ -6334,7 +6344,6 @@ fn ensure_safe_runner_path(path: &str) -> Result<(), ExecutionError> {
 }
 
 #[cfg(target_os = "linux")]
-
 #[cfg(test)]
 mod package_operation_dispatch_tests {
     use super::*;
@@ -6361,11 +6370,9 @@ mod package_operation_dispatch_tests {
             (GitRunOperation::Remove, "remove"),
             (GitRunOperation::Update, "update"),
         ] {
-            let (action, package) = package_operation_arguments(&request(
-                GitRunApi::GitInstallRun,
-                operation,
-            ))
-            .expect("supported operation should dispatch");
+            let (action, package) =
+                package_operation_arguments(&request(GitRunApi::GitInstallRun, operation))
+                    .expect("supported operation should dispatch");
             assert_eq!(action, expected);
             assert_eq!(package, "curl");
         }
@@ -6682,12 +6689,9 @@ mod vault_log_redaction_tests {
     #[test]
     fn redaction_scans_many_distinct_patterns_without_rescanning_output() {
         let secrets = (0..4096).map(|index| format!("secret-{index:04}"));
-        let redacted = redact_secret_values(
-            "prefix secret-0001 middle secret-4095 suffix",
-            secrets,
-            64,
-        )
-        .unwrap();
+        let redacted =
+            redact_secret_values("prefix secret-0001 middle secret-4095 suffix", secrets, 64)
+                .unwrap();
         assert_eq!(redacted, "prefix *** middle *** suffix");
     }
 

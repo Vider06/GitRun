@@ -143,9 +143,9 @@ fn premade_dockerfile_url(
     let mut url = reqwest::Url::parse("https://raw.githubusercontent.com/")
         .map_err(|error| UpdateError::InvalidManifest(error.to_string()))?;
     {
-        let mut segments = url.path_segments_mut().map_err(|_| {
-            UpdateError::InvalidManifest("invalid raw GitHub URL base".into())
-        })?;
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| UpdateError::InvalidManifest("invalid raw GitHub URL base".into()))?;
         segments.pop_if_empty();
         for segment in repository.split('/').chain(std::iter::once(commit)) {
             segments.push(segment);
@@ -166,8 +166,7 @@ fn premade_dockerfile_url(
         || !url.path().starts_with(&expected_prefix)
     {
         return Err(UpdateError::InvalidManifest(
-            "constructed Premade Dockerfile URL lost its immutable repository/commit prefix"
-                .into(),
+            "constructed Premade Dockerfile URL lost its immutable repository/commit prefix".into(),
         ));
     }
     Ok(url)
@@ -846,7 +845,9 @@ fn validate_protected_backup_root(root: &Path) -> Result<(), UpdateError> {
         std::env::current_dir()?.join(root)
     };
     if !absolute.is_absolute()
-        || absolute.components().any(|part| matches!(part, std::path::Component::ParentDir))
+        || absolute
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
     {
         return Err(UpdateError::InvalidManifest(
             "privileged JSON backup root must be an absolute, normalized path".into(),
@@ -857,9 +858,11 @@ fn validate_protected_backup_root(root: &Path) -> Result<(), UpdateError> {
         match component {
             std::path::Component::RootDir => continue,
             std::path::Component::Normal(name) => current.push(name),
-            _ => return Err(UpdateError::InvalidManifest(
-                "privileged JSON backup root contains unsupported path components".into(),
-            )),
+            _ => {
+                return Err(UpdateError::InvalidManifest(
+                    "privileged JSON backup root contains unsupported path components".into(),
+                ))
+            }
         }
         let metadata = fs::symlink_metadata(&current)?;
         if metadata.file_type().is_symlink()
@@ -2109,7 +2112,9 @@ fn create_private_new_file(path: &Path) -> Result<fs::File, io::Error> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         // Kernel applies this mode when creating the inode, before writes.
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     options.open(path)
 }
@@ -3685,9 +3690,16 @@ mod tests {
         std::fs::write(&source, br#"{"credential":"private"}"#).unwrap();
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
         super::atomic_replace_installed_file(&source, &destination, 0o600).unwrap();
-        assert_eq!(std::fs::read(&destination).unwrap(), std::fs::read(&source).unwrap());
         assert_eq!(
-            std::fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            std::fs::read(&destination).unwrap(),
+            std::fs::read(&source).unwrap()
+        );
+        assert_eq!(
+            std::fs::metadata(&destination)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o600
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -3731,9 +3743,16 @@ mod tests {
         std::fs::write(&source, br#"{"credential":"private"}"#).unwrap();
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o640)).unwrap();
         super::copy_file_durable(&source, &destination).unwrap();
-        assert_eq!(std::fs::read(&destination).unwrap(), std::fs::read(&source).unwrap());
         assert_eq!(
-            std::fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            std::fs::read(&destination).unwrap(),
+            std::fs::read(&source).unwrap()
+        );
+        assert_eq!(
+            std::fs::metadata(&destination)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o640
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -3774,17 +3793,17 @@ mod tests {
                 "https://raw.githubusercontent.com/Vider06/GitRun/{commit}/Core/Dockers/runners/linux-x86_64/Dockerfile"
             )
         );
-        assert!(url.path().starts_with(&format!("/Vider06/GitRun/{commit}/")));
+        assert!(url
+            .path()
+            .starts_with(&format!("/Vider06/GitRun/{commit}/")));
     }
 
     #[test]
     fn premade_dockerfile_url_rejects_invalid_commit_and_encoded_components() {
-        assert!(super::premade_dockerfile_url(
-            "Vider06/GitRun",
-            "refs/heads/main",
-            "Dockerfile"
-        )
-        .is_err());
+        assert!(
+            super::premade_dockerfile_url("Vider06/GitRun", "refs/heads/main", "Dockerfile")
+                .is_err()
+        );
         assert!(super::premade_dockerfile_url(
             "Vider06/GitRun",
             "0123456789abcdef0123456789abcdef01234567",

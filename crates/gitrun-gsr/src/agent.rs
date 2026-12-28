@@ -256,7 +256,8 @@ pub fn supervise_command(
         Ok(policy) => policy,
         Err(message) => {
             eprintln!("gitrun-gsr-agent: {message}");
-            let event = SecurityEvent::new("gsr-exec-supervisor", Severity::Critical, message.clone());
+            let event =
+                SecurityEvent::new("gsr-exec-supervisor", Severity::Critical, message.clone());
             let _ = events::emit(events_path, &event);
             return 125;
         }

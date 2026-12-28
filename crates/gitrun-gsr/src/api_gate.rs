@@ -600,7 +600,10 @@ mod tests {
         let settings = settings_for_dock();
         let caller = VerifiedCaller::new("owner/repo", "ci.yml", "build", "runner-1");
         let result = authorize(
-            &settings, &caller, GitRunApi::GitDockRun, GitRunOperation::Execute,
+            &settings,
+            &caller,
+            GitRunApi::GitDockRun,
+            GitRunOperation::Execute,
             Some("cache"),
             BTreeMap::from([("command".into(), "cargo test".into())]),
             None,

@@ -129,9 +129,7 @@ pub fn run() {
         Ok(removed) => eprintln!(
             "gitrun-autoscaler: cleaned {removed} orphaned quota-backed runner-home directories"
         ),
-        Err(error) => eprintln!(
-            "gitrun-autoscaler: runner-home orphan cleanup deferred: {error}"
-        ),
+        Err(error) => eprintln!("gitrun-autoscaler: runner-home orphan cleanup deferred: {error}"),
     }
 
     let client = match build_github_client(&config) {
@@ -605,15 +603,15 @@ fn managed_containers_for_reconcile(
     vm_registry: &VmResolutionRegistry,
     repo: &str,
 ) -> Result<Vec<docker::ManagedContainer>, Box<dyn std::error::Error>> {
-    let mut containers = docker::managed_containers_on_backend(
-        &docker::DockerHost::Local,
-        "local",
-        repo,
+    let mut containers =
+        docker::managed_containers_on_backend(&docker::DockerHost::Local, "local", repo)?;
+    let rules = logic_containers::load_rules(&state_dir.join("logic-containers.json")).map_err(
+        |error| {
+            std::io::Error::other(format!(
+                "cannot inventory configured runner backends: {error}"
+            ))
+        },
     )?;
-    let rules = logic_containers::load_rules(&state_dir.join("logic-containers.json"))
-        .map_err(|error| std::io::Error::other(format!(
-            "cannot inventory configured runner backends: {error}"
-        )))?;
     let mut vm_names = std::collections::BTreeSet::new();
     for rule in &rules {
         if let logic_containers::Backend::Vm { vm_name } = &rule.backend {
@@ -623,10 +621,11 @@ fn managed_containers_for_reconcile(
     if vm_names.is_empty() {
         return Ok(containers);
     }
-    let vm_configs = vm::load_vm_configs(state_dir)
-        .map_err(|error| std::io::Error::other(format!(
+    let vm_configs = vm::load_vm_configs(state_dir).map_err(|error| {
+        std::io::Error::other(format!(
             "cannot load configured VM backends for runner inventory: {error}"
-        )))?;
+        ))
+    })?;
     for vm_name in vm_names {
         let vm_config = vm::find_vm_config(&vm_configs, &vm_name).ok_or_else(|| {
             std::io::Error::other(format!(
@@ -670,13 +669,12 @@ fn ensure_unique_backend_runner_names(
                 container.name, previous_backend, container.backend_id
             )).into());
         }
-        if container.id.len() != 64
-            || !container.id.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
+        if container.id.len() != 64 || !container.id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(std::io::Error::other(format!(
                 "managed runner '{}' on backend '{}' has no immutable full container ID",
                 container.name, container.backend_id
-            )).into());
+            ))
+            .into());
         }
     }
     Ok(())
@@ -1011,12 +1009,7 @@ fn reconcile_repo(
         }
     }
 
-    let containers = managed_containers_for_reconcile(
-        config,
-        state_dir,
-        vm_registry,
-        repo,
-    )?;
+    let containers = managed_containers_for_reconcile(config, state_dir, vm_registry, repo)?;
     ensure_unique_backend_runner_names(&containers)?;
     // GitDockRun requirements are routing/security metadata: if the file
     // exists but cannot be read or parsed, abort this repo's reconcile cycle
@@ -2411,8 +2404,14 @@ fn execute(
                     let permit =
                         gitrun_gsr::automation_gate::authorize_action(&policy, intent, &audit_path)
                             .map_err(|error| std::io::Error::other(error.to_string()))?;
-                    let removed =
-                        remove_if_still_idle(backend, client, repo, name, expected_id, Some(runner.id))?;
+                    let removed = remove_if_still_idle(
+                        backend,
+                        client,
+                        repo,
+                        name,
+                        expected_id,
+                        Some(runner.id),
+                    )?;
                     if let Err(error) = permit.record_outcome(
                         removed,
                         if removed {
@@ -2699,8 +2698,17 @@ fn create_runner(
     )?;
     let repository_settings = settings.effective_for_repository(repo);
     let mount_single_use = repository_settings.docker.allowed_mounts.enabled
-        && repository_settings.docker.allowed_mounts.rules.iter().any(|rule| rule.allow)
-        && repository_settings.docker.logic_containers.values().any(|container| container.mountable);
+        && repository_settings
+            .docker
+            .allowed_mounts
+            .rules
+            .iter()
+            .any(|rule| rule.allow)
+        && repository_settings
+            .docker
+            .logic_containers
+            .values()
+            .any(|container| container.mountable);
     let docker_socket_gid = if repository_settings.docker.direct_socket_enabled {
         resolve_docker_socket_gid()?
     } else {
@@ -2887,7 +2895,8 @@ fn load_dock_target_jobs(
         ));
     }
     let mut raw = String::new();
-    file.take(MAX_PERSISTED_DOCK_REQUEST_BYTES + 1).read_to_string(&mut raw)?;
+    file.take(MAX_PERSISTED_DOCK_REQUEST_BYTES + 1)
+        .read_to_string(&mut raw)?;
     if raw.len() as u64 > MAX_PERSISTED_DOCK_REQUEST_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -3701,7 +3710,10 @@ pub fn run_gtuu_with_options(
         let docker = settings.effective_for_repository(repo).docker;
         docker.allowed_mounts.enabled
             && docker.allowed_mounts.rules.iter().any(|rule| rule.allow)
-            && docker.logic_containers.values().any(|container| container.mountable)
+            && docker
+                .logic_containers
+                .values()
+                .any(|container| container.mountable)
     };
     let docker_socket_gid = if config
         .repositories
@@ -3993,10 +4005,7 @@ mod tests {
     fn console_log_field_escapes_control_characters_without_losing_printable_text() {
         let input = "workflow\nforged: \u{1b}[2J\tname\r\0";
         let escaped = escape_console_log_field(input);
-        assert_eq!(
-            escaped,
-            "workflow\\nforged: \\u{1b}[2J\\tname\\r\\0"
-        );
+        assert_eq!(escaped, "workflow\\nforged: \\u{1b}[2J\\tname\\r\\0");
         assert!(!escaped.contains('\n'));
         assert!(!escaped.contains('\r'));
         assert!(!escaped.contains('\u{1b}'));
@@ -4870,8 +4879,8 @@ mod backend_runner_inventory_tests {
             container("windows-runner", "vm:windows", &remote_id),
         ];
         ensure_unique_backend_runner_names(&inventory).expect("unique names and full IDs");
-        let remote = expected_container(&inventory, "windows-runner")
-            .expect("remote runner in snapshot");
+        let remote =
+            expected_container(&inventory, "windows-runner").expect("remote runner in snapshot");
         assert_eq!(remote.backend_id, "vm:windows");
         assert_eq!(remote.id, remote_id);
         assert_eq!(remote.host, DockerHost::Remote("vm:windows".into()));

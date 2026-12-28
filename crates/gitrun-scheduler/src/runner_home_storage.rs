@@ -97,12 +97,7 @@ fn mountpoint(path: &Path) -> Result<PathBuf, String> {
 
 fn command_exists(program: &str) -> bool {
     Command::new("sh")
-        .args([
-            "-c",
-            "command -v \"$1\" >/dev/null 2>&1",
-            "sh",
-            program,
-        ])
+        .args(["-c", "command -v \"$1\" >/dev/null 2>&1", "sh", program])
         .status()
         .is_ok_and(|status| status.success())
 }
@@ -113,23 +108,17 @@ pub fn inspect(root: &Path) -> Status {
         .find(|candidate| candidate.exists())
         .unwrap_or(Path::new("/"));
     let target_path = target.to_str().unwrap_or("/");
-    let filesystem = output(
-        "findmnt",
-        &["-n", "-o", "FSTYPE", "--target", target_path],
-    )
-    .unwrap_or_else(|error| format!("unknown ({error})"));
+    let filesystem = output("findmnt", &["-n", "-o", "FSTYPE", "--target", target_path])
+        .unwrap_or_else(|error| format!("unknown ({error})"));
     let xfs_quota_tool = command_exists("xfs_quota");
     let btrfs_tool = command_exists("btrfs");
 
     let quota_enabled = match filesystem.as_str() {
-        "xfs" if xfs_quota_tool => {
-            output("xfs_quota", &["-x", "-c", "state -p", target_path]).is_ok_and(
-                |report| {
-                    let report = report.to_ascii_lowercase();
-                    report.contains("accounting: on") && report.contains("enforcement: on")
-                },
-            )
-        }
+        "xfs" if xfs_quota_tool => output("xfs_quota", &["-x", "-c", "state -p", target_path])
+            .is_ok_and(|report| {
+                let report = report.to_ascii_lowercase();
+                report.contains("accounting: on") && report.contains("enforcement: on")
+            }),
         "btrfs" if btrfs_tool => output("btrfs", &["quota", "status", target_path])
             .is_ok_and(|report| report.to_ascii_lowercase().contains("status: on")),
         _ => false,
@@ -217,22 +206,13 @@ pub fn provision(
 
             let setup = (|| {
                 let root_string = root.to_str().ok_or("non-UTF8 root")?;
-                let status_before = output("btrfs", &["quota", "status", root_string])
-                    .unwrap_or_default();
-                let was_enabled = status_before
-                    .to_ascii_lowercase()
-                    .contains("status: on");
+                let status_before =
+                    output("btrfs", &["quota", "status", root_string]).unwrap_or_default();
+                let was_enabled = status_before.to_ascii_lowercase().contains("status: on");
                 if !was_enabled {
-                    if let Err(enable_error) =
-                        output("btrfs", &["quota", "enable", root_string])
-                    {
-                        let already_enabled = output(
-                            "btrfs",
-                            &["quota", "status", root_string],
-                        )
-                        .is_ok_and(|status| {
-                            status.to_ascii_lowercase().contains("status: on")
-                        });
+                    if let Err(enable_error) = output("btrfs", &["quota", "enable", root_string]) {
+                        let already_enabled = output("btrfs", &["quota", "status", root_string])
+                            .is_ok_and(|status| status.to_ascii_lowercase().contains("status: on"));
                         if !already_enabled {
                             return Err(format!("enable Btrfs qgroup quotas: {enable_error}"));
                         }
@@ -247,13 +227,10 @@ pub fn provision(
                     output("btrfs", &["quota", "rescan", "-w", root_string])?;
                 }
 
-                let subvolume_id = output(
-                    "btrfs",
-                    &["inspect-internal", "rootid", path_string],
-                )?
-                .trim()
-                .parse::<u64>()
-                .map_err(|_| "invalid Btrfs subvolume ID")?;
+                let subvolume_id = output("btrfs", &["inspect-internal", "rootid", path_string])?
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| "invalid Btrfs subvolume ID")?;
                 let qgroup = format!("1/{}", qgroup_id(&name));
                 let existing = output("btrfs", &["qgroup", "show", "--raw", root_string])?;
                 if existing
@@ -306,12 +283,7 @@ pub fn provision(
                     .args(["subvolume", "delete", path_string])
                     .status();
                 let _ = Command::new("btrfs")
-                    .args([
-                        "qgroup",
-                        "destroy",
-                        &qgroup,
-                        root.to_str().unwrap_or(""),
-                    ])
+                    .args(["qgroup", "destroy", &qgroup, root.to_str().unwrap_or("")])
                     .status();
                 return Err(error);
             }
@@ -327,14 +299,9 @@ pub fn provision(
             let project_line = format!("{id}:{path_string}");
             let project_id_line = format!("{project}:{id}");
 
-            let quota_state = output(
-                "xfs_quota",
-                &["-x", "-c", "state -p", mount_string],
-            )?
-            .to_ascii_lowercase();
-            if !quota_state.contains("accounting: on")
-                || !quota_state.contains("enforcement: on")
-            {
+            let quota_state =
+                output("xfs_quota", &["-x", "-c", "state -p", mount_string])?.to_ascii_lowercase();
+            if !quota_state.contains("accounting: on") || !quota_state.contains("enforcement: on") {
                 return Err(
                     "XFS project quota accounting and enforcement must be enabled on the storage filesystem"
                         .into(),
@@ -366,10 +333,7 @@ pub fn provision(
                     ],
                 )?;
 
-                let report = output(
-                    "xfs_quota",
-                    &["-x", "-c", "report -p -n -b", mount_string],
-                )?;
+                let report = output("xfs_quota", &["-x", "-c", "report -p -n -b", mount_string])?;
                 let id_string = id.to_string();
                 let row = report
                     .lines()
@@ -390,12 +354,7 @@ pub fn provision(
             if let Err(error) = setup {
                 let _ = output(
                     "xfs_quota",
-                    &[
-                        "-x",
-                        "-c",
-                        &format!("project -C {project}"),
-                        mount_string,
-                    ],
+                    &["-x", "-c", &format!("project -C {project}"), mount_string],
                 );
                 let _ = remove_registry_entry(projects, &format!("{id}:"));
                 let _ = remove_registry_entry(project_ids, &format!("{project}:"));
@@ -406,9 +365,9 @@ pub fn provision(
     }
 
     let path_string = path.to_str().ok_or("non-UTF8 runner path")?;
-    if let Err(error) = output("chown", &["1000:1000", path_string]).and_then(|_| {
-        output("chmod", &["0700", path_string]).map(|_| ())
-    }) {
+    if let Err(error) = output("chown", &["1000:1000", path_string])
+        .and_then(|_| output("chmod", &["0700", path_string]).map(|_| ()))
+    {
         let rollback = cleanup(backend, &path);
         return Err(match rollback {
             Ok(()) => format!("set runner-home ownership/permissions: {error}"),
@@ -483,8 +442,7 @@ fn append_registry(path: &Path, line: &str) -> Result<(), String> {
             .append(true)
             .open(path)
             .map_err(|error| format!("open {}: {error}", path.display()))?;
-        writeln!(file, "{line}")
-            .map_err(|error| format!("update {}: {error}", path.display()))?;
+        writeln!(file, "{line}").map_err(|error| format!("update {}: {error}", path.display()))?;
         file.sync_all().map_err(|error| error.to_string())
     })
 }
@@ -519,8 +477,8 @@ fn qgroup_id(name: &str) -> u32 {
 }
 
 pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
-    let metadata =
-        std::fs::symlink_metadata(path).map_err(|error| format!("inspect runner storage: {error}"))?;
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect runner storage: {error}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("refusing to clean non-directory runner storage".into());
     }
@@ -535,9 +493,7 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
         .ok_or("runner storage path has no parent")?
         .canonicalize()
         .map_err(|error| error.to_string())?;
-    let canonical = path
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
+    let canonical = path.canonicalize().map_err(|error| error.to_string())?;
     if canonical.parent() != Some(root.as_path()) {
         return Err("runner storage path escaped its managed root".into());
     }
@@ -546,12 +502,9 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
         Backend::Btrfs => {
             let root_string = root.to_str().ok_or("non-UTF8 root")?;
             let path_string = canonical.to_str().ok_or("non-UTF8 runner path")?;
-            let subvolume_id = output(
-                "btrfs",
-                &["inspect-internal", "rootid", path_string],
-            )?
-            .parse::<u64>()
-            .map_err(|_| "invalid Btrfs subvolume ID")?;
+            let subvolume_id = output("btrfs", &["inspect-internal", "rootid", path_string])?
+                .parse::<u64>()
+                .map_err(|_| "invalid Btrfs subvolume ID")?;
             let qgroup = format!("1/{}", qgroup_id(&name));
 
             let _ = output(
@@ -575,12 +528,7 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
 
             let _ = output(
                 "xfs_quota",
-                &[
-                    "-x",
-                    "-c",
-                    &format!("project -C {project}"),
-                    mount_string,
-                ],
+                &["-x", "-c", &format!("project -C {project}"), mount_string],
             );
             std::fs::remove_dir_all(&canonical)
                 .map_err(|error| format!("remove XFS runner home: {error}"))?;

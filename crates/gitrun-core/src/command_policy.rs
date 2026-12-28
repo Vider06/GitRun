@@ -417,9 +417,11 @@ impl CommandPolicy {
             };
         }
         if self.user_whitelist.enabled {
-            let allowed = self.user_whitelist.patterns.iter().any(|pattern| {
-                whitelist_invocation_matches(pattern, executable, arguments)
-            });
+            let allowed = self
+                .user_whitelist
+                .patterns
+                .iter()
+                .any(|pattern| whitelist_invocation_matches(pattern, executable, arguments));
             if !allowed {
                 return Decision::Denied {
                     reason: "command not present in whitelist".into(),
@@ -467,10 +469,7 @@ fn contains_pattern_at_token_boundaries(haystack: &str, needle: &str) -> bool {
 /// Canonicalize shell whitespace without attempting to parse shell syntax.
 #[cfg(not(any(kani, verus)))]
 fn normalize_command_whitespace(value: &str) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Normalize ASCII case only for blacklist matching, whose documented
@@ -532,11 +531,7 @@ fn whitelist_executable_name(executable: &str) -> Option<&str> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn whitelist_invocation_matches(
-    pattern: &str,
-    executable: &str,
-    arguments: &[String],
-) -> bool {
+fn whitelist_invocation_matches(pattern: &str, executable: &str, arguments: &[String]) -> bool {
     let pattern = normalize_command_whitespace(pattern);
     if pattern.is_empty() {
         return false;

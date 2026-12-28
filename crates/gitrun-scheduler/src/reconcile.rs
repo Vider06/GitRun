@@ -532,7 +532,9 @@ mod tests {
 
         let actions = plan(&input);
         assert!(
-            !actions.iter().any(|action| matches!(action, Action::CreateRunner { .. })),
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
             "the remote runner must consume the only repository-wide slot"
         );
     }

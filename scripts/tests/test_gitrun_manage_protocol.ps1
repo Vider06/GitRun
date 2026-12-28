@@ -6,9 +6,9 @@ $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $SourcePath).Path, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count -gt 0) { throw 'Source PowerShell file has parse errors.' }
 $functionAst = $ast.Find({
-    param($node)
-    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Read-ProtocolLine'
-}, $true)
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Read-ProtocolLine'
+    }, $true)
 if ($null -eq $functionAst) { throw 'Read-ProtocolLine function was not found.' }
 . ([scriptblock]::Create($functionAst.Extent.Text))
 

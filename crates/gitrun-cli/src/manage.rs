@@ -204,7 +204,8 @@ const RUNNER_ACTIONS: &[Action] = &[
     },
     Action {
         title: "Configure runner-home storage",
-        hint: "Edit runner_home_backend and runner_home_size in the validated runtime configuration.",
+        hint:
+            "Edit runner_home_backend and runner_home_size in the validated runtime configuration.",
     },
 ];
 const KITTY_ACTIONS: &[Action] = &[

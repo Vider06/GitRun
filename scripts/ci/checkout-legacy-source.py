@@ -35,7 +35,11 @@ def main():
     destination.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "--quiet", str(destination)], check=True)
     git(
-        "remote", "add", "origin", f"https://github.com/{repository}.git", cwd=destination
+        "remote",
+        "add",
+        "origin",
+        f"https://github.com/{repository}.git",
+        cwd=destination,
     )
     git(
         "fetch",

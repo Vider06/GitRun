@@ -51,7 +51,14 @@ def bootstrap():
     }
     paths["CI_LOGS"].mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "scripts/ci/ci-lib.sh", runner_temp / "ci-lib.sh")
-    for name in ("CI_STEPS", "CI_CACHES", "CI_CHECKS", "CI_ANNOT", "CI_TAILS", "CI_DETAILS"):
+    for name in (
+        "CI_STEPS",
+        "CI_CACHES",
+        "CI_CHECKS",
+        "CI_ANNOT",
+        "CI_TAILS",
+        "CI_DETAILS",
+    ):
         paths[name].touch(exist_ok=True)
     now = int(time.time())
     (ci_dir / "t0").write_text(f"{now}\n", encoding="utf-8")
@@ -61,7 +68,9 @@ def bootstrap():
     )
     ghfile("GITHUB_ENV", "".join(f"{name}={path}\n" for name, path in paths.items()))
     print("GitRun CI bootstrap")
-    print(f"Runner: {os.getenv('RUNNER_NAME', 'unknown')} ({os.getenv('RUNNER_OS', 'unknown')}/{os.getenv('RUNNER_ARCH', 'unknown')})")
+    print(
+        f"Runner: {os.getenv('RUNNER_NAME', 'unknown')} ({os.getenv('RUNNER_OS', 'unknown')}/{os.getenv('RUNNER_ARCH', 'unknown')})"
+    )
     print(f"Workspace: {ROOT}")
     print(f"Python: {sys.version.split()[0]}")
     jq = shutil.which("jq")
@@ -78,7 +87,9 @@ def bootstrap():
             ),
         }
         if arch not in assets:
-            raise RuntimeError(f"jq bootstrap does not support runner architecture {arch}")
+            raise RuntimeError(
+                f"jq bootstrap does not support runner architecture {arch}"
+            )
         url, digest = assets[arch]
         jq = ensure_pinned_tool("jq", "1.8.2", url, digest)
     print(f"jq: {jq}")
@@ -399,7 +410,6 @@ def rust_lint():
         raise SystemExit(1)
 
 
-
 def supervised_execute_e2e():
     # The supervisor deliberately starts as root and drops its tracee to the
     # dedicated runner account. Compile as the normal CI user, then execute
@@ -465,7 +475,9 @@ def docker_supervised_execute_e2e():
 
     with tempfile.TemporaryDirectory(prefix="gitrun-docker-exec-e2e-") as temporary:
         context = Path(temporary)
-        shutil.copy2(ROOT / "target/debug/gitrun-gsr-agent", context / "gitrun-gsr-agent")
+        shutil.copy2(
+            ROOT / "target/debug/gitrun-gsr-agent", context / "gitrun-gsr-agent"
+        )
         (context / "gsr-policy.env").write_text(
             "\n".join(
                 [
@@ -555,7 +567,9 @@ def docker_supervised_execute_e2e():
                     executable = message["executable"]
                     break
             if not executable:
-                raise RuntimeError("Cargo did not report the gitrun-scheduler test executable")
+                raise RuntimeError(
+                    "Cargo did not report the gitrun-scheduler test executable"
+                )
             test_env = os.environ.copy()
             test_env["GITRUN_DOCKER_EXEC_E2E_CONTAINER"] = container
             run(

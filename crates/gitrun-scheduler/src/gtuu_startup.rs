@@ -138,7 +138,10 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
         let docker = settings.effective_for_repository(repo).docker;
         docker.allowed_mounts.enabled
             && docker.allowed_mounts.rules.iter().any(|rule| rule.allow)
-            && docker.logic_containers.values().any(|container| container.mountable)
+            && docker
+                .logic_containers
+                .values()
+                .any(|container| container.mountable)
     };
     let docker_socket_gid = if config
         .repositories

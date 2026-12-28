@@ -244,23 +244,36 @@ struct VaultTransactionLock {
 #[cfg(all(not(any(kani, verus)), unix))]
 impl VaultTransactionLock {
     fn acquire(dir: &Path) -> Result<Self> {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
         let path = dir.join(TRANSACTION_LOCK_FILE);
         match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 => {
-                return Err(VaultError::UnsafePath("vault transaction lock must be a regular, single-link file".into()));
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || !metadata.is_file()
+                    || metadata.nlink() != 1 =>
+            {
+                return Err(VaultError::UnsafePath(
+                    "vault transaction lock must be a regular, single-link file".into(),
+                ));
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        let file = fs::OpenOptions::new().read(true).write(true).create(true)
-            .mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&path)?;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(VaultError::UnsafePath("vault transaction lock is not a regular, single-link file".into()));
+            return Err(VaultError::UnsafePath(
+                "vault transaction lock is not a regular, single-link file".into(),
+            ));
         }
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(std::io::Error::last_os_error().into());
@@ -272,7 +285,9 @@ impl VaultTransactionLock {
 #[cfg(all(not(any(kani, verus)), not(unix)))]
 impl VaultTransactionLock {
     fn acquire(_dir: &Path) -> Result<Self> {
-        Err(VaultError::UnsafePath("cross-process vault transactions are unsupported on this platform".into()))
+        Err(VaultError::UnsafePath(
+            "cross-process vault transactions are unsupported on this platform".into(),
+        ))
     }
 }
 
@@ -291,9 +306,9 @@ impl Drop for VaultTransactionLock {
 fn read_vault_data(dir: &Path) -> Result<VaultFile> {
     let path = dir.join(SECRETS_FILE);
     match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            Err(VaultError::UnsafePath("secrets.json must be a regular, non-symlink file".into()))
-        }
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => Err(
+            VaultError::UnsafePath("secrets.json must be a regular, non-symlink file".into()),
+        ),
         Ok(_) => {
             let raw = read_private_vault_file(&path, "secrets.json")?;
             Ok(serde_json::from_str(&raw)?)
@@ -1275,18 +1290,29 @@ mod tests {
         let dir = temp_dir("stale-handles");
         let mut first = Vault::open(&dir).unwrap();
         let mut second = Vault::open(&dir).unwrap();
-        first.set_scoped("FIRST", "one", Scope::Repo("owner/one".into())).unwrap();
-        second.set_scoped("SECOND", "two", Scope::Repo("owner/two".into())).unwrap();
+        first
+            .set_scoped("FIRST", "one", Scope::Repo("owner/one".into()))
+            .unwrap();
+        second
+            .set_scoped("SECOND", "two", Scope::Repo("owner/two".into()))
+            .unwrap();
 
         // The first handle predates SECOND, but its later write must reload
         // the committed store instead of publishing its stale snapshot.
-        first.delete_scoped("FIRST", &Scope::Repo("owner/one".into())).unwrap();
+        first
+            .delete_scoped("FIRST", &Scope::Repo("owner/one".into()))
+            .unwrap();
         let current = Vault::open(&dir).unwrap();
         assert!(matches!(
             current.get_scoped("FIRST", &Scope::Repo("owner/one".into())),
             Err(VaultError::NotFound(_))
         ));
-        assert_eq!(current.get_scoped("SECOND", &Scope::Repo("owner/two".into())).unwrap(), "two");
+        assert_eq!(
+            current
+                .get_scoped("SECOND", &Scope::Repo("owner/two".into()))
+                .unwrap(),
+            "two"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -1860,7 +1860,12 @@ mod command_validation_tests {
             "/usr/bin/printf",
             &arguments,
         );
-        assert!(matches!(result, Err(SupervisorError::Ptrace("invalid supervised command arguments"))));
+        assert!(matches!(
+            result,
+            Err(SupervisorError::Ptrace(
+                "invalid supervised command arguments"
+            ))
+        ));
     }
 
     #[test]
@@ -1871,7 +1876,12 @@ mod command_validation_tests {
             "",
             &[],
         );
-        assert!(matches!(result, Err(SupervisorError::Ptrace("invalid supervised command arguments"))));
+        assert!(matches!(
+            result,
+            Err(SupervisorError::Ptrace(
+                "invalid supervised command arguments"
+            ))
+        ));
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -1908,7 +1918,10 @@ mod command_validation_tests {
             &["-c".to_owned(), probe.to_owned()],
         );
         let exit_code = result.expect("supervisor should complete seccomp installation probe");
-        assert_eq!(exit_code, 0, "runner installed an additional seccomp filter");
+        assert_eq!(
+            exit_code, 0,
+            "runner installed an additional seccomp filter"
+        );
         std::fs::remove_dir_all(&directory).expect("remove isolated test directory");
     }
 
@@ -1974,7 +1987,10 @@ mod command_validation_tests {
         std::env::remove_var("GITRUN_GSR_E2E_PARENT_MARKER");
 
         let exit_code = result.expect("supervisor should complete parent command");
-        assert_eq!(exit_code, 0, "parent should continue after denied child exec");
+        assert_eq!(
+            exit_code, 0,
+            "parent should continue after denied child exec"
+        );
         assert!(
             parent_marker.exists(),
             "allowed parent did not continue after child execution was denied"
@@ -1990,7 +2006,12 @@ mod command_validation_tests {
 
 #[cfg(not(any(kani, verus)))]
 pub fn run_supervisor(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
-    run_supervisor_command(events_path, policy, "/home/runner/actions-runner/run.sh", &[])
+    run_supervisor_command(
+        events_path,
+        policy,
+        "/home/runner/actions-runner/run.sh",
+        &[],
+    )
 }
 
 /// Runs an arbitrary command as the unprivileged runner identity while applying
@@ -2004,7 +2025,9 @@ pub fn run_supervisor_command(
 ) -> Result<i32, SupervisorError> {
     if executable.is_empty()
         || executable.as_bytes().contains(&0)
-        || arguments.iter().any(|argument| argument.as_bytes().contains(&0))
+        || arguments
+            .iter()
+            .any(|argument| argument.as_bytes().contains(&0))
     {
         return Err(SupervisorError::Ptrace(
             "invalid supervised command arguments",

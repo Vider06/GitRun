@@ -689,9 +689,7 @@ fn managed_disk_path_at(config: &VmConfig, extension: &str, home: &Path) -> Resu
         })
         .collect::<String>();
     let hash = stable_hash(&config.base_disk_image);
-    Ok(managed_disk_directory_at(home)?.join(format!(
-        "{safe_name}-{hash:016x}.{extension}"
-    )))
+    Ok(managed_disk_directory_at(home)?.join(format!("{safe_name}-{hash:016x}.{extension}")))
 }
 
 #[cfg(all(not(any(kani, verus)), not(unix)))]
@@ -715,9 +713,7 @@ fn managed_disk_path(config: &VmConfig, extension: &str) -> Result<PathBuf> {
         })
         .collect::<String>();
     let hash = stable_hash(&config.base_disk_image);
-    Ok(managed_disk_directory()?.join(format!(
-        "{safe_name}-{hash:016x}.{extension}"
-    )))
+    Ok(managed_disk_directory()?.join(format!("{safe_name}-{hash:016x}.{extension}")))
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -772,7 +768,10 @@ fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
         }
     }
     #[cfg(not(unix))]
-    if clone_metadata.as_ref().is_some_and(|metadata| !metadata.is_file()) {
+    if clone_metadata
+        .as_ref()
+        .is_some_and(|metadata| !metadata.is_file())
+    {
         return Err(VmError::InvalidConfig(format!(
             "VM '{}' managed disk is not a regular file: {}",
             config.name,
@@ -811,9 +810,10 @@ fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let parent = fs::metadata(disk.parent().ok_or_else(|| {
-            VmError::InvalidConfig("managed disk path has no parent".into())
-        })?)?;
+        let parent =
+            fs::metadata(disk.parent().ok_or_else(|| {
+                VmError::InvalidConfig("managed disk path has no parent".into())
+            })?)?;
         if metadata.uid() != parent.uid() || metadata.mode() & 0o077 != 0 {
             return Err(VmError::InvalidConfig(format!(
                 "VM '{}' managed disk identity record is not private and service-owned",
@@ -822,7 +822,9 @@ fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
         }
     }
     let mut bytes = Vec::new();
-    fs::File::open(&manifest)?.take(4097).read_to_end(&mut bytes)?;
+    fs::File::open(&manifest)?
+        .take(4097)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > 4096 {
         return Err(VmError::InvalidConfig(
             "managed VM disk identity record exceeds the size limit".into(),

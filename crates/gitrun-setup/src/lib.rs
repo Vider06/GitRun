@@ -2922,12 +2922,9 @@ pub fn repair_installed_runtime_permissions(config_path: &Path) -> Result<(), Se
         ));
     }
 
-    // A legacy installer made the system config desktop-user-owned. Secure it
-    // before trusting values such as GITRUN_STATE_DIR for privileged repair.
+    // Keep the original owner as the trust anchor until every migration
+    // destination has been parsed and validated successfully.
     let desktop_uid = (config_metadata.uid() != 0).then_some(config_metadata.uid());
-    if let Some(uid) = desktop_uid {
-        secure_system_config_file(config_path, Some(uid))?;
-    }
 
     let config = Config::from_env_file(config_path)?;
     config.validate()?;
@@ -2964,6 +2961,14 @@ pub fn repair_installed_runtime_permissions(config_path: &Path) -> Result<(), Se
     repair_system_runtime_directory(&state_dir, desktop_uid)?;
     if settings_metadata.is_some() {
         secure_system_settings_file(&settings_path, desktop_uid)?;
+    }
+
+    // Promote the configuration only after the selected state directory and
+    // settings migration have succeeded. A rejected/failed attempt therefore
+    // retains the legacy owner that enforces the non-standard-path restriction
+    // on every retry.
+    if desktop_uid.is_some() {
+        secure_system_config_file(config_path, desktop_uid)?;
     }
 
     Ok(())
@@ -4231,6 +4236,30 @@ mod tests {
         assert!(setup_flag_contents_are_valid(Ok(
             "GITRUN_SETUP_COMPLETE=0123456789abcdef0123456789abcdef\n".into()
         )));
+    }
+
+    #[test]
+    fn legacy_config_is_not_promoted_before_state_path_validation_and_migration() {
+        let source = include_str!("lib.rs");
+        let repair = source
+            .split("pub fn repair_installed_runtime_permissions")
+            .nth(1)
+            .unwrap()
+            .split("fn repair_system_runtime_directory")
+            .next()
+            .unwrap();
+        let parse = repair.find("Config::from_env_file(config_path)").unwrap();
+        let path_policy = repair.find("state_dir != Path::new(\"/var/lib/gitrun\")").unwrap();
+        let settings_preflight = repair.find("fs::symlink_metadata(&settings_path)").unwrap();
+        let state_migration = repair.find("repair_system_runtime_directory(&state_dir, desktop_uid)").unwrap();
+        let settings_migration = repair.find("secure_system_settings_file(&settings_path, desktop_uid)").unwrap();
+        let config_promotion = repair.find("secure_system_config_file(config_path, desktop_uid)").unwrap();
+
+        assert!(parse < path_policy);
+        assert!(path_policy < settings_preflight);
+        assert!(settings_preflight < state_migration);
+        assert!(state_migration < settings_migration);
+        assert!(settings_migration < config_promotion);
     }
 
     #[test]

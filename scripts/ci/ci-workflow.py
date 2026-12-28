@@ -880,6 +880,19 @@ def security_regression():
     )
     tests.append(
         (
+            "Legacy config ownership promotion ordering regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "legacy_config_is_not_promoted_before_state_path_validation_and_migration",
+            ],
+        )
+    )
+    tests.append(
+        (
             "Vault log Aho-Corasick and bounded-pattern/output regression tests",
             [
                 "cargo",

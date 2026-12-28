@@ -1630,7 +1630,7 @@ mod tests {
         );
 
         let lock = VaultTransactionLock::acquire(&dir).unwrap();
-        assert_eq!(lock.metadata().unwrap().uid(), 65_534);
+        assert_eq!(std::fs::metadata(&lock_path).unwrap().uid(), 65_534);
         drop(lock);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -11,7 +11,7 @@ use vstd::prelude::{verus_spec, verus_verify};
 #[cfg(not(any(kani, verus)))]
 use gitrun_core::{
     api_policy::{parse_boolean_argument, validate_arguments, GitRunApi, GitRunOperation},
-    command_policy::{parse_simple_command, CommandPolicy, Decision, PatternList},
+    command_policy::{parse_simple_command, CommandPolicy, Decision},
     settings::EffectiveRepositorySettings,
     GitRunSettings,
 };
@@ -552,6 +552,7 @@ fn request_id(caller: &VerifiedCaller, api: GitRunApi, operation: GitRunOperatio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gitrun_core::command_policy::PatternList;
     use gitrun_core::{
         ApiPolicy, DockerPolicy, GitRunOperation, LogicContainerPolicy, MountPolicy, MountRule,
         RepositorySettings,

@@ -1297,11 +1297,11 @@ case "$cmd" in
       inspect-internal:rootid) printf '256\n' ;;
       qgroup:show)
         case " $* " in
-          *" -r "*) printf '1/%s 0 0 %s\\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_BYTES" ;;
+          *" -r "*) printf '1/%s 0 0 %s\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_BYTES" ;;
           *)
             case "$GITRUN_TEST_FAIL" in
               btrfs-collision|btrfs-orphaned-qgroup|btrfs-destroy)
-                printf '1/%s 0 0 0\\n' "$GITRUN_TEST_QGROUP_ID" ;;
+                printf '1/%s 0 0 0\n' "$GITRUN_TEST_QGROUP_ID" ;;
             esac
             exit 0 ;;
         esac ;;
@@ -1383,10 +1383,10 @@ esac
         let project_id = qgroup_id("runner-1");
         std::fs::write(
             &projects_path,
-            format!("{project_id}:{}\\n", xfs_metadata_root.join("runner-1").display()),
+            format!("{project_id}:{}\n", xfs_metadata_root.join("runner-1").display()),
         )
         .unwrap();
-        std::fs::write(&projid_path, format!("gitrun-{project_id}:{project_id}\\n")).unwrap();
+        std::fs::write(&projid_path, format!("gitrun-{project_id}:{project_id}\n")).unwrap();
         let removed = cleanup_orphans(&xfs_metadata_root, &HashSet::new()).unwrap();
         assert_eq!(removed, 1);
         assert!(std::fs::read_to_string(&projects_path).unwrap().is_empty());

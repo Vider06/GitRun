@@ -92,8 +92,11 @@ mod tests {
             supervised_exec_arguments(&arguments).expect("valid supervised command");
         assert_eq!(program, "/usr/bin/env");
         assert_eq!(
-            command_arguments,
-            ["NAME=value with spaces", "--literal"]
+            command_arguments
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["NAME=value with spaces", "--literal"]
         );
     }
 }

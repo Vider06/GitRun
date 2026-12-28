@@ -681,7 +681,7 @@ mod tests {
     fn validates_runner_storage_names() {
         assert!(safe_name("gitrun-runner_123").is_ok());
         assert!(safe_name(&"a".repeat(120)).is_ok());
-        for name in ["../escape", "a/b", "", "a b", ".", "..", "runner\\0name", "é"] {
+        for name in ["../escape", "a/b", "", "a b", ".", "..", "runner\0name", "é"] {
             assert!(safe_name(name).is_err(), "accepted invalid name {name:?}");
         }
         assert!(safe_name(&"a".repeat(121)).is_err());
@@ -890,6 +890,18 @@ mod tests {
 
         assert!(provision(Backend::Btrfs, &root, "runner-1", "0g").is_err());
         assert!(!root.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn provision_rejects_a_regular_file_as_the_storage_root() {
+        let temp = TestDir::new("provision-file-root");
+        let root = temp.path().join("not-a-directory");
+        std::fs::write(&root, b"preserve").unwrap();
+
+        let error = provision(Backend::Btrfs, &root, "runner-1", "1g").unwrap_err();
+        assert!(error.contains("runner storage root must be a real directory"));
+        assert_eq!(std::fs::read(root).unwrap(), b"preserve");
     }
 
     #[cfg(unix)]

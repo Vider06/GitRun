@@ -6618,7 +6618,7 @@ fn redact_secret_values(
     // when multiple secrets begin at the same byte offset.
     let matcher = AhoCorasickBuilder::new()
         .match_kind(MatchKind::LeftmostLongest)
-        .build(&secrets)
+        .build(secrets.iter().map(|secret| secret.as_bytes()))
         .map_err(|_| failed("unable to build bounded GitVault redaction matcher"))?;
 
     let mut output = String::with_capacity(text.len().min(max_output_bytes));

@@ -3140,14 +3140,20 @@ fn refresh_json_setup_assets(
     system_install: bool,
 ) -> Result<(usize, usize), String> {
     let mut roots = vec![PathBuf::from(config.state_dir.as_str())];
-    if Path::new("config").is_dir() {
+    if system_install {
+        // Never scan the caller's current-directory config tree from a
+        // privileged setup process. Only administrator-owned system roots
+        // are eligible for privileged backup publication.
+        roots.push(PathBuf::from("/etc/gitrun"));
+    } else if Path::new("config").is_dir() {
         roots.push(PathBuf::from("config"));
     }
-    if system_install {
-        roots.push(PathBuf::from("/etc/gitrun"));
+    let backups = if system_install {
+        gitrun_updater::refresh_json_backups_protected(&roots)
+    } else {
+        gitrun_updater::refresh_json_backups(&roots)
     }
-    let backups = gitrun_updater::refresh_json_backups(&roots)
-        .map_err(|error| format!("create missing JSON.Back snapshots: {error}"))?;
+    .map_err(|error| format!("create missing JSON.Back snapshots: {error}"))?;
 
     let can_write_system_library = !system_install || running_as_root();
     let library_root = if system_install {

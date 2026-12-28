@@ -867,6 +867,19 @@ def security_regression():
     )
     tests.append(
         (
+            "Privileged JSON backup ancestry rejection regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "privileged_json_backup_scan_rejects_untrusted_directory_ancestry",
+            ],
+        )
+    )
+    tests.append(
+        (
             "Bootstrap vault directory symlink rejection regression test",
             [
                 "cargo",

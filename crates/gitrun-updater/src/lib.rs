@@ -745,6 +745,22 @@ pub fn install_main_library_from_manifest(
 /// known-good recovery copy for an edited or subsequently corrupted file.
 #[cfg(not(any(kani, verus)))]
 pub fn refresh_json_backups(roots: &[PathBuf]) -> Result<usize, UpdateError> {
+    refresh_json_backups_impl(roots, false)
+}
+
+/// Refresh backups only below root-owned, non-writable directory trees.
+/// Used by privileged system setup; user-controlled working directories are
+/// intentionally excluded from this trust domain.
+#[cfg(not(any(kani, verus)))]
+pub fn refresh_json_backups_protected(roots: &[PathBuf]) -> Result<usize, UpdateError> {
+    refresh_json_backups_impl(roots, true)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn refresh_json_backups_impl(
+    roots: &[PathBuf],
+    require_protected_directories: bool,
+) -> Result<usize, UpdateError> {
     let mut created = 0usize;
     let mut checked = 0usize;
     for root in roots {
@@ -760,8 +776,14 @@ pub fn refresh_json_backups(roots: &[PathBuf]) -> Result<usize, UpdateError> {
             Ok(_) => {}
         }
         reject_symlink_components(root)?;
+        if require_protected_directories {
+            validate_protected_backup_root(root)?;
+        }
         let mut pending = vec![root.clone()];
         while let Some(directory) = pending.pop() {
+            if require_protected_directories && !is_protected_backup_directory(&directory)? {
+                continue;
+            }
             for entry in fs::read_dir(&directory)? {
                 let entry = entry?;
                 let path = entry.path();
@@ -812,6 +834,57 @@ pub fn refresh_json_backups(roots: &[PathBuf]) -> Result<usize, UpdateError> {
         }
     }
     Ok(created)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn validate_protected_backup_root(root: &Path) -> Result<(), UpdateError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let absolute = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(root)
+    };
+    if !absolute.is_absolute()
+        || absolute.components().any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(UpdateError::InvalidManifest(
+            "privileged JSON backup root must be an absolute, normalized path".into(),
+        ));
+    }
+    let mut current = PathBuf::from("/");
+    for component in absolute.components() {
+        match component {
+            std::path::Component::RootDir => continue,
+            std::path::Component::Normal(name) => current.push(name),
+            _ => return Err(UpdateError::InvalidManifest(
+                "privileged JSON backup root contains unsupported path components".into(),
+            )),
+        }
+        let metadata = fs::symlink_metadata(&current)?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || metadata.uid() != 0
+            || metadata.permissions().mode() & 0o022 != 0
+        {
+            return Err(UpdateError::InvalidManifest(format!(
+                "privileged JSON backup ancestry must be root-owned and non-writable: {}",
+                current.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
+fn is_protected_backup_directory(directory: &Path) -> Result<bool, UpdateError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let metadata = fs::symlink_metadata(directory)?;
+    Ok(metadata.is_dir()
+        && !metadata.file_type().is_symlink()
+        && metadata.uid() == 0
+        && metadata.permissions().mode() & 0o022 == 0)
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -4695,6 +4768,26 @@ mod main_json_library_tests {
             Path::new("/var/lib/gitrun/kitty/settings.json"),
             Path::new("/var/lib/gitrun")
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn privileged_json_backup_scan_rejects_untrusted_directory_ancestry() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-untrusted-json-root-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("settings.json"), br#"{"schema_version":1}"#).unwrap();
+
+        assert!(refresh_json_backups_protected(std::slice::from_ref(&root)).is_err());
+        assert!(!root.join("settings.json.Back").exists());
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

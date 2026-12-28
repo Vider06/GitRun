@@ -760,6 +760,17 @@ def security_regression():
             ],
         ),
         (
+            "Scheduler workflow-validation console log escaping regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "console_log_field_escapes_control_characters_without_losing_printable_text",
+            ],
+        ),
+        (
             "Runner privileged bootstrap PATH regression tests",
             [
                 "cargo",

@@ -3193,7 +3193,13 @@ fn validate_repo_workflows_best_effort(
             finding.message,
             finding.rule,
         );
-        println!("gitrun-autoscaler: workflow validation finding: {message}");
+        // Keep the exact diagnostic in the structured security event, but
+        // escape repository-controlled fields at the line-oriented console
+        // boundary so filenames/messages cannot forge additional log lines.
+        println!(
+            "gitrun-autoscaler: workflow validation finding: {}",
+            escape_console_log_field(&message)
+        );
         let event = gitrun_gsr::SecurityEvent::new(
             "workflow-validation",
             gitrun_gsr::Severity::Warning,
@@ -3206,6 +3212,14 @@ fn validate_repo_workflows_best_effort(
         }
     }
     Ok(())
+}
+
+/// Escape control characters before writing untrusted diagnostic text to
+/// line-oriented manager logs. The original value remains available to
+/// structured event consumers and filesystem/API operations.
+#[cfg(not(any(kani, verus)))]
+fn escape_console_log_field(value: &str) -> String {
+    value.chars().flat_map(char::escape_default).collect()
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -3986,6 +4000,21 @@ fn utc_now() -> SimpleNow {
 #[cfg(all(test, not(any(kani, verus))))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_log_field_escapes_control_characters_without_losing_printable_text() {
+        let input = "workflow\nforged: [2J\tname\r\0";
+        let escaped = escape_console_log_field(input);
+        assert_eq!(
+            escaped,
+            "workflow\\nforged: \\u{1b}[2J\\tname\\r\\0"
+        );
+        assert!(!escaped.contains('\n'));
+        assert!(!escaped.contains('\r'));
+        assert!(!escaped.contains('\u{1b}'));
+        assert!(escaped.contains("workflow"));
+        assert!(escaped.contains("name"));
+    }
 
     #[cfg(unix)]
     #[test]

@@ -81,23 +81,14 @@ def bootstrap():
                 "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64",
                 "".join(
                     (
-                        "".join(
-                    (
-                        "b1c22172",
-                        "dd303f3b",
-                        "e49e935a",
-                        "a56aa48",
-                    )
-                ),
-                        "".join(
-                    (
-                        "a8b7a46e",
-                        "0bc838b4",
-                        "997d3bb4",
-                        "51495870",
-                        "f",
-                    )
-                ),
+                    "b1c22172",
+                    "dd303f3b",
+                    "e49e935a",
+                    "a56aa48a",
+                    "8b7a46e0",
+                    "bc838b49",
+                    "97d3bb45",
+                    "1495870f",
                     )
                 ),
             ),
@@ -105,22 +96,14 @@ def bootstrap():
                 "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64",
                 "".join(
                     (
-                        "".join(
-                    (
-                        "8b85c817",
-                        "833814dd",
-                        "ca00a144",
-                        "c3370554",
-                    )
-                ),
-                        "".join(
-                    (
-                        "6355afcc",
-                        "f0cf39b1",
-                        "88f3cdb4",
-                        "8b852309",
-                    )
-                ),
+                    "8b85c817",
+                    "833814dd",
+                    "ca00a144",
+                    "c3370554",
+                    "6355afcc",
+                    "f0cf39b1",
+                    "88f3cdb4",
+                    "8b852309",
                     )
                 ),
             ),

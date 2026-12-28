@@ -1024,10 +1024,23 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
 
 #[cfg(not(any(kani, verus)))]
 fn cleanup_created_disk(path: &Path, created: bool) {
-    if created {
-        let _ = fs::remove_file(managed_disk_manifest_path(path));
-        let _ = fs::remove_file(path);
+    if !created {
+        return;
     }
+    let manifest = managed_disk_manifest_path(path);
+    match fs::remove_file(&manifest) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            eprintln!(
+                "gitrun-autoscaler: preserving newly created VM disk {} because its identity record {} could not be removed: {error}",
+                path.display(),
+                manifest.display()
+            );
+            return;
+        }
+    }
+    let _ = fs::remove_file(path);
 }
 
 /// Creates a VM from `config` if it doesn't already exist, using whichever
@@ -1703,6 +1716,21 @@ mod tests {
         assert_eq!(std::fs::read(&legacy).unwrap(), b"guest changes");
         config.name = "different-vm".into();
         assert!(reject_unmigrated_legacy_disk(&config, "qcow2", &managed).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disk_rollback_preserves_disk_when_identity_record_cannot_be_removed() {
+        let dir = temp_state_dir("disk-rollback-sidecar-error");
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk = dir.join("runner.qcow2");
+        std::fs::write(&disk, b"guest data").unwrap();
+        std::fs::create_dir(managed_disk_manifest_path(&disk)).unwrap();
+
+        cleanup_created_disk(&disk, true);
+        assert!(disk.is_file());
+        assert!(managed_disk_manifest_path(&disk).is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

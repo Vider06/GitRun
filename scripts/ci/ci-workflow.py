@@ -823,7 +823,7 @@ def security_regression():
     )
     tests.append(
         (
-            "Vault log redaction single-pass and bounded-output regression tests",
+            "Vault log Aho-Corasick and bounded-pattern/output regression tests",
             [
                 "cargo",
                 "test",

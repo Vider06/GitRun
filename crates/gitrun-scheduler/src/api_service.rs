@@ -6574,55 +6574,73 @@ fn redact_secret_values(
     secret_values: impl IntoIterator<Item = String>,
     max_output_bytes: usize,
 ) -> Result<String, ExecutionError> {
+    use aho_corasick::{AhoCorasickBuilder, MatchKind};
     use std::collections::HashSet;
 
-    // Deduplicate before matching: repeated secret values must not cause
-    // repeated passes over either the input or generated mask characters.
+    // Bound pattern construction as well as output construction. Vault entries
+    // are configuration, but a damaged or unexpectedly large vault must not
+    // turn log persistence into an unbounded memory workload.
+    const MAX_SECRET_COUNT: usize = 16_384;
+    const MAX_SECRET_BYTES: usize = 4 * 1024 * 1024;
+
     let mut seen = HashSet::new();
-    let mut secrets: Vec<String> = secret_values
-        .into_iter()
-        .filter(|value| !value.is_empty() && seen.insert(value.clone()))
-        .collect();
-    secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    let mut secrets = Vec::new();
+    let mut total_secret_bytes = 0usize;
+    for secret in secret_values {
+        if secret.is_empty() || !seen.insert(secret.clone()) {
+            continue;
+        }
+        total_secret_bytes = total_secret_bytes
+            .checked_add(secret.len())
+            .ok_or_else(|| failed("GitVault redaction pattern budget exceeded"))?;
+        if secrets.len() >= MAX_SECRET_COUNT || total_secret_bytes > MAX_SECRET_BYTES {
+            return Err(failed("GitVault redaction pattern budget exceeded"));
+        }
+        secrets.push(secret);
+    }
+
+    if secrets.is_empty() {
+        if text.len() > max_output_bytes {
+            return Err(failed("GitRun log exceeds the configured storage limit"));
+        }
+        return Ok(text.to_owned());
+    }
+
+    // Aho-Corasick scans the original input once. LeftmostLongest preserves
+    // the previous policy: choose the earliest match, then the longest value
+    // when multiple secrets begin at the same byte offset.
+    let matcher = AhoCorasickBuilder::new()
+        .match_kind(MatchKind::LeftmostLongest)
+        .build(&secrets)
+        .map_err(|_| failed("unable to build bounded GitVault redaction matcher"))?;
 
     let mut output = String::with_capacity(text.len().min(max_output_bytes));
     let mut cursor = 0usize;
-    while cursor < text.len() {
-        let remaining = &text[cursor..];
-        let mut next_match: Option<(usize, &str)> = None;
-        for secret in &secrets {
-            if let Some(offset) = remaining.find(secret.as_str()) {
-                let replace = next_match
-                    .as_ref()
-                    .is_none_or(|(best_offset, best_secret)| {
-                        offset < *best_offset
-                            || (offset == *best_offset && secret.len() > best_secret.len())
-                    });
-                if replace {
-                    next_match = Some((offset, secret.as_str()));
-                }
-            }
-        }
-
-        let Some((offset, secret)) = next_match else {
-            let tail = &text[cursor..];
-            if output.len().saturating_add(tail.len()) > max_output_bytes {
-                return Err(failed("GitSaveRun redacted logs exceed repository storage limit"));
-            }
-            output.push_str(tail);
-            break;
-        };
-
-        let unchanged = &text[cursor..cursor + offset];
-        let required = unchanged.len().saturating_add(3);
-        if output.len().saturating_add(required) > max_output_bytes {
-            return Err(failed("GitSaveRun redacted logs exceed repository storage limit"));
+    for matched in matcher.find_iter(text) {
+        let unchanged = &text[cursor..matched.start()];
+        let next_len = output
+            .len()
+            .checked_add(unchanged.len())
+            .and_then(|len| len.checked_add(3))
+            .ok_or_else(|| failed("GitRun log exceeds the configured storage limit"))?;
+        if next_len > max_output_bytes {
+            return Err(failed("GitRun log exceeds the configured storage limit"));
         }
         output.push_str(unchanged);
         output.push_str("***");
-        cursor += offset + secret.len();
+        cursor = matched.end();
     }
 
+    let tail = &text[cursor..];
+    if output
+        .len()
+        .checked_add(tail.len())
+        .filter(|len| *len <= max_output_bytes)
+        .is_none()
+    {
+        return Err(failed("GitRun log exceeds the configured storage limit"));
+    }
+    output.push_str(tail);
     Ok(output)
 }
 
@@ -6655,10 +6673,27 @@ mod vault_log_redaction_tests {
     use super::*;
 
     #[test]
-    fn redaction_never_rescans_generated_masks_for_duplicate_one_byte_secrets() {
-        let secrets = (0..64).map(|_| "a".to_owned());
-        let redacted = redact_secret_values("a", secrets, 3).unwrap();
-        assert_eq!(redacted, "***");
+    fn redaction_scans_many_distinct_patterns_without_rescanning_output() {
+        let secrets = (0..4096).map(|index| format!("secret-{index:04}"));
+        let redacted = redact_secret_values(
+            "prefix secret-0001 middle secret-4095 suffix",
+            secrets,
+            64,
+        )
+        .unwrap();
+        assert_eq!(redacted, "prefix *** middle *** suffix");
+    }
+
+    #[test]
+    fn redaction_rejects_pattern_budget_exhaustion_before_matching() {
+        let secrets = (0..16_385).map(|index| format!("secret-{index:05}"));
+        assert!(redact_secret_values("ordinary log", secrets, 1024).is_err());
+    }
+
+    #[test]
+    fn redaction_rejects_total_pattern_bytes_over_budget() {
+        let secrets = (0..1024).map(|index| format!("{}-{index}", "x".repeat(4096)));
+        assert!(redact_secret_values("ordinary log", secrets, 1024).is_err());
     }
 
     #[test]

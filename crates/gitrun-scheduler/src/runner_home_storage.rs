@@ -572,8 +572,6 @@ fn cleanup_missing_xfs_projects(
     let projects = projects_registry_path();
     let project_ids = projid_registry_path();
     let contents = read_registry(&projects)?;
-    let mount = mountpoint(root)?;
-    let mount_string = mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
     let project_ids_contents = read_registry(&project_ids)?;
     let mut cleaned = 0usize;
 
@@ -626,12 +624,9 @@ fn cleanup_missing_xfs_projects(
             Err(error) => return Err(format!("inspect missing XFS runner home: {error}")),
         }
 
-        if project_id_entry == Some(expected_project_id_line.as_str()) {
-            output(
-                "xfs_quota",
-                &["-x", "-c", &format!("project -C {project}"), mount_string],
-            )?;
-        }
+        // The home path is already absent, so its inodes have been removed.
+        // Do not invoke project -C against a missing tree; retire the durable
+        // project-name mappings so a later startup cannot rediscover stale state.
         remove_registry_entry(&project_ids, &format!("{project}:"))?;
         remove_registry_entry(&projects, &format!("{id_value}:"))?;
         cleaned += 1;

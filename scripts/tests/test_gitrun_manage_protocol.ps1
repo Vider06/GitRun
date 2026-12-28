@@ -69,4 +69,20 @@ try {
     Assert-True ($actual -ceq 'GITRUN') 'A valid CRLF protocol line did not parse correctly.'
 }
 finally { $pair.Client.Close(); $pair.Server.Close() }
+
+# The management wrapper must fail closed if OpenSSH cannot establish its reverse forward.
+$sourceText = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $SourcePath).Path)
+if ($sourceText -notmatch [regex]::Escape("'ExitOnForwardFailure=yes'")) {
+    throw 'The SSH wrapper does not require successful reverse-forward establishment.'
+}
+if ($sourceText -match [regex]::Escape("'ExitOnForwardFailure=no'")) {
+    throw 'The SSH wrapper still permits startup after reverse-forward failure.'
+}
+if ($sourceText -notmatch 'SSH management session failed with exit code') {
+    throw 'The SSH wrapper does not abort when the forwarding session exits unsuccessfully.'
+}
+if ($sourceText -notmatch 'rm -f -- {0}') {
+    throw 'The SSH wrapper does not clean up the private token file after startup failure.'
+}
+
 Write-Output 'GitRun PowerShell protocol regression tests passed (byte cap, absolute deadline, CRLF).'

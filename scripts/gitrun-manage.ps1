@@ -22,6 +22,7 @@ function Read-ProtocolLine {
     if ($DeadlineMilliseconds -lt 0) { throw 'GitRun protocol deadline cannot be negative.' }
 
     $bytes = New-Object 'System.Collections.Generic.List[byte]'
+    $wireBytes = 0
     $previousReadTimeout = $Stream.ReadTimeout
     $clock = $null
     if ($DeadlineMilliseconds -gt 0) {
@@ -40,7 +41,8 @@ function Read-ProtocolLine {
             $value = $Stream.ReadByte()
             if ($value -lt 0) { return $null }
             # Account for every wire byte, including CR and the terminating LF.
-            if (($bytes.Count + 1) -gt $MaxBytes) {
+            $wireBytes++
+            if ($wireBytes -gt $MaxBytes) {
                 throw 'GitRun protocol line is too long.'
             }
             if ($value -eq 10) { break }

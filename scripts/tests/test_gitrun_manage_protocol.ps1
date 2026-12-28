@@ -41,14 +41,14 @@ finally { $pair.Client.Close(); $pair.Server.Close() }
 $pair = New-ConnectedStreams
 $sender = [System.Threading.Tasks.Task]::Run([Action]{
     foreach ($value in [byte[]](71, 73, 84, 10)) {
-        Start-Sleep -Milliseconds 350
+        Start-Sleep -Milliseconds 250
         try { $pair.ClientStream.WriteByte($value); $pair.ClientStream.Flush() } catch { break }
     }
 })
 try {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $threw = $false
-    try { [void](Read-ProtocolLine -Stream $pair.ServerStream -MaxBytes 512 -DeadlineMilliseconds 700) }
+    try { [void](Read-ProtocolLine -Stream $pair.ServerStream -MaxBytes 512 -DeadlineMilliseconds 600) }
     catch { $threw = $_.Exception.Message -like '*deadline exceeded*' -or $_.Exception -is [System.IO.IOException] }
     $clock.Stop()
     Assert-True $threw 'A slow-drip greeting did not time out.'

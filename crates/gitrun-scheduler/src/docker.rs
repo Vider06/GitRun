@@ -52,6 +52,9 @@ const DOCKER_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_DOCKER_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(not(any(kani, verus)))]
 const DOCKER_OUTPUT_TRUNCATION_MARKER: &[u8] = b"\n[Docker output truncated at 8 MiB]";
+// Runner containers retain bootstrap credentials in their configured environment.
+// A restart must always create a fresh container and obtain a fresh registration token.
+const RUNNER_RESTART_POLICY: &str = "no";
 
 // Docker export archive members are normally root-relative (for example
 // `proc/mounts`), but tar implementations and archive producers can also
@@ -2486,7 +2489,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         // Runner home contains workload-writable registration scripts and state.
         // Never let Docker replay PID 1 with the original bootstrap credential.
         "--restart".into(),
-        "no".into(),
+        RUNNER_RESTART_POLICY.into(),
     ]);
 
     if let Some(job_name) = spec.workflow_job_name {
@@ -3669,8 +3672,7 @@ mod tests {
     fn runner_restart_policy_is_always_disabled_for_persistent_and_ephemeral_runners() {
         // Runner containers retain a startup registration token in their Docker
         // environment. Automatic restart could execute workload-modified files.
-        let restart_policy = "no";
-        assert_eq!(restart_policy, "no");
+        assert_eq!(RUNNER_RESTART_POLICY, "no");
     }
 
     #[test]

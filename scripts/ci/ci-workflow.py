@@ -760,6 +760,17 @@ def security_regression():
             ],
         ),
         (
+            "Docker runner automatic restart policy regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "docker::tests::runner_restart_policy_is_always_disabled_for_persistent_and_ephemeral_runners",
+            ],
+        ),
+        (
             "Scheduler clean runner recreation cooldown regression tests",
             [
                 "cargo",

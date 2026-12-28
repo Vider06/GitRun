@@ -146,8 +146,8 @@ pub enum Action {
         job_name: String,
         job_labels: Vec<String>,
     },
-    /// Runner is online in Docker but GitHub doesn't know about it anymore:
-    /// remove and recreate, preserving its permanent/dynamic role.
+    /// A non-busy runner is orphaned, offline, or stuck during startup:
+    /// remove and recreate it from clean image state, preserving its role.
     RecreateOrphaned { name: String, permanent: bool },
     /// Remove an idle container to scale back down toward the minimum.
     RemoveIdle { name: String },

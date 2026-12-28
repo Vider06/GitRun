@@ -1775,8 +1775,6 @@ fn reconcile_repo(
 fn to_container_view(container: &ManagedContainer) -> ContainerView {
     ContainerView {
         name: container.name.clone(),
-        backend_id: container.backend_id.clone(),
-        container_id: container.id.clone(),
         // Docker has several states besides "running"/"exited"
         // (created, restarting, paused, dead, ...). Only the exact
         // "running" state is healthy enough to be treated as live.
@@ -2599,7 +2597,7 @@ fn remove_if_still_idle(
 
     ensure_current_container_identity(host, name, expected_id)?;
     client.delete_runner(repo, runner.id)?;
-    docker::remove_container(expected_id)?;
+    docker::remove_container_on(host, expected_id)?;
     Ok(true)
 }
 

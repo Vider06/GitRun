@@ -385,13 +385,26 @@ pub fn provision(
             std::fs::create_dir(&path)
                 .map_err(|error| format!("create XFS runner directory: {error}"))?;
             if let Err(error) = append_registry(&projects, &project_line) {
-                let _ = std::fs::remove_dir(&path);
-                return Err(error);
+                return match std::fs::remove_dir(&path) {
+                    Ok(()) => Err(error),
+                    Err(cleanup_error) => Err(format!(
+                        "{error}; runner-home creation rollback failed: {cleanup_error}"
+                    )),
+                };
             }
             if let Err(error) = append_registry(&project_ids, &project_id_line) {
-                let _ = remove_registry_entry(&projects, &format!("{id}:"));
-                let _ = std::fs::remove_dir(&path);
-                return Err(error);
+                if let Err(cleanup_error) = remove_registry_entry(&projects, &format!("{id}:")) {
+                    return Err(format!(
+                        "{error}; XFS registry rollback failed: {cleanup_error}; preserving {} for reconciliation",
+                        path.display()
+                    ));
+                }
+                return match std::fs::remove_dir(&path) {
+                    Ok(()) => Err(error),
+                    Err(cleanup_error) => Err(format!(
+                        "{error}; runner-home creation rollback failed: {cleanup_error}"
+                    )),
+                };
             }
 
             let setup = (|| {
@@ -431,13 +444,12 @@ pub fn provision(
             })();
 
             if let Err(error) = setup {
-                let _ = output(
-                    "xfs_quota",
-                    &["-x", "-c", &format!("project -C {project}"), mount_string],
-                );
-                let _ = remove_registry_entry(&projects, &format!("{id}:"));
-                let _ = remove_registry_entry(&project_ids, &format!("{project}:"));
-                let _ = std::fs::remove_dir(&path);
+                if let Err(cleanup_error) = cleanup(Backend::Xfs, &path) {
+                    return Err(format!(
+                        "{error}; XFS quota rollback deferred for {}: {cleanup_error}",
+                        path.display()
+                    ));
+                }
                 return Err(error);
             }
         }
@@ -551,8 +563,19 @@ fn cleanup_missing_xfs_projects(
             continue;
         };
         let name = safe_name(raw_name)?;
-        if only_name.is_some_and(|selected| selected != name) || live_names.contains(&name) {
+        if id_value != qgroup_id(&name) {
+            return Err(format!("XFS project ID does not match runner {name}"));
+        }
+        if only_name.is_some_and(|selected| selected != name.as_str()) || live_names.contains(&name) {
             continue;
+        }
+        let project = format!("gitrun-{id_value}");
+        let expected_project_id_line = format!("{project}:{id_value}");
+        let project_id_entry = project_ids_contents
+            .lines()
+            .find(|entry| entry.split_once(':').is_some_and(|(key, _)| key == project));
+        if project_id_entry.is_some_and(|entry| entry != expected_project_id_line) {
+            return Err(format!("XFS project ID registry conflicts for runner {name}"));
         }
 
         match std::fs::symlink_metadata(home) {
@@ -567,11 +590,7 @@ fn cleanup_missing_xfs_projects(
             Err(error) => return Err(format!("inspect missing XFS runner home: {error}")),
         }
 
-        let project = format!("gitrun-{id_value}");
-        let project_id_present = project_ids_contents
-            .lines()
-            .any(|entry| entry.split_once(':').is_some_and(|(key, _)| key == project));
-        if project_id_present {
+        if project_id_entry == Some(expected_project_id_line.as_str()) {
             output(
                 "xfs_quota",
                 &["-x", "-c", &format!("project -C {project}"), mount_string],
@@ -779,13 +798,22 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             let projects_contents = read_registry(&projects)?;
             let project_ids_contents = read_registry(&project_ids)?;
             let id_string = id.to_string();
-            let project_registered = projects_contents.lines().any(|line| {
+            let expected_project_line = format!("{id}:{canonical}");
+            let expected_project_id_line = format!("{project}:{id}");
+            let project_entry = projects_contents.lines().find(|line| {
                 line.split_once(':')
                     .is_some_and(|(key, _)| key == id_string)
             });
-            let project_id_registered = project_ids_contents
+            let project_id_entry = project_ids_contents
                 .lines()
-                .any(|line| line.split_once(':').is_some_and(|(key, _)| key == project));
+                .find(|line| line.split_once(':').is_some_and(|(key, _)| key == project));
+            if project_entry.is_some_and(|entry| entry != expected_project_line)
+                || project_id_entry.is_some_and(|entry| entry != expected_project_id_line)
+            {
+                return Err("XFS project registry entry conflicts with this runner-home path".into());
+            }
+            let project_registered = project_entry == Some(expected_project_line.as_str());
+            let project_id_registered = project_id_entry == Some(expected_project_id_line.as_str());
 
             if project_registered && project_id_registered {
                 output(

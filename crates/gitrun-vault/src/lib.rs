@@ -245,8 +245,14 @@ struct VaultTransactionLock {
 impl VaultTransactionLock {
     fn acquire(dir: &Path) -> Result<Self> {
         use std::os::fd::AsRawFd;
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
+        let directory_metadata = fs::symlink_metadata(dir)?;
+        if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+            return Err(VaultError::UnsafePath(
+                "vault transaction directory must be a real directory".into(),
+            ));
+        }
         let path = dir.join(TRANSACTION_LOCK_FILE);
         match fs::symlink_metadata(&path) {
             Ok(metadata)
@@ -269,10 +275,39 @@ impl VaultTransactionLock {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&path)?;
-        let metadata = file.metadata()?;
+        let mut metadata = file.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(VaultError::UnsafePath(
                 "vault transaction lock is not a regular, single-link file".into(),
+            ));
+        }
+        // Root may create the lock before a desktop-user-owned vault is
+        // reopened by that user. Keep the lock inode owned by the vault
+        // directory owner so subsequent non-root transactions can reopen it.
+        if metadata.uid() != directory_metadata.uid() {
+            if unsafe { libc::geteuid() } != 0
+                || unsafe {
+                    libc::fchown(
+                        file.as_raw_fd(),
+                        directory_metadata.uid(),
+                        directory_metadata.gid(),
+                    )
+                } != 0
+            {
+                return Err(VaultError::UnsafePath(
+                    "vault transaction lock is not owned by the vault directory owner".into(),
+                ));
+            }
+            metadata = file.metadata()?;
+        }
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        metadata = file.metadata()?;
+        if metadata.uid() != directory_metadata.uid()
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() != 1
+        {
+            return Err(VaultError::UnsafePath(
+                "vault transaction lock ownership or permissions are unsafe".into(),
             ));
         }
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -1573,6 +1608,19 @@ mod tests {
 
         let reloaded = Vault::open(&dir).unwrap();
         assert_eq!(reloaded.get("LEGACY_TOKEN").unwrap(), "legacy-value");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transaction_lock_owner_matches_vault_directory_owner() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = temp_dir("transaction-lock-owner");
+        let _vault = Vault::open(&dir).unwrap();
+        let directory_owner = fs::metadata(&dir).unwrap().uid();
+        let lock_owner = fs::metadata(dir.join(TRANSACTION_LOCK_FILE)).unwrap().uid();
+        assert_eq!(lock_owner, directory_owner);
+        drop(_vault);
         let _ = fs::remove_dir_all(&dir);
     }
 

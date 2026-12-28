@@ -395,7 +395,7 @@ impl CommandPolicy {
     }
 
     /// Evaluate one exec operation without flattening executable identity,
-    /// argv[0], and operational arguments into an ambiguous command string.
+    /// `argv[0]`, and operational arguments into an ambiguous command string.
     /// `executable` comes from the exec pathname; `arguments` contains only
     /// argv[1..]. In particular, tracee-controlled argv[0] is never consulted
     /// for whitelist authorization.

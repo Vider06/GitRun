@@ -1029,7 +1029,7 @@ pub fn running_managed_container_resource_reservations(
 #[cfg(not(any(kani, verus)))]
 pub struct ManagedContainer {
     pub name: String,
-    /// Stable scheduler identity of the Docker backend ("local" or "vm:<name>").
+    /// Stable scheduler identity of the Docker backend (`local` or `vm:<name>`).
     pub backend_id: String,
     /// Exact Docker daemon used for every lifecycle operation on this runner.
     pub host: DockerHost,

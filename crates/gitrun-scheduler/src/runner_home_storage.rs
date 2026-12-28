@@ -811,6 +811,66 @@ mod tests {
     }
 
     #[test]
+    fn registry_append_is_idempotent_for_the_same_entry() {
+        let temp = TestDir::new("registry-idempotent");
+        let registry = temp.path().join("projects");
+
+        append_registry(&registry, "123:/srv/gitrun/runner-1").unwrap();
+        append_registry(&registry, "123:/srv/gitrun/runner-1").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(registry).unwrap(),
+            "123:/srv/gitrun/runner-1\\n"
+        );
+    }
+
+    #[test]
+    fn registry_append_rejects_key_collisions_without_overwriting() {
+        let temp = TestDir::new("registry-key-collision");
+        let registry = temp.path().join("projects");
+        std::fs::write(&registry, "123:/srv/gitrun/runner-1\\n").unwrap();
+
+        let error = append_registry(&registry, "123:/srv/gitrun/runner-2").unwrap_err();
+        assert!(error.contains("registry collision"));
+        assert_eq!(
+            std::fs::read_to_string(registry).unwrap(),
+            "123:/srv/gitrun/runner-1\\n"
+        );
+    }
+
+    #[test]
+    fn registry_append_rejects_value_collisions_across_different_keys() {
+        let temp = TestDir::new("registry-value-collision");
+        let registry = temp.path().join("projid");
+        std::fs::write(&registry, "gitrun-123:123\\n").unwrap();
+
+        let error = append_registry(&registry, "gitrun-456:123").unwrap_err();
+        assert!(error.contains("value collision"));
+        assert_eq!(
+            std::fs::read_to_string(registry).unwrap(),
+            "gitrun-123:123\\n"
+        );
+    }
+
+    #[test]
+    fn registry_remove_deletes_only_entries_with_the_requested_prefix() {
+        let temp = TestDir::new("registry-remove");
+        let registry = temp.path().join("projects");
+        std::fs::write(
+            &registry,
+            "123:/srv/gitrun/runner-1\\n1234:/srv/gitrun/runner-2\\n456:/srv/gitrun/runner-3\\n",
+        )
+        .unwrap();
+
+        remove_registry_entry(&registry, "123:").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(registry).unwrap(),
+            "1234:/srv/gitrun/runner-2\\n456:/srv/gitrun/runner-3\\n"
+        );
+    }
+
+    #[test]
     fn cleanup_registered_does_not_create_a_missing_storage_root() {
         let temp = TestDir::new("missing-registered");
         let root = temp.path().join("missing-root");

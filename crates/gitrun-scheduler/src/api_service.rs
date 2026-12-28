@@ -3796,9 +3796,9 @@ fn execute_mount_namespace(
                                 let result = libc::syscall(
                                     libc::SYS_move_mount,
                                     staging_fd,
-                                    c\"\".as_ptr(),
+                                    c"".as_ptr(),
                                     restore_fd,
-                                    c\"\".as_ptr(),
+                                    c"".as_ptr(),
                                     0x04 | 0x40,
                                 );
                                 let _ = libc::close(restore_fd);

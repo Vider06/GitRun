@@ -6587,7 +6587,13 @@ fn redact_secret_values(
     let mut secrets = Vec::new();
     let mut total_secret_bytes = 0usize;
     for secret in secret_values {
-        if secret.is_empty() || !seen.insert(secret.clone()) {
+        if secret.is_empty() {
+            continue;
+        }
+        if secret.len() > MAX_SECRET_BYTES {
+            return Err(failed("GitVault redaction pattern budget exceeded"));
+        }
+        if seen.contains(secret.as_str()) {
             continue;
         }
         total_secret_bytes = total_secret_bytes
@@ -6596,6 +6602,7 @@ fn redact_secret_values(
         if secrets.len() >= MAX_SECRET_COUNT || total_secret_bytes > MAX_SECRET_BYTES {
             return Err(failed("GitVault redaction pattern budget exceeded"));
         }
+        seen.insert(secret.clone());
         secrets.push(secret);
     }
 

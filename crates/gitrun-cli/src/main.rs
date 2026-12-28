@@ -1297,6 +1297,15 @@ fn install_root_command(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn parse_setup_request(
     raw: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, Box<dyn std::error::Error>> {
+    let allowed = [
+        "AUTH_MODE",
+        "GITHUB_TOKEN",
+        "GITRUN_GITHUB_APP_ID",
+        "GITRUN_GITHUB_APP_INSTALLATION_ID",
+        "GITRUN_GITHUB_APP_PRIVATE_KEY_PATH",
+        "GITRUN_REPOSITORIES",
+        "RUNNER_PROFILE",
+    ];
     let mut values = std::collections::BTreeMap::new();
     for line in raw.lines() {
         let line = line.trim();
@@ -1306,10 +1315,34 @@ fn parse_setup_request(
         let (key, value) = line
             .split_once('=')
             .ok_or_else(|| format!("invalid setup request line: {line}"))?;
-        if key.trim().is_empty() {
+        let key = key.trim();
+        if key.is_empty() {
             return Err("setup request contains an empty key".into());
         }
-        values.insert(key.trim().to_owned(), value.to_owned());
+        if !allowed.contains(&key) {
+            return Err(format!("setup request contains unknown field {key}").into());
+        }
+        if values.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err(format!("setup request contains duplicate field {key}").into());
+        }
+    }
+    let auth_mode = values
+        .get("AUTH_MODE")
+        .ok_or("setup request is missing AUTH_MODE")?;
+    let allowed_for_mode: &[&str] = match auth_mode.as_str() {
+        "pat" => &["AUTH_MODE", "GITHUB_TOKEN", "GITRUN_REPOSITORIES", "RUNNER_PROFILE"],
+        "app" => &[
+            "AUTH_MODE",
+            "GITRUN_GITHUB_APP_ID",
+            "GITRUN_GITHUB_APP_INSTALLATION_ID",
+            "GITRUN_GITHUB_APP_PRIVATE_KEY_PATH",
+            "GITRUN_REPOSITORIES",
+            "RUNNER_PROFILE",
+        ],
+        _ => return Err("setup request has an unsupported AUTH_MODE".into()),
+    };
+    if let Some(key) = values.keys().find(|key| !allowed_for_mode.contains(&key.as_str())) {
+        return Err(format!("setup request field {key} is not valid for this authentication mode").into());
     }
     Ok(values)
 }
@@ -6009,6 +6042,39 @@ mod privileged_payload_tests {
         let uid = std::fs::metadata(&path).unwrap().uid();
         assert!(read_privileged_user_payload(&path, uid, "test").is_err());
         std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod privileged_setup_request_parser_tests {
+    use super::parse_setup_request;
+
+    #[test]
+    fn setup_request_parser_rejects_duplicate_fields_instead_of_overwriting() {
+        let request = "AUTH_MODE=app\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/selected.pem\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/etc/shadow\nGITRUN_REPOSITORIES=owner/repo\n";
+        let error = parse_setup_request(request).expect_err("duplicate fields must be rejected");
+        assert!(error.to_string().contains("duplicate field GITRUN_GITHUB_APP_PRIVATE_KEY_PATH"));
+    }
+
+    #[test]
+    fn setup_request_parser_rejects_unknown_fields() {
+        let request = "AUTH_MODE=app\nGITRUN_GITHUB_APP_ID=1\nGITRUN_GITHUB_APP_INSTALLATION_ID=2\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/key.pem\nGITRUN_REPOSITORIES=owner/repo\nINJECTED=1\n";
+        let error = parse_setup_request(request).expect_err("unknown fields must be rejected");
+        assert!(error.to_string().contains("unknown field INJECTED"));
+    }
+
+    #[test]
+    fn setup_request_parser_rejects_pat_fields_in_app_mode() {
+        let request = "AUTH_MODE=app\nGITHUB_TOKEN=secret\nGITRUN_GITHUB_APP_ID=1\nGITRUN_GITHUB_APP_INSTALLATION_ID=2\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/key.pem\nGITRUN_REPOSITORIES=owner/repo\n";
+        assert!(parse_setup_request(request).is_err());
+    }
+
+    #[test]
+    fn setup_request_parser_accepts_valid_app_and_pat_requests() {
+        let app = "AUTH_MODE=app\nGITRUN_GITHUB_APP_ID=1\nGITRUN_GITHUB_APP_INSTALLATION_ID=2\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/key.pem\nGITRUN_REPOSITORIES=owner/repo\nRUNNER_PROFILE=minimum\n";
+        let pat = "AUTH_MODE=pat\nGITHUB_TOKEN=token-value\nGITRUN_REPOSITORIES=owner/repo\n";
+        assert!(parse_setup_request(app).is_ok());
+        assert!(parse_setup_request(pat).is_ok());
     }
 }
 

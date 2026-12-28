@@ -856,8 +856,12 @@ fn validate_private_key_path(value: &str) -> Result<String, String> {
             path_buf.display()
         )
     })?;
+    let canonical_text = canonical.to_string_lossy();
+    if canonical_text.chars().any(|character| character == 10 as char || character == 13 as char) {
+        return Err("canonical GitHub App private key path must not contain newlines".into());
+    }
     secure_private_key_file(&canonical)?;
-    Ok(canonical.to_string_lossy().into_owned())
+    Ok(canonical_text.into_owned())
 }
 
 /// Harden a user-supplied GitHub App private key before the privileged setup

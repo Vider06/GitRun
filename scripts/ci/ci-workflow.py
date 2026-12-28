@@ -795,6 +795,19 @@ def security_regression():
         ("GSR security tests", ["cargo", "test", "--locked", "-p", "gitrun-gsr"]),
         ("Vault security tests", ["cargo", "test", "--locked", "-p", "gitrun-vault"]),
     ]
+    tests.append(
+        (
+            "Privileged setup request parser injection regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-cli",
+                "privileged_setup_request_parser_tests",
+            ],
+        )
+    )
     if not run_cargo_group(tests):
         raise SystemExit(1)
     supervised_execute_e2e()

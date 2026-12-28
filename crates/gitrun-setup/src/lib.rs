@@ -57,17 +57,65 @@ pub fn secure_github_app_private_key(path: &Path) -> Result<(PathBuf, String), S
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
+    use std::os::unix::fs::MetadataExt;
+
+    // Resolve parent-directory aliases before opening, but reject a symlink
+    // at the selected final component and never mutate a path containing a
+    // line delimiter that could corrupt the legacy privileged request format.
+    let selected = fs::symlink_metadata(path)?;
+    if selected.file_type().is_symlink() || !selected.is_file() {
+        return Err(SetupError::Command(
+            "GitHub App private key must be a regular, non-symlink file".into(),
+        ));
+    }
+    let canonical = fs::canonicalize(path)?;
+    if canonical
+        .to_string_lossy()
+        .chars()
+        .any(|character| character == 10 as char || character == 13 as char)
+    {
+        return Err(SetupError::Command(
+            "canonical GitHub App private key path must not contain newlines".into(),
+        ));
+    }
+    let canonical_before = fs::symlink_metadata(&canonical)?;
+    if canonical_before.file_type().is_symlink() || !canonical_before.is_file() {
+        return Err(SetupError::Command(
+            "canonical GitHub App private key must be a regular, non-symlink file".into(),
+        ));
+    }
+
     let mut options = fs::OpenOptions::new();
     options
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
-    let file = options.open(path).map_err(|error| {
+    let file = options.open(&canonical).map_err(|error| {
         SetupError::Command(format!(
             "unable to safely open GitHub App private key {}: {error}",
-            path.display()
+            canonical.display()
         ))
     })?;
     let before = file.metadata()?;
+    if before.dev() != canonical_before.dev() || before.ino() != canonical_before.ino() {
+        return Err(SetupError::Command(
+            "GitHub App private key changed during canonical path validation".into(),
+        ));
+    }
+    let effective_uid = unsafe { libc::geteuid() };
+    let expected_uid = if effective_uid == 0 {
+        std::env::var("PKEXEC_UID")
+            .or_else(|_| std::env::var("SUDO_UID"))
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(0)
+    } else {
+        effective_uid
+    };
+    if before.uid() != expected_uid {
+        return Err(SetupError::Command(
+            "GitHub App private key must be owned by the requesting user".into(),
+        ));
+    }
     if !before.is_file() {
         return Err(SetupError::Command(
             "GitHub App private key must be a regular file".into(),
@@ -92,7 +140,6 @@ pub fn secure_github_app_private_key(path: &Path) -> Result<(PathBuf, String), S
         ));
     }
 
-    let canonical = fs::canonicalize(path)?;
     let path_metadata = fs::symlink_metadata(&canonical)?;
     if path_metadata.file_type().is_symlink()
         || !path_metadata.is_file()

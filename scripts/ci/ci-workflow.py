@@ -50,6 +50,7 @@ def bootstrap():
         "CI_DETAILS": ci_dir / "details.md",
     }
     paths["CI_LOGS"].mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "scripts/ci/ci-lib.sh", runner_temp / "ci-lib.sh")
     for name in ("CI_STEPS", "CI_CACHES", "CI_CHECKS", "CI_ANNOT", "CI_TAILS", "CI_DETAILS"):
         paths[name].touch(exist_ok=True)
     now = int(time.time())
@@ -464,7 +465,7 @@ def docker_supervised_execute_e2e():
 
     with tempfile.TemporaryDirectory(prefix="gitrun-docker-exec-e2e-") as temporary:
         context = Path(temporary)
-        shutil.copy2(ROOT / "target/release/gitrun-gsr-agent", context / "gitrun-gsr-agent")
+        shutil.copy2(ROOT / "target/debug/gitrun-gsr-agent", context / "gitrun-gsr-agent")
         (context / "gsr-policy.env").write_text(
             "\n".join(
                 [

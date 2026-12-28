@@ -38,13 +38,27 @@ try {
 }
 finally { $pair.Client.Close(); $pair.Server.Close() }
 
-$pair = New-ConnectedStreams
-$sender = [System.Threading.Tasks.Task]::Run([Action]{
-    foreach ($value in [byte[]](71, 73, 84, 10)) {
-        Start-Sleep -Milliseconds 250
-        try { $pair.ClientStream.WriteByte($value); $pair.ClientStream.Flush() } catch { break }
+Add-Type -TypeDefinition @'
+using System.Net.Sockets;
+using System.Threading;
+public static class GitRunProtocolTestSender {
+    public static Thread Start(NetworkStream stream) {
+        var thread = new Thread(() => {
+            foreach (byte value in new byte[] { 71, 73, 84, 10 }) {
+                Thread.Sleep(250);
+                try { stream.WriteByte(value); stream.Flush(); }
+                catch { return; }
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+        return thread;
     }
-})
+}
+'@
+
+$pair = New-ConnectedStreams
+$sender = [GitRunProtocolTestSender]::Start($pair.ClientStream)
 try {
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $threw = $false
@@ -57,7 +71,7 @@ try {
 finally {
     $pair.Client.Close()
     $pair.Server.Close()
-    try { [void]$sender.Wait(1000) } catch {}
+    try { [void]$sender.Join(1000) } catch {}
 }
 
 $pair = New-ConnectedStreams

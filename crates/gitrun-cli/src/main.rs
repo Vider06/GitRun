@@ -5535,9 +5535,7 @@ fn record_updater_operation_root_command(
 }
 
 #[cfg(target_os = "linux")]
-fn lock_system_config_updates(
-    parent: &Path,
-) -> Result<std::fs::File, Box<dyn std::error::Error>> {
+fn lock_system_config_updates(parent: &Path) -> Result<std::fs::File, Box<dyn std::error::Error>> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 

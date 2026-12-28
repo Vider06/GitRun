@@ -104,11 +104,18 @@ fn command_exists(program: &str) -> bool {
 
 fn btrfs_quotas_enabled(report: &str) -> bool {
     report.lines().any(|line| {
-        let Some((key, value)) = line.split_once(':') else { return false };
+        let Some((key, value)) = line.split_once(':') else {
+            return false;
+        };
         key.trim().eq_ignore_ascii_case("enabled")
-            && matches!(value.trim().to_ascii_lowercase().as_str(), "yes" | "on" | "true")
+            && matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "yes" | "on" | "true"
+            )
     }) || report.lines().any(|line| {
-        let Some((key, value)) = line.split_once(':') else { return false };
+        let Some((key, value)) = line.split_once(':') else {
+            return false;
+        };
         key.trim().eq_ignore_ascii_case("status")
             && matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "enabled")
     })
@@ -367,7 +374,7 @@ pub fn provision(
                 let id_string = id.to_string();
                 let row = report
                     .lines()
-                                        .find(|line| {
+                    .find(|line| {
                         line.split_whitespace()
                             .next()
                             .and_then(|field| field.strip_prefix('#').or(Some(field)))
@@ -1175,7 +1182,10 @@ esac
         assert!(provision(Backend::Btrfs, &collision_root, "runner-1", "1m").is_err());
         let collision_log =
             std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
-        let collision_attempt = collision_log.rsplit("btrfs subvolume create").next().unwrap();
+        let collision_attempt = collision_log
+            .rsplit("btrfs subvolume create")
+            .next()
+            .unwrap();
         assert!(!collision_attempt.contains("btrfs qgroup destroy"));
         std::env::remove_var("GITRUN_TEST_FAIL");
 

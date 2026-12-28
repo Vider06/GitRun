@@ -86,13 +86,18 @@ fn trusted_saved_key_owner_uid(path: &Path) -> Result<u32, SetupError> {
     // systemd-run reinstall has no PKEXEC_UID/SUDO_UID, recover the original
     // desktop identity from the passwd home that contains this key.
     let passwd = fs::read_to_string("/etc/passwd")?;
-    let home = passwd.lines().find_map(|line| {
-        let fields = line.split(':').collect::<Vec<_>>();
-        (fields.len() >= 7 && fields[2].parse::<u32>().ok() == Some(uid))
-            .then(|| PathBuf::from(fields[5]))
-    }).ok_or_else(|| SetupError::Command(
-        "cannot resolve the saved GitHub App key owner to a local account".into(),
-    ))?;
+    let home = passwd
+        .lines()
+        .find_map(|line| {
+            let fields = line.split(':').collect::<Vec<_>>();
+            (fields.len() >= 7 && fields[2].parse::<u32>().ok() == Some(uid))
+                .then(|| PathBuf::from(fields[5]))
+        })
+        .ok_or_else(|| {
+            SetupError::Command(
+                "cannot resolve the saved GitHub App key owner to a local account".into(),
+            )
+        })?;
     let home_metadata = fs::symlink_metadata(&home)?;
     if home_metadata.file_type().is_symlink()
         || !home_metadata.is_dir()
@@ -128,7 +133,11 @@ fn secure_github_app_private_key_for_uid(
         ));
     }
     let canonical = fs::canonicalize(path)?;
-    if canonical.to_string_lossy().chars().any(|character| character == '\n' || character == '\r') {
+    if canonical
+        .to_string_lossy()
+        .chars()
+        .any(|character| character == '\n' || character == '\r')
+    {
         return Err(SetupError::Command(
             "canonical GitHub App private key path must not contain newlines".into(),
         ));
@@ -141,7 +150,9 @@ fn secure_github_app_private_key_for_uid(
     }
 
     let mut options = fs::OpenOptions::new();
-    options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     let file = options.open(&canonical).map_err(|error| {
         SetupError::Command(format!(
             "unable to safely open GitHub App private key {}: {error}",
@@ -184,7 +195,8 @@ fn secure_github_app_private_key_for_uid(
     }
 
     let mut key = String::new();
-    file.take((1024 * 1024 + 1) as u64).read_to_string(&mut key)?;
+    file.take((1024 * 1024 + 1) as u64)
+        .read_to_string(&mut key)?;
     if key.len() > 1024 * 1024 {
         return Err(SetupError::Command(
             "GitHub App private key exceeds the 1 MiB safety limit".into(),

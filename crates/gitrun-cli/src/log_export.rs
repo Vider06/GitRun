@@ -793,8 +793,14 @@ mod tests {
         let directory = super::linux::automatic_download_dir_for(Some(home.clone())).unwrap();
         assert_ne!(directory, home.join("Downloads"));
         assert!(directory.is_dir());
-        assert_eq!(fs::metadata(&directory).unwrap().permissions().mode() & 0o077, 0);
-        assert_eq!(fs::read(home.join("Downloads")).unwrap(), b"not a directory");
+        assert_eq!(
+            fs::metadata(&directory).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert_eq!(
+            fs::read(home.join("Downloads")).unwrap(),
+            b"not a directory"
+        );
         fs::remove_dir_all(directory).unwrap();
         fs::remove_dir_all(home).unwrap();
     }

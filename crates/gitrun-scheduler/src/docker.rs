@@ -348,13 +348,9 @@ fn run_checked_on(host: &DockerHost, args: &[&str]) -> Result<String> {
 #[cfg(not(any(kani, verus)))]
 fn runner_container_is_absent(host: &DockerHost, name: &str) -> Result<bool> {
     let filter = format!("name=^/{name}$");
-    let containers = run_checked_on(
-        host,
-        &["ps", "--all", "--quiet", "--filter", &filter],
-    )?;
+    let containers = run_checked_on(host, &["ps", "--all", "--quiet", "--filter", &filter])?;
     Ok(containers.lines().all(|line| line.trim().is_empty()))
 }
-
 
 #[cfg(not(any(kani, verus)))]
 fn run_checked_on_with_env(

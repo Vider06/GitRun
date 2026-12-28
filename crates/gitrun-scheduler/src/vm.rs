@@ -720,11 +720,20 @@ fn managed_disk_path(config: &VmConfig, extension: &str) -> Result<PathBuf> {
 fn legacy_managed_disk_path(config: &VmConfig, extension: &str) -> PathBuf {
     let base = Path::new(&config.base_disk_image);
     let parent = base.parent().unwrap_or_else(|| Path::new("."));
-    let stem = base.file_stem().and_then(|value| value.to_str()).unwrap_or("disk");
+    let stem = base
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("disk");
     let safe_name = config
         .name
         .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') { ch } else { '_' })
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
         .collect::<String>();
     let hash = stable_hash(&config.base_disk_image);
     parent.join(format!("{stem}-gitrun-{safe_name}-{hash:016x}.{extension}"))
@@ -766,8 +775,7 @@ fn canonical_base_disk_image(config: &VmConfig) -> Result<PathBuf> {
     if !fs::metadata(&canonical)?.is_file() {
         return Err(VmError::InvalidConfig(format!(
             "VM '{}' base disk image is not a regular file: {}",
-            config.name,
-            config.base_disk_image
+            config.name, config.base_disk_image
         )));
     }
     Ok(canonical)
@@ -951,14 +959,7 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     let base_image_str = base_image.to_string_lossy().into_owned();
     run_tool_checked_with_timeout(
         "qemu-img",
-        &[
-            "create",
-            "-f",
-            "qcow2",
-            "-b",
-            &base_image_str,
-            &clone_str,
-        ],
+        &["create", "-f", "qcow2", "-b", &base_image_str, &clone_str],
         IMAGE_CLONE_TIMEOUT,
     )?;
     #[cfg(unix)]

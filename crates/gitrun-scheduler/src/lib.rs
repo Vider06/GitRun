@@ -3303,7 +3303,7 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
                 }
                 if ch == active && !escaped {
                     if active == '\'' && line[index + ch.len_utf8()..].starts_with('\'') {
-                        escaped = false;
+                        escaped = true;
                         continue;
                     }
                     quote = None;
@@ -3336,7 +3336,7 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
                 }
                 if ch == active && !escaped {
                     if active == '\'' && uncommented[index + ch.len_utf8()..].starts_with('\'') {
-                        escaped = false;
+                        escaped = true;
                         continue;
                     }
                     quote = None;

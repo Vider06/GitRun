@@ -680,8 +680,179 @@ mod tests {
     #[test]
     fn validates_runner_storage_names() {
         assert!(safe_name("gitrun-runner_123").is_ok());
-        for name in ["../escape", "a/b", "", "a b", ".", ".."] {
-            assert!(safe_name(name).is_err());
+        assert!(safe_name(&"a".repeat(120)).is_ok());
+        for name in ["../escape", "a/b", "", "a b", ".", "..", "runner\\0name", "é"] {
+            assert!(safe_name(name).is_err(), "accepted invalid name {name:?}");
         }
+        assert!(safe_name(&"a".repeat(121)).is_err());
+    }
+
+    #[test]
+    fn parses_every_documented_size_suffix_case_insensitively() {
+        for (raw, expected) in [
+            ("1", 1),
+            ("1b", 1),
+            ("1K", 1024),
+            ("1kb", 1024),
+            ("1KiB", 1024),
+            ("1m", 1024u64.pow(2)),
+            ("1MB", 1024u64.pow(2)),
+            ("1MiB", 1024u64.pow(2)),
+            ("1g", 1024u64.pow(3)),
+            ("1GB", 1024u64.pow(3)),
+            ("1GiB", 1024u64.pow(3)),
+            ("1t", 1024u64.pow(4)),
+            ("1TB", 1024u64.pow(4)),
+            ("1TiB", 1024u64.pow(4)),
+        ] {
+            assert_eq!(parse_size(raw), Ok(expected), "size {raw}");
+        }
+    }
+
+    #[test]
+    fn qgroup_ids_are_stable_nonzero_and_fit_the_supported_range() {
+        for name in ["runner", "runner-1", "gitrun_runner.2", "a".repeat(120).as_str()] {
+            let first = qgroup_id(name);
+            assert_eq!(first, qgroup_id(name));
+            assert!((1..=0x7fff_ffff).contains(&first));
+        }
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "gitrun-runner-home-{label}-{}-{id}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&path).expect("create isolated test directory");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn cleanup_rejects_regular_files_before_invoking_backend_tools() {
+        let temp = TestDir::new("regular-file");
+        let file = temp.path().join("runner-1");
+        std::fs::write(&file, b"not a runner home").unwrap();
+
+        let error = cleanup(Backend::Btrfs, &file).unwrap_err();
+        assert!(error.contains("refusing to clean non-directory"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"not a runner home");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_rejects_symlinked_runner_homes_without_touching_targets() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TestDir::new("cleanup-symlink");
+        let target = temp.path().join("target");
+        let link = temp.path().join("runner-1");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("keep"), b"preserve").unwrap();
+        symlink(&target, &link).unwrap();
+
+        let error = cleanup(Backend::Btrfs, &link).unwrap_err();
+        assert!(error.contains("refusing to clean non-directory"));
+        assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"preserve");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn cleanup_orphans_is_a_noop_for_an_empty_storage_root() {
+        let temp = TestDir::new("empty-orphans");
+        let removed = cleanup_orphans(temp.path(), &HashSet::new()).unwrap();
+        assert_eq!(removed, 0);
+        assert!(temp.path().is_dir());
+    }
+
+    #[test]
+    fn cleanup_orphans_rejects_a_regular_file_as_the_storage_root() {
+        let temp = TestDir::new("file-root");
+        let root = temp.path().join("not-a-directory");
+        std::fs::write(&root, b"preserve").unwrap();
+
+        let error = cleanup_orphans(&root, &HashSet::new()).unwrap_err();
+        assert!(error.contains("runner storage root must be a real directory"));
+        assert_eq!(std::fs::read(root).unwrap(), b"preserve");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_orphans_rejects_a_symlinked_storage_root() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TestDir::new("symlink-root");
+        let target = temp.path().join("target");
+        let root = temp.path().join("root-link");
+        std::fs::create_dir(&target).unwrap();
+        symlink(&target, &root).unwrap();
+
+        let error = cleanup_orphans(&root, &HashSet::new()).unwrap_err();
+        assert!(error.contains("runner storage root must be a real directory"));
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn cleanup_registered_does_not_create_a_missing_storage_root() {
+        let temp = TestDir::new("missing-registered");
+        let root = temp.path().join("missing-root");
+
+        cleanup_registered(&root, "runner-1").unwrap();
+        assert!(!root.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn provision_rejects_invalid_name_and_size_before_creating_storage_root() {
+        let temp = TestDir::new("invalid-provision");
+        let root = temp.path().join("must-not-exist");
+
+        assert!(provision(Backend::Btrfs, &root, "../escape", "1g").is_err());
+        assert!(!root.exists());
+
+        assert!(provision(Backend::Btrfs, &root, "runner-1", "0g").is_err());
+        assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provision_rejects_a_symlinked_storage_root() {
+        use std::os::unix::fs::symlink;
+
+        let temp = TestDir::new("provision-symlink-root");
+        let target = temp.path().join("target");
+        let root = temp.path().join("root-link");
+        std::fs::create_dir(&target).unwrap();
+        symlink(&target, &root).unwrap();
+
+        let error = provision(Backend::Btrfs, &root, "runner-1", "1g").unwrap_err();
+        assert!(error.contains("runner storage root must be a real directory"));
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn cleanup_registered_rejects_invalid_names_even_when_root_is_missing() {
+        let temp = TestDir::new("invalid-registered-name");
+        let root = temp.path().join("missing-root");
+
+        assert!(cleanup_registered(&root, "../escape").is_err());
+        assert!(!root.exists());
     }
 }

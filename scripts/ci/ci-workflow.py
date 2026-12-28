@@ -836,6 +836,19 @@ def security_regression():
     )
     tests.append(
         (
+            "GitRegisterRun permanent registration ownership regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "permanent_register_upsert_preserves_other_repository_ownership",
+            ],
+        )
+    )
+    tests.append(
+        (
             "GitDockRun host mounts require single-use runner regression tests",
             [
                 "cargo",

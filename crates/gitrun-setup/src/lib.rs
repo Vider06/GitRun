@@ -303,10 +303,7 @@ pub fn prepare_directories(
     // This directory contains privileged registry and lease entries. Keep
     // it searchable for the desktop user's explicitly-owned settings/vault
     // children, but never writable by that user.
-    // Migrate and lock down the legacy state directory before touching any
-    // child entry. A desktop-owned legacy parent must not be able to redirect
-    // privileged vault permission/ownership changes through a child symlink.
-    repair_system_runtime_directory(&state_dir, owner_uid)?;
+    ensure_directory(&state_dir, 0o755)?;
     ensure_directory(&log_dir, 0o750)?;
 
     let settings_path = GitRunSettings::path_for_state_dir(&state_dir);
@@ -1349,7 +1346,8 @@ pub fn bootstrap_linux_with_auth_and_profile(
     // Its state directory must therefore not be writable by the desktop/runner
     // account: otherwise that account could replace root-authored DockRegistry
     // and mount-lease directory entries even when the files are mode 0600.
-    ensure_directory(&state_dir, 0o755)?;
+    // Secure the legacy parent before looking up or changing any child entry.
+    repair_system_runtime_directory(&state_dir, owner_uid)?;
     ensure_directory(&log_dir, 0o750)?;
     // The updater and privileged control service both use this system cache.
     // Create it during bootstrap instead of relying on a later command or unit

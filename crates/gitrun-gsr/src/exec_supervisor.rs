@@ -1815,6 +1815,80 @@ mod command_validation_tests {
         );
         assert!(matches!(result, Err(SupervisorError::Ptrace("invalid supervised command arguments"))));
     }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn supervisor_denies_blacklisted_descendant_exec() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Mutex;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _environment_guard = ENV_LOCK.lock().unwrap();
+
+        assert_eq!(
+            unsafe { libc::geteuid() },
+            0,
+            "end-to-end supervisor test must run as root"
+        );
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock before Unix epoch")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "gitrun-gsr-descendant-e2e-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).expect("create isolated test directory");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
+            .expect("make isolated test directory accessible to runner");
+
+        let child = directory.join("blocked-child.sh");
+        let child_marker = directory.join("child-ran");
+        let parent_marker = directory.join("parent-continued");
+        let events = directory.join("gsr-events.jsonl");
+        std::fs::write(
+            &child,
+            format!("#!/bin/sh\n/usr/bin/touch {}\n", child_marker.display()),
+        )
+        .expect("write child executable");
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755))
+            .expect("make child executable");
+
+        std::env::set_var("GITRUN_GSR_E2E_CHILD", &child);
+        std::env::set_var("GITRUN_GSR_E2E_PARENT_MARKER", &parent_marker);
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::new(true, vec![child.to_string_lossy().into_owned()]),
+            user_whitelist: PatternList::default(),
+        };
+        let result = run_supervisor_command(
+            &events,
+            &policy,
+            "/bin/sh",
+            &[
+                "-c".to_owned(),
+                "\"$GITRUN_GSR_E2E_CHILD\"; /usr/bin/touch \"$GITRUN_GSR_E2E_PARENT_MARKER\""
+                    .to_owned(),
+            ],
+        );
+        std::env::remove_var("GITRUN_GSR_E2E_CHILD");
+        std::env::remove_var("GITRUN_GSR_E2E_PARENT_MARKER");
+
+        let exit_code = result.expect("supervisor should complete parent command");
+        assert_eq!(exit_code, 0, "parent should continue after denied child exec");
+        assert!(
+            parent_marker.exists(),
+            "allowed parent did not continue after child execution was denied"
+        );
+        assert!(
+            !child_marker.exists(),
+            "blacklisted native child executed despite descendant supervision"
+        );
+
+        std::fs::remove_dir_all(&directory).expect("remove isolated test directory");
+    }
 }
 
 #[cfg(not(any(kani, verus)))]

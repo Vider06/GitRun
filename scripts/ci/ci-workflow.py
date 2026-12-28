@@ -351,6 +351,63 @@ def rust_lint():
         raise SystemExit(1)
 
 
+
+def supervised_execute_e2e():
+    # The supervisor deliberately starts as root and drops its tracee to the
+    # dedicated runner account. Compile as the normal CI user, then execute
+    # only the already-built test binary with sudo so Cargo caches stay owned
+    # by the CI user.
+    run(
+        [
+            "sudo",
+            "-n",
+            "sh",
+            "-c",
+            "getent passwd runner >/dev/null || "
+            "useradd --system --no-create-home --shell /usr/sbin/nologin runner",
+        ]
+    )
+    result = run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "gitrun-gsr",
+            "--no-run",
+            "--message-format=json",
+        ],
+        capture=True,
+    )
+    executable = None
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        target = message.get("target", {})
+        if (
+            message.get("reason") == "compiler-artifact"
+            and target.get("test") is True
+            and target.get("name") == "gitrun_gsr"
+            and message.get("executable")
+        ):
+            executable = message["executable"]
+            break
+    if not executable:
+        raise RuntimeError("Cargo did not report the gitrun-gsr unit-test executable")
+    run(
+        [
+            "sudo",
+            "-n",
+            executable,
+            "--exact",
+            "exec_supervisor::command_validation_tests::supervisor_denies_blacklisted_descendant_exec",
+            "--nocapture",
+        ]
+    )
+
+
 def security_regression():
     tests = [
         (
@@ -575,6 +632,7 @@ def security_regression():
     ]
     if not run_cargo_group(tests):
         raise SystemExit(1)
+    supervised_execute_e2e()
 
 
 def watchdog_regression():

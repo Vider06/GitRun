@@ -494,12 +494,12 @@ def docker_supervised_execute_e2e():
                     "COPY gsr-policy.env /tmp/gsr-policy.env",
                     "COPY blocked-child /tmp/gitrun-blocked-child",
                     "RUN mkdir -p /home/runner /run/gitrun"
-                    " && printf 'runner:x:1001:1001:runner:/home/runner:/usr/sbin/nologin\\n' >> /etc/passwd"\n                    " && printf 'runner:x:1001:\\n' >> /etc/group"
-                    " && chown -R runner:runner /home/runner"\n                    " && install -o root -g root -m 0444 /tmp/gsr-policy.env /run/gitrun/gsr-policy.env"
+                    " && printf 'runner:x:1001:1001:runner:/home/runner:/usr/sbin/nologin\\\\n' >> /etc/passwd"
+                    " && printf 'runner:x:1001:\\\\n' >> /etc/group"
                     " && chown -R runner:runner /home/runner"
-                    " && chown root:root /run/gitrun /run/gitrun/gsr-policy.env"
+                    " && install -o root -g root -m 0444 /tmp/gsr-policy.env /run/gitrun/gsr-policy.env"
+                    " && chown root:root /run/gitrun"
                     " && chmod 0755 /run/gitrun"
-                    " && chmod 0444 /run/gitrun/gsr-policy.env"
                     " && chmod 0755 /usr/local/bin/gitrun-gsr-agent /tmp/gitrun-blocked-child",
                     'CMD ["sleep", "infinity"]',
                     "",

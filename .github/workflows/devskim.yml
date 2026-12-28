@@ -29,6 +29,10 @@ jobs:
 
       - name: Run DevSkim scanner
         uses: microsoft/DevSkim-Action@734c6ed89671b1c7a5211ed334c79db261e3f221 # v1
+        with:
+          # This is generated third-party parser output, not application code.
+          # The localhost token is parsed as a Docker registry hostname; it is not contacted.
+          ignore-globs: "**/.github/actions/buildkit-cache-dance/dist/**"
 
       - name: Test narrow Tauri CSP exception
         run: python3 -m unittest scripts.tests.test_devskim_tauri_csp_sarif_filter

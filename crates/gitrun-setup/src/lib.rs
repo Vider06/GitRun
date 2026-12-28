@@ -303,7 +303,10 @@ pub fn prepare_directories(
     // This directory contains privileged registry and lease entries. Keep
     // it searchable for the desktop user's explicitly-owned settings/vault
     // children, but never writable by that user.
-    ensure_directory(&state_dir, 0o755)?;
+    // Migrate and lock down the legacy state directory before touching any
+    // child entry. A desktop-owned legacy parent must not be able to redirect
+    // privileged vault permission/ownership changes through a child symlink.
+    repair_system_runtime_directory(&state_dir, owner_uid)?;
     ensure_directory(&log_dir, 0o750)?;
 
     let settings_path = GitRunSettings::path_for_state_dir(&state_dir);
@@ -2408,10 +2411,21 @@ fn build_image(tag: &str, context: &Path, dockerfile: &Path) -> Result<(), Setup
 
 #[cfg(not(any(kani, verus)))]
 fn ensure_directory(path: &Path, mode: u32) -> Result<(), SetupError> {
-    if path.exists() && !path.is_dir() {
-        return Err(SetupError::InvalidRuntimeDir);
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(SetupError::InvalidRuntimeDir);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
     }
     fs::create_dir_all(path)?;
+    // Re-check the final entry without following it. For privileged bootstrap
+    // paths, the parent is secured before this helper is called.
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(SetupError::InvalidRuntimeDir);
+    }
     fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     Ok(())
 }
@@ -3945,6 +3959,35 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_directory_rejects_symlink_without_changing_target_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-setup-directory-link-{}-{nonce}",
+            std::process::id()
+        ));
+        let target = root.join("target");
+        let link = root.join("vault");
+        fs::create_dir_all(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(ensure_directory(&link, 0o700).is_err());
+        assert_eq!(
+            fs::symlink_metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(unix)]
     #[test]

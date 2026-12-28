@@ -867,6 +867,19 @@ def security_regression():
     )
     tests.append(
         (
+            "Bootstrap vault directory symlink rejection regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "ensure_directory_rejects_symlink_without_changing_target_permissions",
+            ],
+        )
+    )
+    tests.append(
+        (
             "Vault log Aho-Corasick and bounded-pattern/output regression tests",
             [
                 "cargo",

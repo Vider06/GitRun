@@ -285,8 +285,8 @@ pub fn provision(
                     &btrfs_qgroup_registry_entry(&name),
                 )?;
                 qgroup_registry_recorded = true;
-                output("btrfs", &["qgroup", "create", &qgroup, root_string])?;
                 qgroup_created = true;
+                output("btrfs", &["qgroup", "create", &qgroup, root_string])?;
                 output(
                     "btrfs",
                     &[
@@ -532,7 +532,6 @@ fn cleanup_missing_xfs_projects(
     let projects = projects_registry_path();
     let project_ids = projid_registry_path();
     let contents = read_registry(&projects)?;
-    let root_string = root.to_str().ok_or("non-UTF8 XFS root")?;
     let mount = mountpoint(root)?;
     let mount_string = mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
     let project_ids_contents = read_registry(&project_ids)?;
@@ -584,7 +583,6 @@ fn cleanup_missing_xfs_projects(
         cleaned += 1;
     }
 
-    let _ = root_string;
     Ok(cleaned)
 }
 
@@ -781,9 +779,10 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             let project_ids = projid_registry_path();
             let projects_contents = read_registry(&projects)?;
             let project_ids_contents = read_registry(&project_ids)?;
+            let id_string = id.to_string();
             let project_registered = projects_contents
                 .lines()
-                .any(|line| line.split_once(':').is_some_and(|(key, _)| key == id.to_string()));
+                .any(|line| line.split_once(':').is_some_and(|(key, _)| key == id_string));
             let project_id_registered = project_ids_contents
                 .lines()
                 .any(|line| line.split_once(':').is_some_and(|(key, _)| key == project));

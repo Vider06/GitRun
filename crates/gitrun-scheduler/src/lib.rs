@@ -40,8 +40,9 @@ pub use reconcile::{Action, ReconcileInput};
 // `main()`/reconcile loop.
 //
 // Flow per poll cycle, per configured repository:
-// 1. Snapshot the world: managed Docker containers, GitHub runner
-//    registrations, queued self-hosted jobs.
+// 1. Snapshot the world: managed Docker containers on the local daemon
+//    and every configured Logic Containers VM backend, GitHub runner
+//    registrations, and queued self-hosted jobs.
 // 2. Feed the snapshot to `reconcile::plan()` (pure, no I/O) to get an
 //    ordered `Vec<Action>`.
 // 3. Execute each action against Docker/GitHub, logging and continuing past
@@ -1262,7 +1263,8 @@ fn reconcile_repo(
                         continue;
                     }
                     let Some(container) = containers.iter().find(|container| {
-                        container.name == active.runner_name
+                        container.backend_id == "local"
+                            && container.name == active.runner_name
                             && container.status.eq_ignore_ascii_case("running")
                     }) else {
                         continue;

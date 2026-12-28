@@ -358,6 +358,28 @@ def security_regression():
             ["cargo", "test", "--locked", "-p", "gitrun-gsr", "supervised_command_"],
         ),
         (
+            "GSR execution supervisor regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-gsr",
+                "exec_supervisor::",
+            ],
+        ),
+        (
+            "GitDockRun Docker execution backend regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "docker::tests",
+            ],
+        ),
+        (
             "Command-policy case-sensitive whitelist and case-insensitive blacklist regression tests",
             [
                 "cargo",

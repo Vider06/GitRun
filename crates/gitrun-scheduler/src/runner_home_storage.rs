@@ -795,9 +795,7 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             let registry = btrfs_qgroup_registry_path(&root);
             let registry_entry = btrfs_qgroup_registry_entry(&name);
             let registry_contents = read_registry(&registry)?;
-            let qgroup_registered = registry_contents
-                .lines()
-                .any(|line| line == registry_entry);
+            let qgroup_registered = registry_contents.lines().any(|line| line == registry_entry);
             let report = output("btrfs", &["qgroup", "show", "--raw", root_string])?;
 
             if qgroup_exists(&report, &qgroup) {
@@ -1510,24 +1508,22 @@ esac
             .unwrap();
         assert!(!collision_attempt.contains("btrfs qgroup destroy"));
         assert!(!collision_root.join("runner-1").exists());
-        assert!(
-            read_registry(&btrfs_qgroup_registry_path(&collision_root))
-                .unwrap()
-                .is_empty()
-        );
+        assert!(read_registry(&btrfs_qgroup_registry_path(&collision_root))
+            .unwrap()
+            .is_empty());
 
         let foreign_qgroup_root = harness_root.join("foreign-qgroup-root");
         std::fs::create_dir(&foreign_qgroup_root).unwrap();
         let foreign_home = foreign_qgroup_root.join("runner-1");
         std::fs::create_dir(&foreign_home).unwrap();
-        let foreign_log_before = std::fs::read_to_string(
-            std::env::var_os("GITRUN_TEST_LOG").unwrap()
-        ).unwrap().len();
+        let foreign_log_before =
+            std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap())
+                .unwrap()
+                .len();
         assert!(cleanup(Backend::Btrfs, &foreign_home).is_err());
         assert!(foreign_home.exists());
-        let foreign_log = std::fs::read_to_string(
-            std::env::var_os("GITRUN_TEST_LOG").unwrap()
-        ).unwrap();
+        let foreign_log =
+            std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
         assert!(
             !foreign_log[foreign_log_before..].contains("btrfs qgroup destroy"),
             "cleanup must preserve an unregistered qgroup"

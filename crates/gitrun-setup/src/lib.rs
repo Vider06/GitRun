@@ -4364,8 +4364,12 @@ mod tests {
             .split("fn repair_system_runtime_directory")
             .next()
             .unwrap();
-        let snapshot = repair.find("Config::read_env_file_contents(config_path)").unwrap();
-        let parse = repair.find("Config::from_env_contents(&config_snapshot)").unwrap();
+        let snapshot = repair
+            .find("Config::read_env_file_contents(config_path)")
+            .unwrap();
+        let parse = repair
+            .find("Config::from_env_contents(&config_snapshot)")
+            .unwrap();
         let path_policy = repair
             .find("state_dir != Path::new(\"/var/lib/gitrun\")")
             .unwrap();

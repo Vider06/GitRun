@@ -894,7 +894,7 @@ mod tests {
     fn registry_read_errors_never_truncate_non_utf8_files() {
         let temp = TestDir::new("registry-invalid-utf8");
         let registry = temp.path().join("projects");
-        let original = b"123:/srv/gitrun/runner-1\\n\\xff\\n";
+        let original = b"123:/srv/gitrun/runner-1\n\xff\n";
         std::fs::write(&registry, original).unwrap();
 
         assert!(append_registry(&registry, "456:/srv/gitrun/runner-2").is_err());
@@ -905,10 +905,10 @@ mod tests {
 
     #[test]
     fn btrfs_quota_status_parser_accepts_the_real_enabled_field() {
-        assert!(btrfs_quotas_enabled("  Enabled: yes\\n"));
-        assert!(btrfs_quotas_enabled("Status: ON\\n"));
-        assert!(!btrfs_quotas_enabled("Enabled: no\\n"));
-        assert!(!btrfs_quotas_enabled("Rescan status: running\\n"));
+        assert!(btrfs_quotas_enabled("  Enabled: yes\n"));
+        assert!(btrfs_quotas_enabled("Status: ON\n"));
+        assert!(!btrfs_quotas_enabled("Enabled: no\n"));
+        assert!(!btrfs_quotas_enabled("Rescan status: running\n"));
     }
 
     #[test]

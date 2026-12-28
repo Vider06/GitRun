@@ -2683,12 +2683,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
             // This does not claim the rest of Docker hardening is enabled.
             args.extend(gsr_supervisor_capability_args());
         }
-        if spec.home_backend == RunnerHomeBackend::Btrfs {
-            // Btrfs nested subvolume creation requires CAP_SYS_ADMIN. Keep it
-            // absent even when the operator relaxes the broader runner posture,
-            // so child subvolumes cannot escape the runner's parent qgroup limit.
-            args.extend(["--cap-drop".into(), "SYS_ADMIN".into()]);
-        }
+        append_runner_home_capability_args(&mut args, spec.home_backend);
     }
 
     if !spec.is_windows {
@@ -3714,6 +3709,16 @@ fn gsr_supervisor_capability_args() -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(any(kani, verus)))]
+fn append_runner_home_capability_args(args: &mut Vec<String>, backend: RunnerHomeBackend) {
+    if backend == RunnerHomeBackend::Btrfs {
+        // Btrfs nested subvolume creation requires CAP_SYS_ADMIN. Keep it
+        // absent even when the operator relaxes the broader runner posture,
+        // so child subvolumes cannot escape the runner's parent qgroup limit.
+        args.extend(["--cap-drop".into(), "SYS_ADMIN".into()]);
+    }
+}
+
 /// Appends `extra` to a comma-separated label list if not already present.
 #[cfg(not(any(kani, verus)))]
 fn ensure_label(labels: &str, extra: &str) -> String {
@@ -3727,6 +3732,17 @@ fn ensure_label(labels: &str, extra: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn btrfs_runner_home_always_drops_sys_admin() {
+        let mut args = Vec::new();
+        append_runner_home_capability_args(&mut args, RunnerHomeBackend::Btrfs);
+        assert_eq!(args, ["--cap-drop", "SYS_ADMIN"]);
+
+        let mut tmpfs_args = Vec::new();
+        append_runner_home_capability_args(&mut tmpfs_args, RunnerHomeBackend::Tmpfs);
+        assert!(tmpfs_args.is_empty());
+    }
 
     #[test]
     fn runner_restart_policy_is_always_disabled_for_persistent_and_ephemeral_runners() {

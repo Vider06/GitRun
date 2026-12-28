@@ -782,7 +782,10 @@ mod tests {
         let home = std::env::temp_dir().join(format!(
             "gitrun-export-home-{}-{}",
             std::process::id(),
-            super::linux::random_hex(8).unwrap()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir(&home).unwrap();
         fs::write(home.join("Downloads"), b"not a directory").unwrap();

@@ -1073,13 +1073,13 @@ case "$cmd" in
       *"state -p"*) printf 'Accounting: ON\nEnforcement: ON\n' ;;
       *"report -p -n -b"*)
         [ "$GITRUN_TEST_FAIL" = xfs-report ] && exit 41
-        printf '%s runner 0 %s\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_HARD_KIB" ;;
+        printf '#%s runner 0 %s\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_HARD_KIB" ;;
       *) exit 0 ;;
     esac ;;
   btrfs)
     printf "%s %s\n" "$cmd" "$*" >> "$GITRUN_TEST_LOG"
     case "$1:$2" in
-      quota:status) printf 'Status: ON\n' ;;
+      quota:status) printf '  Enabled: yes\n' ;;
       quota:enable|quota:rescan) exit 0 ;;
       subvolume:create) mkdir -p "$3" ;;
       subvolume:delete) rm -rf -- "$3" ;;

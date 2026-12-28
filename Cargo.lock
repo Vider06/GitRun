@@ -6154,28 +6154,3 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
-
-[[patch.unused]]
-name = "gio-sys"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"
-
-[[patch.unused]]
-name = "glib"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"
-
-[[patch.unused]]
-name = "glib-macros"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"
-
-[[patch.unused]]
-name = "glib-sys"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"
-
-[[patch.unused]]
-name = "gobject-sys"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"

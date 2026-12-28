@@ -66,8 +66,9 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
     // Image reconciliation is independent from binary upgrade selection. The
     // policy resolver deliberately considers the newest signed release even
     // when select_releases correctly finds no newer binary to install.
-    let image_policy = gitrun_updater::state::read_settings()
-        .map_err(|error| std::io::Error::other(format!("unable to read shared updater policy: {error}")))?;
+    let image_policy = gitrun_updater::state::read_settings().map_err(|error| {
+        std::io::Error::other(format!("unable to read shared updater policy: {error}"))
+    })?;
     let target = target_triple_for_gitrun()?;
     let image_update = match gitrun_updater::resolve_policy_runner_image_for_target(
         &repository,
@@ -75,7 +76,9 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
         &target,
     ) {
         Ok(Some(image)) => Some(image),
-        Ok(None) => binary_manifest.as_ref().and_then(|manifest| manifest.runner_image.clone()),
+        Ok(None) => binary_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.runner_image.clone()),
         Err(error) => {
             report.runner_image_error = Some(error.to_string());
             None
@@ -86,30 +89,23 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
     let mut runner_image_ready = report.runner_image_error.is_none();
 
     if let Some(image) = image_update.as_ref() {
-            if image.reference.contains('/') {
-                // Registry-qualified images retain signed-manifest and digest verification.
-                match digest_qualified_runner_image(image) {
-                    Ok(pinned_image) => match gitrun_updater::update_runner_image(&pinned_image) {
-                        Ok(()) => match configured_config_file() {
-                            Some(path) => {
-                                match gitrun_updater::pin_runner_image(path, &pinned_image) {
-                                    Ok(()) => runner_image = pinned_image.reference.clone(),
-                                    Err(error) => {
-                                        report.runner_image_error = Some(error.to_string());
-                                        runner_image_ready = false;
-                                    }
-                                }
-                            }
-                            None => {
-                                report.runner_image_error = Some(
-                                    "runner image updated but no GitRun config file is available to pin it"
-                                        .into(),
-                                );
+        if image.reference.contains('/') {
+            // Registry-qualified images retain signed-manifest and digest verification.
+            match digest_qualified_runner_image(image) {
+                Ok(pinned_image) => match gitrun_updater::update_runner_image(&pinned_image) {
+                    Ok(()) => match configured_config_file() {
+                        Some(path) => match gitrun_updater::pin_runner_image(path, &pinned_image) {
+                            Ok(()) => runner_image = pinned_image.reference.clone(),
+                            Err(error) => {
+                                report.runner_image_error = Some(error.to_string());
                                 runner_image_ready = false;
                             }
                         },
-                        Err(error) => {
-                            report.runner_image_error = Some(error.to_string());
+                        None => {
+                            report.runner_image_error = Some(
+                                    "runner image updated but no GitRun config file is available to pin it"
+                                        .into(),
+                                );
                             runner_image_ready = false;
                         }
                     },
@@ -117,18 +113,23 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
                         report.runner_image_error = Some(error.to_string());
                         runner_image_ready = false;
                     }
-                }
-            } else {
-                // Local tags are built from the signed release's embedded Dockerfile,
-                // not pulled from Docker Hub as library/<name>.
-                match gitrun_setup::refresh_local_runner_image_if_stale(&image.reference) {
-                    Ok(_) => runner_image = image.reference.clone(),
-                    Err(error) => {
-                        report.runner_image_error = Some(error.to_string());
-                        runner_image_ready = false;
-                    }
+                },
+                Err(error) => {
+                    report.runner_image_error = Some(error.to_string());
+                    runner_image_ready = false;
                 }
             }
+        } else {
+            // Local tags are built from the signed release's embedded Dockerfile,
+            // not pulled from Docker Hub as library/<name>.
+            match gitrun_setup::refresh_local_runner_image_if_stale(&image.reference) {
+                Ok(_) => runner_image = image.reference.clone(),
+                Err(error) => {
+                    report.runner_image_error = Some(error.to_string());
+                    runner_image_ready = false;
+                }
+            }
+        }
     }
 
     if !runner_image_ready {

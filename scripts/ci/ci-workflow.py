@@ -489,13 +489,13 @@ def docker_supervised_execute_e2e():
         (context / "Dockerfile").write_text(
             "\n".join(
                 [
-                    "FROM debian:bookworm-slim",
+                    "FROM node:26.15.0-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255",
                     "COPY gitrun-gsr-agent /usr/local/bin/gitrun-gsr-agent",
-                    "COPY gsr-policy.env /run/gitrun/gsr-policy.env",
+                    "COPY gsr-policy.env /tmp/gsr-policy.env",
                     "COPY blocked-child /tmp/gitrun-blocked-child",
-                    "RUN printf 'runner:x:1000:1000:runner:/home/runner:/usr/sbin/nologin\\n' >> /etc/passwd"
-                    " && printf 'runner:x:1000:\\n' >> /etc/group"
-                    " && mkdir -p /home/runner /run/gitrun"
+                    "RUN mkdir -p /home/runner /run/gitrun"
+                    " && printf 'runner:x:1001:1001:runner:/home/runner:/usr/sbin/nologin\\n' >> /etc/passwd"\n                    " && printf 'runner:x:1001:\\n' >> /etc/group"
+                    " && chown -R runner:runner /home/runner"\n                    " && install -o root -g root -m 0444 /tmp/gsr-policy.env /run/gitrun/gsr-policy.env"
                     " && chown -R runner:runner /home/runner"
                     " && chown root:root /run/gitrun /run/gitrun/gsr-policy.env"
                     " && chmod 0755 /run/gitrun"

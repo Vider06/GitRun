@@ -1297,9 +1297,15 @@ case "$cmd" in
       inspect-internal:rootid) printf '256\n' ;;
       qgroup:show)
         case " $* " in
-          *" -r "*) printf '1/%s 0 0 %s\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_BYTES" ;;
-          *) [ "$GITRUN_TEST_FAIL" = btrfs-collision ] && printf '1/%s 0 0 0\n' "$GITRUN_TEST_QGROUP_ID"; exit 0 ;;
+          *" -r "*) printf '1/%s 0 0 %s\\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_BYTES" ;;
+          *)
+            case "$GITRUN_TEST_FAIL" in
+              btrfs-collision|btrfs-orphaned-qgroup|btrfs-destroy)
+                printf '1/%s 0 0 0\\n' "$GITRUN_TEST_QGROUP_ID" ;;
+            esac
+            exit 0 ;;
         esac ;;
+      qgroup:destroy) [ "$GITRUN_TEST_FAIL" = btrfs-destroy ] && exit 43; exit 0 ;;
       qgroup:limit) [ "$GITRUN_TEST_FAIL" = btrfs-limit ] && exit 42; exit 0 ;;
       *) exit 0 ;;
     esac ;;
@@ -1366,8 +1372,46 @@ esac
         std::env::set_var("GITRUN_TEST_FILESYSTEM", "btrfs");
         let btrfs_home = provision(Backend::Btrfs, &btrfs_root, "runner-1", "1m").unwrap();
         assert!(btrfs_home.is_dir());
+        std::env::set_var("GITRUN_TEST_FAIL", "btrfs-orphaned-qgroup");
         cleanup(Backend::Btrfs, &btrfs_home).unwrap();
         assert!(!btrfs_home.exists());
+        std::env::remove_var("GITRUN_TEST_FAIL");
+
+        let xfs_metadata_root = harness_root.join("xfs-metadata-only");
+        std::fs::create_dir(&xfs_metadata_root).unwrap();
+        std::env::set_var("GITRUN_TEST_FILESYSTEM", "xfs");
+        let project_id = qgroup_id("runner-1");
+        std::fs::write(
+            &projects_path,
+            format!("{project_id}:{}\\n", xfs_metadata_root.join("runner-1").display()),
+        )
+        .unwrap();
+        std::fs::write(&projid_path, format!("gitrun-{project_id}:{project_id}\\n")).unwrap();
+        let removed = cleanup_orphans(&xfs_metadata_root, &HashSet::new()).unwrap();
+        assert_eq!(removed, 1);
+        assert!(std::fs::read_to_string(&projects_path).unwrap().is_empty());
+        assert!(std::fs::read_to_string(&projid_path).unwrap().is_empty());
+
+        let btrfs_metadata_root = harness_root.join("btrfs-metadata-only");
+        std::fs::create_dir(&btrfs_metadata_root).unwrap();
+        std::env::set_var("GITRUN_TEST_FILESYSTEM", "btrfs");
+        append_registry(
+            &btrfs_qgroup_registry_path(&btrfs_metadata_root),
+            &btrfs_qgroup_registry_entry("runner-1"),
+        )
+        .unwrap();
+        std::env::set_var("GITRUN_TEST_FAIL", "btrfs-destroy");
+        assert!(cleanup_orphans(&btrfs_metadata_root, &HashSet::new()).is_err());
+        assert!(read_registry(&btrfs_qgroup_registry_path(&btrfs_metadata_root))
+            .unwrap()
+            .contains("runner-1"));
+        std::env::set_var("GITRUN_TEST_FAIL", "btrfs-orphaned-qgroup");
+        let removed = cleanup_orphans(&btrfs_metadata_root, &HashSet::new()).unwrap();
+        assert_eq!(removed, 1);
+        assert!(read_registry(&btrfs_qgroup_registry_path(&btrfs_metadata_root))
+            .unwrap()
+            .is_empty());
+        std::env::remove_var("GITRUN_TEST_FAIL");
 
         let rollback_root = harness_root.join("rollback-root");
         std::fs::create_dir(&rollback_root).unwrap();

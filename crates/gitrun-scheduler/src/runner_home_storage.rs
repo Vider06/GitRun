@@ -388,6 +388,7 @@ fn with_registry_lock<T>(operation: impl FnOnce() -> Result<T, String>) -> Resul
         std::fs::create_dir_all("/run/lock").map_err(|error| error.to_string())?;
         let lock = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open("/run/lock/gitrun-xfs-project-registry.lock")

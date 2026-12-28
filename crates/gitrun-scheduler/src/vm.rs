@@ -675,7 +675,7 @@ fn managed_disk_directory() -> Result<PathBuf> {
     managed_disk_directory_at(Path::new(&home))
 }
 
-#[cfg(all(not(any(kani, verus)), unix))]
+#[cfg(all(test, not(any(kani, verus)), unix))]
 fn managed_disk_path_at(config: &VmConfig, extension: &str, home: &Path) -> Result<PathBuf> {
     let safe_name = config
         .name

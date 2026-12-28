@@ -2493,7 +2493,7 @@ fn expected_container<'a>(
     Ok(container)
 }
 
-#[cfg(not(any(kani, verus)))]
+#[cfg(all(test, not(any(kani, verus))))]
 fn expected_container_id<'a>(
     inventory: &'a [docker::ManagedContainer],
     name: &str,
@@ -2854,7 +2854,7 @@ fn load_dock_target_jobs(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let mut file = match options.open(&path) {
+    let file = match options.open(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {

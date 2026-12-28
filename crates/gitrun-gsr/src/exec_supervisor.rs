@@ -121,7 +121,6 @@ mod linux {
     use std::os::fd::RawFd;
 
     const RUNNER_USER: &str = "runner";
-    const RUNNER_SCRIPT: &str = "/home/runner/actions-runner/run.sh";
 
     // libc exposes ptrace's request parameter as c_uint on GNU Linux and
     // c_int on musl Linux. Keep the request constants ABI-matched per target.
@@ -1780,6 +1779,44 @@ mod linux {
     }
 }
 
+#[cfg(test)]
+mod command_validation_tests {
+    use super::{run_supervisor_command, SupervisorError};
+    use gitrun_core::{CommandPolicy, PatternList};
+    use std::path::Path;
+
+    fn empty_policy() -> CommandPolicy {
+        CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::default(),
+        }
+    }
+
+    #[test]
+    fn supervised_command_rejects_nul_bytes_before_forking() {
+        let arguments = vec!["valid".to_owned(), "invalid\0argument".to_owned()];
+        let result = run_supervisor_command(
+            Path::new("/run/gitrun/gsr-events.jsonl"),
+            &empty_policy(),
+            "/usr/bin/printf",
+            &arguments,
+        );
+        assert!(matches!(result, Err(SupervisorError::Ptrace("invalid supervised command arguments"))));
+    }
+
+    #[test]
+    fn supervised_command_rejects_an_empty_executable() {
+        let result = run_supervisor_command(
+            Path::new("/run/gitrun/gsr-events.jsonl"),
+            &empty_policy(),
+            "",
+            &[],
+        );
+        assert!(matches!(result, Err(SupervisorError::Ptrace("invalid supervised command arguments"))));
+    }
+}
+
 #[cfg(not(any(kani, verus)))]
 pub fn run_supervisor(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
     run_supervisor_command(events_path, policy, "/home/runner/actions-runner/run.sh", &[])
@@ -1794,15 +1831,23 @@ pub fn run_supervisor_command(
     executable: &str,
     arguments: &[String],
 ) -> Result<i32, SupervisorError> {
-    if executable.is_empty() || executable.as_bytes().contains(&0)
+    if executable.is_empty()
+        || executable.as_bytes().contains(&0)
         || arguments.iter().any(|argument| argument.as_bytes().contains(&0))
     {
-        return Err(SupervisorError::Ptrace("invalid supervised command arguments"));
+        return Err(SupervisorError::Ptrace(
+            "invalid supervised command arguments",
+        ));
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    { linux::run(events_path, policy, executable, arguments) }
+    {
+        linux::run(events_path, policy, executable, arguments)
+    }
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    { let _ = (events_path, policy, executable, arguments); Err(SupervisorError::UnsupportedPlatform) }
+    {
+        let _ = (events_path, policy, executable, arguments);
+        Err(SupervisorError::UnsupportedPlatform)
+    }
 }
 
 #[cfg(kani)]

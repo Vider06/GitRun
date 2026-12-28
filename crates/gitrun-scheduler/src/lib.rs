@@ -2575,7 +2575,7 @@ fn remove_if_still_idle(
         if expected_runner_id.is_some() {
             return Ok(false);
         }
-        docker::remove_container(expected_id)?;
+        docker::remove_container_on(host, expected_id)?;
         return Ok(true);
     };
 

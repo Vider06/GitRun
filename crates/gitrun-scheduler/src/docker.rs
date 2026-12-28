@@ -346,6 +346,32 @@ fn run_checked_on(host: &DockerHost, args: &[&str]) -> Result<String> {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn ensure_runner_container_absent(host: &DockerHost, name: &str) -> Result<()> {
+    let filter = format!("name=^/{name}$");
+    let list = || {
+        run_checked_on(host, &["ps", "--all", "--quiet", "--filter", &filter])
+    };
+    let before = list()?;
+    if before.lines().all(|line| line.trim().is_empty()) {
+        return Ok(());
+    }
+
+    // A timed-out runner creation may still have created the container.
+    // Remove it explicitly, then confirm absence before deleting its bind
+    // mounted quota-backed home. Any uncertainty leaves the home intact.
+    let removal = run_checked_on(host, &["rm", "--force", name]);
+    let after = list()?;
+    if after.lines().any(|line| !line.trim().is_empty()) {
+        return Err(DockerError::Command(format!(
+            "runner container {name} still exists after failed creation; preserving its runner home (remove result: {})",
+            removal.err().map(|error| error.to_string()).unwrap_or_else(|| "success".into())
+        )));
+    }
+    Ok(())
+}
+
+
+#[cfg(not(any(kani, verus)))]
 fn run_checked_on_with_env(
     host: &DockerHost,
     args: &[&str],
@@ -2726,6 +2752,11 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     };
     if let Err(error) = docker_result {
         if let Some(path) = runner_home_path.as_ref() {
+            if let Err(absence_error) = ensure_runner_container_absent(host, spec.name) {
+                return Err(DockerError::Command(format!(
+                    "{error}; {absence_error}; runner-home storage was retained for safe reconciliation"
+                )));
+            }
             let backend = match spec.home_backend {
                 RunnerHomeBackend::Xfs => crate::runner_home_storage::Backend::Xfs,
                 RunnerHomeBackend::Btrfs => crate::runner_home_storage::Backend::Btrfs,

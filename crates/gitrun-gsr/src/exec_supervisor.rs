@@ -785,9 +785,7 @@ mod linux {
                 .iter()
                 .copied()
                 .filter(|pid| {
-                    *pid != target
-                        && !covered.contains(pid)
-                        && !vfork_blocked_parents.contains(pid)
+                    *pid != target && !covered.contains(pid) && !vfork_blocked_parents.contains(pid)
                 })
                 .collect();
             if pending.is_empty() {
@@ -1765,15 +1763,14 @@ mod linux {
             assert_ne!(stop_target, -1, "could not stop target tracee");
             assert!(is_stopped(wait_for_initial_stop(child).unwrap()));
 
-            let mut frozen =
-                freeze_tracees(
-                    child,
-                    &mut tracees,
-                    &mut deferred,
-                    &mut HashSet::new(),
-                    &event_path,
-                )
-                .unwrap();
+            let mut frozen = freeze_tracees(
+                child,
+                &mut tracees,
+                &mut deferred,
+                &mut HashSet::new(),
+                &event_path,
+            )
+            .unwrap();
             let before = unsafe { (*counter).load(Ordering::Relaxed) };
             std::thread::sleep(Duration::from_millis(25));
             let during = unsafe { (*counter).load(Ordering::Relaxed) };

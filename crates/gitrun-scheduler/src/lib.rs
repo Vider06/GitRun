@@ -124,14 +124,6 @@ pub fn run() {
         }
     }
 
-    match docker::cleanup_orphaned_runner_homes_on(&docker::DockerHost::Local) {
-        Ok(0) => {}
-        Ok(removed) => eprintln!(
-            "gitrun-autoscaler: cleaned {removed} orphaned quota-backed runner-home directories"
-        ),
-        Err(error) => eprintln!("gitrun-autoscaler: runner-home orphan cleanup deferred: {error}"),
-    }
-
     let client = match build_github_client(&config) {
         Ok(client) => Arc::new(client),
         Err(error) => {
@@ -186,6 +178,17 @@ pub fn run() {
             std::process::exit(2);
         }
     };
+
+    // Destructive orphan cleanup must run only after this process owns the
+    // scheduler lifecycle lock. A rejected second instance must never sweep
+    // runner homes that the active instance may still be provisioning.
+    match docker::cleanup_orphaned_runner_homes_on(&docker::DockerHost::Local) {
+        Ok(0) => {}
+        Ok(removed) => eprintln!(
+            "gitrun-autoscaler: cleaned {removed} orphaned quota-backed runner-home directories"
+        ),
+        Err(error) => eprintln!("gitrun-autoscaler: runner-home orphan cleanup deferred: {error}"),
+    }
 
     // Only start background workers after every fatal startup check has passed
     // and this process owns the singleton PID file. Otherwise GTUU/GSR/API could
@@ -2299,7 +2302,28 @@ fn execute(
             let route_labels = prior
                 .and_then(|container| container.workload_routing_id.as_deref())
                 .map(|workload_id| vec![format!("gitrun-job-{workload_id}")]);
-            let job_labels = route_labels.as_deref().unwrap_or(&[]);
+            // Reuse the runner's authoritative GitHub labels when the runner
+            // is not bound to a Kitty workload family. These labels are the
+            // selectors used by Logic Containers, so recreation resolves the
+            // same specialized backend/image instead of silently using the
+            // generic local default.
+            let prior_runner_labels = if route_labels.is_none() {
+                client
+                    .list_runners(repo)?
+                    .into_iter()
+                    .find(|runner| runner.name == *name)
+                    .map(|runner| {
+                        runner
+                            .labels
+                            .into_iter()
+                            .map(|label| label.name)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let job_labels = route_labels.unwrap_or(prior_runner_labels);
             let prewarm_workload_id =
                 prior.and_then(|container| container.prewarm_workload_id.as_deref());
             let prewarm_target_epoch = prior.and_then(|container| container.prewarm_target_epoch);
@@ -3221,23 +3245,120 @@ fn escape_console_log_field(value: &str) -> String {
 
 #[cfg(not(any(kani, verus)))]
 fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
+    fn mapping_entry(line: &str) -> Option<(String, String)> {
+        let mut quote = None;
+        let mut escaped = false;
+        let mut end = line.len();
+        for (index, ch) in line.char_indices() {
+            if let Some(active) = quote {
+                if active == '"' && ch == '\\\\' && !escaped {
+                    escaped = true;
+                    continue;
+                }
+                if ch == active && !escaped {
+                    if active == '\'' && line[index + ch.len_utf8()..].starts_with('\'') {
+                        escaped = false;
+                        continue;
+                    }
+                    quote = None;
+                }
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                '#' if index == 0 || line[..index].ends_with(char::is_whitespace) => {
+                    end = index;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let uncommented = line[..end].trim();
+        if uncommented.is_empty() || uncommented.starts_with('-') {
+            return None;
+        }
+
+        quote = None;
+        escaped = false;
+        let mut separator = None;
+        for (index, ch) in uncommented.char_indices() {
+            if let Some(active) = quote {
+                if active == '"' && ch == '\\\\' && !escaped {
+                    escaped = true;
+                    continue;
+                }
+                if ch == active && !escaped {
+                    if active == '\'' && uncommented[index + ch.len_utf8()..].starts_with('\'') {
+                        escaped = false;
+                        continue;
+                    }
+                    quote = None;
+                }
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                ':' if uncommented[index + ch.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace) =>
+                {
+                    separator = Some(index);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let separator = separator?;
+        let raw_key = uncommented[..separator].trim();
+        if raw_key.is_empty() {
+            return None;
+        }
+        let key = if raw_key.starts_with('\'') && raw_key.ends_with('\'') && raw_key.len() >= 2 {
+            raw_key[1..raw_key.len() - 1].replace("\'\'", "\'")
+        } else if raw_key.starts_with('"') && raw_key.ends_with('"') && raw_key.len() >= 2 {
+            serde_json::from_str::<String>(raw_key).ok()?
+        } else {
+            raw_key.to_owned()
+        };
+        Some((key, uncommented[separator + 1..].trim().to_owned()))
+    }
+
     let mut jobs = std::collections::HashSet::new();
-    let mut in_jobs = false;
+    let mut jobs_indent = None;
+    let mut job_entry_indent = None;
     for raw_line in content.lines() {
-        let indent = raw_line.chars().take_while(|c| c.is_whitespace()).count();
-        let line = raw_line.trim_start();
-        if line == "jobs:" {
-            in_jobs = true;
+        let indent = raw_line.chars().take_while(|ch| *ch == ' ').count();
+        let line = raw_line.trim_start_matches(' ');
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if in_jobs && !line.is_empty() && indent == 0 && !line.starts_with('#') {
-            break;
-        }
-        if in_jobs && indent == 2 && line.ends_with(':') && !line.starts_with('#') {
-            let job = line[..line.len() - 1].trim();
-            if !job.is_empty() {
-                jobs.insert(job.to_owned());
+        let Some((key, value)) = mapping_entry(line) else {
+            if jobs_indent.is_some_and(|base| indent <= base) {
+                jobs_indent = None;
+                job_entry_indent = None;
             }
+            continue;
+        };
+
+        if jobs_indent.is_none() {
+            if key == "jobs" && value.is_empty() {
+                jobs_indent = Some(indent);
+            }
+            continue;
+        }
+
+        let base = jobs_indent.expect("jobs indentation was set");
+        if indent <= base {
+            jobs_indent = None;
+            job_entry_indent = None;
+            continue;
+        }
+        let entry_indent = *job_entry_indent.get_or_insert(indent);
+        if indent == entry_indent && !key.is_empty() {
+            jobs.insert(key);
         }
     }
     jobs
@@ -4943,6 +5064,51 @@ mod verus_verification {
                     },
         {
         }
+    }
+}
+
+#[cfg(test)]
+mod workflow_job_ids_regression_tests {
+    use super::workflow_job_ids;
+
+    #[test]
+    fn accepts_deeper_indentation_quoted_keys_and_trailing_comments() {
+        let workflow = r#"
+name: routing metadata
+jobs: # workflow job mapping
+    build:
+      runs-on: [self-hosted, Linux]
+      strategy:
+        matrix:
+          os: [linux, windows]
+    "cache:runner": # quoted key with a colon
+      runs-on: [self-hosted, custom-sdk]
+    'quoted''job': # YAML single-quoted key escaping
+      steps: []
+"#;
+        let jobs = workflow_job_ids(workflow);
+        assert!(jobs.contains("build"));
+        assert!(jobs.contains("cache:runner"));
+        assert!(jobs.contains("quoted'job"));
+        assert_eq!(jobs.len(), 3);
+    }
+
+    #[test]
+    fn does_not_treat_nested_job_mapping_keys_as_jobs() {
+        let workflow = r#"
+jobs:
+  build:
+    strategy:
+      matrix:
+        test:
+          runs-on: ubuntu-latest
+  deploy:
+    runs-on: ubuntu-latest
+"#;
+        let jobs = workflow_job_ids(workflow);
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.contains("build"));
+        assert!(jobs.contains("deploy"));
     }
 }
 

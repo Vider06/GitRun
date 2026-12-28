@@ -39,7 +39,7 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
 
     let repository = std::env::var("GITRUN_REPOSITORY").unwrap_or_else(|_| "Vider06/GitRun".into());
 
-    let manifest = match resolve_startup_update(&repository, &current_version) {
+    let binary_manifest = match resolve_startup_update(&repository, &current_version) {
         Ok(Some(resolved)) => {
             report.target_version = Some(resolved.manifest.version.clone());
             Some(resolved.manifest)
@@ -51,10 +51,7 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
         }
     };
 
-    let mut runner_image = config.runner_image.clone();
-    let mut runner_image_ready = true;
-
-    if let Some(manifest) = manifest.as_ref() {
+    if let Some(manifest) = binary_manifest.as_ref() {
         match update_gitrun_from_manifest(&config, manifest, &current_version) {
             Ok(updated) => {
                 report.gitrun_updated = updated;
@@ -64,8 +61,31 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
             }
             Err(error) => report.gitrun_update_error = Some(error.to_string()),
         }
+    }
 
-        if let Some(image) = &manifest.runner_image {
+    // Image reconciliation is independent from binary upgrade selection. The
+    // policy resolver deliberately considers the newest signed release even
+    // when select_releases correctly finds no newer binary to install.
+    let image_policy = gitrun_updater::state::read_settings()
+        .map_err(|error| std::io::Error::other(format!("unable to read shared updater policy: {error}")))?;
+    let target = target_triple_for_gitrun()?;
+    let image_update = match gitrun_updater::resolve_policy_runner_image_for_target(
+        &repository,
+        update_policy_from_choice(image_policy.policy),
+        &target,
+    ) {
+        Ok(Some(image)) => Some(image),
+        Ok(None) => binary_manifest.as_ref().and_then(|manifest| manifest.runner_image.clone()),
+        Err(error) => {
+            report.runner_image_error = Some(error.to_string());
+            None
+        }
+    };
+
+    let mut runner_image = config.runner_image.clone();
+    let mut runner_image_ready = report.runner_image_error.is_none();
+
+    if let Some(image) = image_update.as_ref() {
             if image.reference.contains('/') {
                 // Registry-qualified images retain signed-manifest and digest verification.
                 match digest_qualified_runner_image(image) {
@@ -109,7 +129,6 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
                     }
                 }
             }
-        }
     }
 
     if !runner_image_ready {

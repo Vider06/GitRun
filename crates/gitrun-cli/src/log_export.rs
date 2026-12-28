@@ -815,19 +815,19 @@ mod tests {
 
     #[test]
     fn protocol_line_reader_accepts_crlf_and_rejects_oversized_or_invalid_utf8() {
-        let mut valid = stream_with_bytes(b"READY\\r\\n");
+        let mut valid = stream_with_bytes(b"READY\r\n");
         assert_eq!(read_line(&mut valid, 5).unwrap(), "READY");
 
-        let mut oversized = stream_with_bytes(b"ABCD\\n");
+        let mut oversized = stream_with_bytes(b"ABCD\n");
         assert!(read_line(&mut oversized, 3).is_err());
 
-        let mut invalid_utf8 = stream_with_bytes(b"\\xff\\n");
+        let mut invalid_utf8 = stream_with_bytes(b"\xff\n");
         assert!(read_line(&mut invalid_utf8, 8).is_err());
     }
 
     #[test]
     fn payload_reader_enforces_header_and_size_before_allocating() {
-        let mut invalid_header = stream_with_bytes(b"DATA 3\\n");
+        let mut invalid_header = stream_with_bytes(b"DATA 3\n");
         assert!(read_payload(&mut invalid_header, "DATA 3").is_err());
 
         let mut invalid_length = stream_with_bytes(b"unused");

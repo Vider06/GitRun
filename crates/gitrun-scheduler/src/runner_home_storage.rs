@@ -820,7 +820,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(registry).unwrap(),
-            "123:/srv/gitrun/runner-1\\n"
+            "123:/srv/gitrun/runner-1\n"
         );
     }
 
@@ -828,13 +828,13 @@ mod tests {
     fn registry_append_rejects_key_collisions_without_overwriting() {
         let temp = TestDir::new("registry-key-collision");
         let registry = temp.path().join("projects");
-        std::fs::write(&registry, "123:/srv/gitrun/runner-1\\n").unwrap();
+        std::fs::write(&registry, "123:/srv/gitrun/runner-1\n").unwrap();
 
         let error = append_registry(&registry, "123:/srv/gitrun/runner-2").unwrap_err();
         assert!(error.contains("registry collision"));
         assert_eq!(
             std::fs::read_to_string(registry).unwrap(),
-            "123:/srv/gitrun/runner-1\\n"
+            "123:/srv/gitrun/runner-1\n"
         );
     }
 
@@ -842,13 +842,13 @@ mod tests {
     fn registry_append_rejects_value_collisions_across_different_keys() {
         let temp = TestDir::new("registry-value-collision");
         let registry = temp.path().join("projid");
-        std::fs::write(&registry, "gitrun-123:123\\n").unwrap();
+        std::fs::write(&registry, "gitrun-123:123\n").unwrap();
 
         let error = append_registry(&registry, "gitrun-456:123").unwrap_err();
         assert!(error.contains("value collision"));
         assert_eq!(
             std::fs::read_to_string(registry).unwrap(),
-            "gitrun-123:123\\n"
+            "gitrun-123:123\n"
         );
     }
 
@@ -858,7 +858,7 @@ mod tests {
         let registry = temp.path().join("projects");
         std::fs::write(
             &registry,
-            "123:/srv/gitrun/runner-1\\n1234:/srv/gitrun/runner-2\\n456:/srv/gitrun/runner-3\\n",
+            "123:/srv/gitrun/runner-1\n1234:/srv/gitrun/runner-2\n456:/srv/gitrun/runner-3\n",
         )
         .unwrap();
 
@@ -866,7 +866,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(registry).unwrap(),
-            "1234:/srv/gitrun/runner-2\\n456:/srv/gitrun/runner-3\\n"
+            "1234:/srv/gitrun/runner-2\n456:/srv/gitrun/runner-3\n"
         );
     }
 

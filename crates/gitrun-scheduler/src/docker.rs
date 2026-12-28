@@ -56,6 +56,11 @@ const DOCKER_OUTPUT_TRUNCATION_MARKER: &[u8] = b"\n[Docker output truncated at 8
 // A restart must always create a fresh container and obtain a fresh registration token.
 const RUNNER_RESTART_POLICY: &str = "no";
 
+#[cfg(not(any(kani, verus)))]
+fn append_runner_restart_policy(args: &mut Vec<String>) {
+    args.extend(["--restart".into(), RUNNER_RESTART_POLICY.into()]);
+}
+
 // Docker export archive members are normally root-relative (for example
 // `proc/mounts`), but tar implementations and archive producers can also
 // emit a leading `./`. Keep both spellings excluded: using only `./proc`
@@ -1465,7 +1470,7 @@ fn control_volume_mount_argument(container_name: &str) -> String {
 /// Create and secure the dedicated control volume before the runner is started.
 /// Docker's default empty-volume mode is not the private mode required by the
 /// runner entrypoint, so relying on Docker's implicit volume creation causes
-/// the container to fail closed and enter a restart loop.
+/// the container to fail closed during bootstrap.
 #[cfg(target_os = "linux")]
 #[cfg(not(any(kani, verus)))]
 fn prepare_control_volume(host: &DockerHost, container_name: &str) -> Result<()> {
@@ -2486,11 +2491,10 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         spec.cpus.into(),
         "--memory".into(),
         spec.memory.into(),
-        // Runner home contains workload-writable registration scripts and state.
-        // Never let Docker replay PID 1 with the original bootstrap credential.
-        "--restart".into(),
-        RUNNER_RESTART_POLICY.into(),
     ]);
+    // Runner home contains workload-writable registration scripts and state.
+    // Never let Docker replay PID 1 with the original bootstrap credential.
+    append_runner_restart_policy(&mut args);
 
     if let Some(job_name) = spec.workflow_job_name {
         args.extend(["--label".into(), format!("gitrun.workflow_job={job_name}")]);
@@ -3670,9 +3674,10 @@ mod tests {
 
     #[test]
     fn runner_restart_policy_is_always_disabled_for_persistent_and_ephemeral_runners() {
-        // Runner containers retain a startup registration token in their Docker
-        // environment. Automatic restart could execute workload-modified files.
-        assert_eq!(RUNNER_RESTART_POLICY, "no");
+        // Assert the exact arguments consumed by create_runner_on.
+        let mut args = Vec::new();
+        append_runner_restart_policy(&mut args);
+        assert_eq!(args, ["--restart", "no"]);
     }
 
     #[test]

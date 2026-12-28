@@ -10,10 +10,30 @@ LEGACY_TAG = "v1.8.23"
 APPROVED_COMMIT = "".join(("7dd195d9853d3975", "4fd9ec8df67f8cde", "c52ff98d"))
 
 
+def git_environment():
+    environment = os.environ.copy()
+    for name in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_QUARANTINE_PATH",
+        "GIT_REPLACE_REF_BASE",
+    ):
+        environment.pop(name, None)
+    return environment
+
+
 def git(*args, cwd=None, capture=False):
     result = subprocess.run(
         ["git", *args],
         cwd=cwd,
+        env=git_environment(),
         check=True,
         text=True,
         stdout=subprocess.PIPE if capture else None,
@@ -33,7 +53,11 @@ def main():
             "Legacy checkout destination already exists: " + str(destination)
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "--quiet", str(destination)], check=True)
+    subprocess.run(
+        ["git", "init", "--quiet", str(destination)],
+        env=git_environment(),
+        check=True,
+    )
     git(
         "remote",
         "add",

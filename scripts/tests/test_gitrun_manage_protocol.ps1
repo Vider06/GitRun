@@ -95,8 +95,17 @@ if ($sourceText -match [regex]::Escape("'ExitOnForwardFailure=no'")) {
 if ($sourceText -notmatch 'SSH management session failed with exit code') {
     throw 'The SSH wrapper does not abort when the forwarding session exits unsuccessfully.'
 }
-if ($sourceText -notmatch 'rm -f -- {0}') {
+$cleanupMarker = '# The remote EXIT trap handles normal sessions.'
+$cleanupStart = $sourceText.IndexOf($cleanupMarker, [System.StringComparison]::Ordinal)
+if ($cleanupStart -lt 0) {
+    throw 'The SSH wrapper has no explicit startup-failure cleanup section.'
+}
+$cleanupSection = $sourceText.Substring($cleanupStart)
+if ($cleanupSection -notmatch '\$cleanupInfo\.Arguments = .*?rm -f -- \{0\}') {
     throw 'The SSH wrapper does not clean up the private token file after startup failure.'
+}
+if ($sourceText -match 'sleep 600;\s*rm -f --') {
+    throw 'The token file is still deleted by an elapsed-time timer before first use.'
 }
 
 Write-Output 'GitRun PowerShell protocol regression tests passed (byte cap, absolute deadline, CRLF).'

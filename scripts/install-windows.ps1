@@ -112,6 +112,27 @@ if (-not (Test-Path $ComposeFile)) {
 
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 
+function New-RestrictedFileSystemSecurity {
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $security = New-Object System.Security.AccessControl.FileSecurity
+    $security.SetAccessRuleProtection($true, $false)
+    $principals = @(
+        $identity.User,
+        [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+        [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    )
+    foreach ($principal in $principals) {
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $principal,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$security.AddAccessRule($rule)
+    }
+    $security.SetOwner($identity.User)
+    return $security
+}
+
 function Set-RestrictedFileSystemAcl {
     param(
         [Parameter(Mandatory = $true)]
@@ -247,18 +268,30 @@ try {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $tempEnv = Join-Path $ConfigDir (".gitrun.env.{0}.tmp" -f ([guid]::NewGuid().ToString("N")))
     try {
-        # Create an empty file first, apply a protected DACL, and only then
-        # write the token. The temporary file is in ConfigDir, so replacement
-        # of EnvFile retains this already-restricted file security descriptor.
-        $tempHandle = [System.IO.File]::Open(
+        # Create the file with its protected DACL atomically. No untrusted
+        # account can open an inherited-permission handle between creation
+        # and ACL hardening, and no token bytes are written before protection.
+        $tempSecurity = New-RestrictedFileSystemSecurity
+        $tempHandle = [System.IO.FileStream]::new(
             $tempEnv,
             [System.IO.FileMode]::CreateNew,
-            [System.IO.FileAccess]::Write,
-            [System.IO.FileShare]::None
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            [System.IO.FileShare]::None,
+            4096,
+            [System.IO.FileOptions]::None,
+            $tempSecurity
         )
-        $tempHandle.Dispose()
-        Set-RestrictedFileSystemAcl -Path $tempEnv
-        [System.IO.File]::WriteAllLines($tempEnv, [string[]]$updatedLines, $utf8NoBom)
+        try {
+            $writer = New-Object System.IO.StreamWriter($tempHandle, $utf8NoBom)
+            try {
+                foreach ($line in $updatedLines) { $writer.WriteLine($line) }
+            }
+            finally { $writer.Dispose() }
+        }
+        catch {
+            $tempHandle.Dispose()
+            throw
+        }
         Move-Item -LiteralPath $tempEnv -Destination $EnvFile -Force
     }
     finally {

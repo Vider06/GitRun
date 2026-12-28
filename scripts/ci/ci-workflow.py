@@ -690,6 +690,17 @@ def security_regression():
             ],
         ),
         (
+            "GTUU startup persisted release-policy regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "gtuu_startup::startup_update_policy_tests",
+            ],
+        ),
+        (
             "Scheduler DockRegistry regression tests",
             [
                 "cargo",

@@ -39,11 +39,12 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
 
     let repository = std::env::var("GITRUN_REPOSITORY").unwrap_or_else(|_| "Vider06/GitRun".into());
 
-    let manifest = match gitrun_updater::latest_manifest(&repository) {
-        Ok(manifest) => {
-            report.target_version = Some(manifest.version.clone());
-            Some(manifest)
+    let manifest = match resolve_startup_update(&repository, &current_version) {
+        Ok(Some(resolved)) => {
+            report.target_version = Some(resolved.manifest.version.clone());
+            Some(resolved.manifest)
         }
+        Ok(None) => None,
         Err(error) => {
             report.gitrun_update_error = Some(error.to_string());
             None
@@ -195,6 +196,41 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
     Ok(report)
 }
 
+fn update_policy_from_choice(
+    choice: gitrun_updater::state::UpdatePolicyChoice,
+) -> gitrun_updater::UpdatePolicy {
+    match choice {
+        gitrun_updater::state::UpdatePolicyChoice::SecurityOnly => {
+            gitrun_updater::UpdatePolicy::SecurityOnly
+        }
+        gitrun_updater::state::UpdatePolicyChoice::SecurityFull => {
+            gitrun_updater::UpdatePolicy::SecurityFull
+        }
+        gitrun_updater::state::UpdatePolicyChoice::SecurityFullPre => {
+            gitrun_updater::UpdatePolicy::SecurityFullPre
+        }
+    }
+}
+
+/// Resolve startup self-updates through the same persisted policy and signed
+/// release metadata path used by the CLI and management interfaces.
+fn resolve_startup_update(
+    repository: &str,
+    current_version: &str,
+) -> Result<Option<gitrun_updater::PolicyUpdate>, Box<dyn std::error::Error>> {
+    let settings = gitrun_updater::state::read_settings().map_err(|error| {
+        std::io::Error::other(format!("unable to read shared updater policy: {error}"))
+    })?;
+    let policy = update_policy_from_choice(settings.policy);
+    let target = target_triple_for_gitrun()?;
+    Ok(gitrun_updater::resolve_policy_update_for_target(
+        repository,
+        current_version,
+        policy,
+        &target,
+    )?)
+}
+
 /// Return the only registry reference that may be used after signed metadata
 /// has been accepted. Never reconcile using the mutable tag from the manifest.
 fn digest_qualified_runner_image(
@@ -207,6 +243,29 @@ fn digest_qualified_runner_image(
     }
     pinned.validate()?;
     Ok(pinned)
+}
+
+#[cfg(test)]
+mod startup_update_policy_tests {
+    use super::update_policy_from_choice;
+    use gitrun_updater::{state::UpdatePolicyChoice, ReleaseType, UpdatePolicy};
+
+    #[test]
+    fn startup_uses_the_persisted_release_policy() {
+        let security_only = update_policy_from_choice(UpdatePolicyChoice::SecurityOnly);
+        assert_eq!(security_only, UpdatePolicy::SecurityOnly);
+        assert!(security_only.accepts_release_type(ReleaseType::Security));
+        assert!(!security_only.accepts_release_type(ReleaseType::Full));
+        assert!(!security_only.accepts_release_type(ReleaseType::Pre));
+
+        let security_full = update_policy_from_choice(UpdatePolicyChoice::SecurityFull);
+        assert_eq!(security_full, UpdatePolicy::SecurityFull);
+        assert!(security_full.accepts_release_type(ReleaseType::Full));
+
+        let security_full_pre = update_policy_from_choice(UpdatePolicyChoice::SecurityFullPre);
+        assert_eq!(security_full_pre, UpdatePolicy::SecurityFullPre);
+        assert!(security_full_pre.accepts_release_type(ReleaseType::Pre));
+    }
 }
 
 #[cfg(test)]

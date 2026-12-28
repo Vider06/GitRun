@@ -284,20 +284,19 @@ impl VaultTransactionLock {
         // Root may create the lock before a desktop-user-owned vault is
         // reopened by that user. Keep the lock inode owned by the vault
         // directory owner so subsequent non-root transactions can reopen it.
-        if metadata.uid() != directory_metadata.uid() {
-            if unsafe { libc::geteuid() } != 0
+        if metadata.uid() != directory_metadata.uid()
+            && (unsafe { libc::geteuid() } != 0
                 || unsafe {
                     libc::fchown(
                         file.as_raw_fd(),
                         directory_metadata.uid(),
                         directory_metadata.gid(),
                     )
-                } != 0
-            {
-                return Err(VaultError::UnsafePath(
-                    "vault transaction lock is not owned by the vault directory owner".into(),
-                ));
-            }
+                } != 0)
+        {
+            return Err(VaultError::UnsafePath(
+                "vault transaction lock is not owned by the vault directory owner".into(),
+            ));
         }
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         let metadata = file.metadata()?;

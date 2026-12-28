@@ -834,7 +834,7 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             let projects_contents = read_registry(&projects)?;
             let project_ids_contents = read_registry(&project_ids)?;
             let id_string = id.to_string();
-            let expected_project_line = format!("{id}:{canonical}");
+            let expected_project_line = format!("{id}:{}", canonical.display());
             let expected_project_id_line = format!("{project}:{id}");
             let project_entry = projects_contents.lines().find(|line| {
                 line.split_once(':')

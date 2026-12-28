@@ -1837,7 +1837,6 @@ mod linux {
     }
 }
 
-
 #[cfg(not(any(kani, verus)))]
 pub fn run_supervisor(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
     run_supervisor_command(
@@ -1946,7 +1945,6 @@ fn main() {}
 
 #[cfg(verus)]
 fn main() {}
-
 
 #[cfg(test)]
 mod command_validation_tests {
@@ -2114,4 +2112,3 @@ mod command_validation_tests {
         std::fs::remove_dir_all(&directory).expect("remove isolated test directory");
     }
 }
-

@@ -4789,10 +4789,12 @@ mod tests {
 #[cfg(test)]
 #[cfg(not(any(kani, verus)))]
 mod main_json_library_tests {
-    use super::{
-        json_backup_candidate, refresh_json_backups, refresh_json_backups_protected,
+    use super::{json_backup_candidate, refresh_json_backups, refresh_json_backups_protected};
+    use std::{
+        fs,
+        path::Path,
+        time::{SystemTime, UNIX_EPOCH},
     };
-    use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
 
     #[test]
     fn local_json_backup_candidates_exclude_generated_state() {

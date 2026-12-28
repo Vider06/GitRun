@@ -5146,6 +5146,26 @@ mod mount_runtime_tests {
             .expect("verify target no longer mounted")
             .is_none());
 
+        let leftover_cleanup_mount = Command::new("docker")
+            .args([
+                "exec",
+                name.as_str(),
+                "sh",
+                "-c",
+                "find /run -maxdepth 1 -name '.gitrun-unmount-*' -print -quit",
+            ])
+            .output()
+            .expect("inspect helper-owned unmount staging locations");
+        assert!(
+            leftover_cleanup_mount.status.success(),
+            "could not inspect helper-owned unmount staging locations"
+        );
+        assert!(
+            leftover_cleanup_mount.stdout.is_empty(),
+            "successful unmount left a helper-owned staging mountpoint behind: {}",
+            String::from_utf8_lossy(&leftover_cleanup_mount.stdout)
+        );
+
         // Exercise the same owned-lease cleanup helper called by
         // DISCONNECT against a real mount inside this disposable container
         // namespace. This is stronger than testing only registry selection:

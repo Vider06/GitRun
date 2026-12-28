@@ -824,6 +824,18 @@ pub fn cleanup_orphans(root: &Path, live_names: &HashSet<String>) -> Result<usiz
         .map_err(|error| format!("read runner storage root: {error}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("read runner storage entry: {error}"))?;
+    let has_runner_directories = entries
+        .iter()
+        .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    let btrfs_registry = read_registry(&btrfs_qgroup_registry_path(&root))?;
+    let xfs_projects = read_registry(&projects_registry_path())?;
+    let has_xfs_pending = xfs_projects.lines().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(_, path)| Path::new(path).parent() == Some(root.as_path()))
+    });
+    if !has_runner_directories && btrfs_registry.trim().is_empty() && !has_xfs_pending {
+        return Ok(0);
+    }
     let filesystem = output(
         "findmnt",
         &[

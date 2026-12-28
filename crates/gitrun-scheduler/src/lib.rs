@@ -3363,7 +3363,7 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
             return None;
         }
         let key = if raw_key.starts_with('\'') && raw_key.ends_with('\'') && raw_key.len() >= 2 {
-            raw_key[1..raw_key.len() - 1].replace("\'\'", "\'")
+            raw_key[1..raw_key.len() - 1].replace("''", "'")
         } else if raw_key.starts_with('"') && raw_key.ends_with('"') && raw_key.len() >= 2 {
             serde_json::from_str::<String>(raw_key).ok()?
         } else {

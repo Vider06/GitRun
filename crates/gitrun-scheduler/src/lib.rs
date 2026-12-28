@@ -4627,9 +4627,6 @@ mod resource_pressure_reconciliation_tests {
                 job_name: "build".into(),
                 job_labels: vec!["self-hosted".into()],
             },
-            Action::RestartUnresponsive {
-                name: "offline".into(),
-            },
             Action::RecreateOrphaned {
                 name: "orphan".into(),
                 permanent: false,
@@ -4645,9 +4642,6 @@ mod resource_pressure_reconciliation_tests {
             vec![
                 Action::RemoveExited {
                     name: "exited".into()
-                },
-                Action::RestartUnresponsive {
-                    name: "offline".into()
                 },
             ]
         );

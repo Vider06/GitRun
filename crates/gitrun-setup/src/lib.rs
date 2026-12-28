@@ -3690,7 +3690,7 @@ mod tests {
     #[test]
     fn legacy_trusted_file_migration_replaces_inode_and_revokes_old_writer() {
         use std::io::{Seek, SeekFrom, Write};
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)

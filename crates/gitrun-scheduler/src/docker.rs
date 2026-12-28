@@ -4191,35 +4191,6 @@ mod tests {
 
     #[test]
     fn docker_env_passthrough_keeps_secret_values_out_of_argv() {
-        let mut runner_home_path: Option<PathBuf> = None;
-        if matches!(
-            spec.home_backend,
-            RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs
-        ) {
-            if !matches!(host, DockerHost::Local) {
-                return Err(DockerError::Command("XFS/Btrfs runner-home quotas require the Docker daemon and quota filesystem on the same local host".into()));
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let backend = if spec.home_backend == RunnerHomeBackend::Xfs {
-                    crate::runner_home_storage::Backend::Xfs
-                } else {
-                    crate::runner_home_storage::Backend::Btrfs
-                };
-                let path = crate::runner_home_storage::provision(
-                    backend,
-                    Path::new("/var/lib/gitrun/runner-homes"),
-                    spec.name,
-                    spec.runner_home_size,
-                )
-                .map_err(DockerError::Command)?;
-                runner_home_path = Some(path);
-            }
-            #[cfg(not(target_os = "linux"))]
-            return Err(DockerError::Command(
-                "XFS/Btrfs runner-home quotas require Linux".into(),
-            ));
-        }
         let mut args = vec![
             "run".to_owned(),
             "-e".to_owned(),

@@ -1247,6 +1247,77 @@ fn validate_verified_caller_binding(
     Ok(())
 }
 
+
+const PACKAGE_MANAGER_SCRIPT: &str = r#"
+case "$1" in
+  install)
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get install -y --no-install-recommends "$2"
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y "$2"
+    elif command -v pacman >/dev/null 2>&1; then
+      pacman -S --noconfirm "$2"
+    else
+      echo 'no supported package manager' >&2; exit 127
+    fi
+    ;;
+  remove)
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get remove -y "$2"
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf remove -y "$2"
+    elif command -v pacman >/dev/null 2>&1; then
+      pacman -R --noconfirm "$2"
+    else
+      echo 'no supported package manager' >&2; exit 127
+    fi
+    ;;
+  update)
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get install -y --only-upgrade "$2"
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf upgrade -y "$2"
+    elif command -v pacman >/dev/null 2>&1; then
+      pacman -S --noconfirm "$2"
+    else
+      echo 'no supported package manager' >&2; exit 127
+    fi
+    ;;
+  *)
+    echo 'unsupported package operation' >&2
+    exit 64
+    ;;
+esac
+"#;
+
+fn package_operation_arguments(
+    request: &AuthorizedOperation,
+) -> Result<(&'static str, String), ExecutionError> {
+    let action = match (request.api, request.operation) {
+        (GitRunApi::GitInstallRun, GitRunOperation::Install) => "install",
+        (GitRunApi::GitInstallRun, GitRunOperation::Remove) => "remove",
+        (GitRunApi::GitInstallRun, GitRunOperation::Update) => "update",
+        _ => return Err(failed("unsupported GitInstallRun package operation")),
+    };
+
+    let package = arg(request, "package")?;
+    ensure_safe_package(package)?;
+    let spec = match (request.operation, request.arguments.get("version")) {
+        (GitRunOperation::Install, Some(version)) => {
+            ensure_safe_package(version)?;
+            format!("{package}={version}")
+        }
+        (GitRunOperation::Install, None)
+        | (GitRunOperation::Remove, None)
+        | (GitRunOperation::Update, None) => package.to_owned(),
+        (GitRunOperation::Remove | GitRunOperation::Update, Some(_)) => {
+            return Err(failed("version is only supported for GitInstallRun --install"));
+        }
+        _ => return Err(failed("unsupported GitInstallRun package operation")),
+    };
+    Ok((action, spec))
+}
+
 struct ApiExecutionBackend {
     config: Config,
     state_dir: std::path::PathBuf,
@@ -1263,7 +1334,7 @@ impl ExecutionBackend for ApiExecutionBackend {
             GitRunApi::GitVaultRun => self.vault(request),
             GitRunApi::GitSaveRun => self.save(request),
             GitRunApi::GitRegisterRun => self.register(request),
-            GitRunApi::GitInstallRun => self.install(request),
+            GitRunApi::GitInstallRun => self.package_operation(request),
             GitRunApi::GitReadRun => self.read(request),
             GitRunApi::GitWriteRun => self.write(request),
             GitRunApi::GitVerifyRun => self.verify(request),
@@ -1282,8 +1353,10 @@ impl ExecutionBackend for ApiExecutionBackend {
             (GitRunApi::GitDockRun, GitRunOperation::Execute) => {
                 self.dock_execute_stream(request, sink)?
             }
-            (GitRunApi::GitInstallRun, GitRunOperation::Install) => {
-                self.install_stream(request, sink)?
+            (GitRunApi::GitInstallRun, GitRunOperation::Install)
+            | (GitRunApi::GitInstallRun, GitRunOperation::Remove)
+            | (GitRunApi::GitInstallRun, GitRunOperation::Update) => {
+                self.package_operation_stream(request, sink)?
             }
             _ => {
                 let result = self.execute(request)?;
@@ -1594,29 +1667,21 @@ impl ApiExecutionBackend {
         )))
     }
 
-    fn install_stream(
+    fn package_operation_stream(
         &self,
         request: &AuthorizedOperation,
         sink: &mut dyn FnMut(ExecutionEvent),
     ) -> Result<i32, ExecutionError> {
-        let package = arg(request, "package")?;
-        ensure_safe_package(package)?;
-        let spec = match request.arguments.get("version") {
-            Some(version) => {
-                ensure_safe_package(version)?;
-                format!("{package}={version}")
-            }
-            None => package.to_owned(),
-        };
-
+        let (action, package) = package_operation_arguments(request)?;
         docker::exec_container_stream(
             &self.caller_container_id,
             &[
                 "sh",
                 "-c",
-                "if command -v apt-get >/dev/null 2>&1; then apt-get install -y --no-install-recommends \"$1\"; elif command -v dnf >/dev/null 2>&1; then dnf install -y \"$1\"; elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm \"$1\"; else echo 'no supported package manager' >&2; exit 127; fi",
-                "gitrun-install",
-                spec.as_str(),
+                PACKAGE_MANAGER_SCRIPT,
+                "gitrun-package",
+                action,
+                package.as_str(),
             ],
             |is_stderr, bytes| {
                 let value = String::from_utf8_lossy(bytes).into_owned();
@@ -1630,28 +1695,22 @@ impl ApiExecutionBackend {
         .map_err(|error| failed(error.to_string()))
     }
 
-    fn install(&self, request: &AuthorizedOperation) -> Result<ExecutionResult, ExecutionError> {
-        let package = arg(request, "package")?;
-        ensure_safe_package(package)?;
-
-        let spec = match request.arguments.get("version") {
-            Some(version) => {
-                ensure_safe_package(version)?;
-                format!("{package}={version}")
-            }
-            None => package.to_owned(),
-        };
-
+    fn package_operation(
+        &self,
+        request: &AuthorizedOperation,
+    ) -> Result<ExecutionResult, ExecutionError> {
+        let (action, package) = package_operation_arguments(request)?;
         let args = [
             "sh",
             "-c",
-            "if command -v apt-get >/dev/null 2>&1; then apt-get install -y --no-install-recommends \"$1\"; elif command -v dnf >/dev/null 2>&1; then dnf install -y \"$1\"; elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm \"$1\"; else echo 'no supported package manager' >&2; exit 127; fi",
-            "gitrun-install",
-            spec.as_str(),
+            PACKAGE_MANAGER_SCRIPT,
+            "gitrun-package",
+            action,
+            package.as_str(),
         ];
-        // Package installation is a separately authorized privileged
-        // operation: it intentionally uses the image's root user. All ordinary
-        // filesystem/execute helpers above and below this method use runner.
+        // Package management is a separately authorized capability and runs
+        // as container root. The operation-to-action mapping is checked before
+        // invoking Docker, including on this privileged execution path.
         docker_exec_checked_as_container_root(&self.caller_container_id, &args)
     }
 
@@ -6113,6 +6172,82 @@ fn ensure_safe_runner_path(path: &str) -> Result<(), ExecutionError> {
 }
 
 #[cfg(target_os = "linux")]
+
+#[cfg(test)]
+mod package_operation_dispatch_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn request(api: GitRunApi, operation: GitRunOperation) -> AuthorizedOperation {
+        AuthorizedOperation {
+            request_id: "package-test".into(),
+            api,
+            operation,
+            repository: "owner/repo".into(),
+            workflow: "ci.yml".into(),
+            run_id: Some(1),
+            job: "test".into(),
+            runner: "runner".into(),
+            resource: None,
+            arguments: BTreeMap::from([("package".into(), "curl".into())]),
+        }
+    }
+
+    #[test]
+    fn package_dispatch_matches_each_authorized_operation() {
+        for (operation, expected) in [
+            (GitRunOperation::Install, "install"),
+            (GitRunOperation::Remove, "remove"),
+            (GitRunOperation::Update, "update"),
+        ] {
+            let (action, package) = package_operation_arguments(&request(
+                GitRunApi::GitInstallRun,
+                operation,
+            ))
+            .expect("supported operation should dispatch");
+            assert_eq!(action, expected);
+            assert_eq!(package, "curl");
+        }
+    }
+
+    #[test]
+    fn package_dispatch_rejects_mismatched_api_or_unsupported_operation() {
+        for (api, operation) in [
+            (GitRunApi::GitStatusRun, GitRunOperation::Install),
+            (GitRunApi::GitInstallRun, GitRunOperation::Read),
+            (GitRunApi::GitInstallRun, GitRunOperation::Delete),
+        ] {
+            assert!(package_operation_arguments(&request(api, operation)).is_err());
+        }
+    }
+
+    #[test]
+    fn package_dispatch_only_accepts_versions_for_install() {
+        let mut install = request(GitRunApi::GitInstallRun, GitRunOperation::Install);
+        install.arguments.insert("version".into(), "1.2.3".into());
+        assert_eq!(
+            package_operation_arguments(&install).unwrap(),
+            ("install", "curl=1.2.3".into())
+        );
+
+        for operation in [GitRunOperation::Remove, GitRunOperation::Update] {
+            let mut request = request(GitRunApi::GitInstallRun, operation);
+            request.arguments.insert("version".into(), "1.2.3".into());
+            assert!(package_operation_arguments(&request).is_err());
+        }
+    }
+
+    #[test]
+    fn package_manager_script_uses_distinct_install_remove_and_update_commands() {
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt-get install -y"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt-get remove -y"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("--only-upgrade"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("dnf upgrade -y"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("pacman -R --noconfirm"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("unsupported package operation"));
+    }
+}
+
 #[cfg(test)]
 mod secure_runner_file_helper_tests {
     use super::{ensure_safe_runner_path, GITRUN_SAFE_FILE_HELPER};

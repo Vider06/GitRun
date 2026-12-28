@@ -451,6 +451,7 @@ def supervised_execute_e2e():
             executable,
             "exec_supervisor::command_validation_tests::",
             "--ignored",
+            "--test-threads=1",
             "--nocapture",
         ]
     )

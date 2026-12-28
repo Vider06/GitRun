@@ -163,7 +163,21 @@ pub fn provision(
 
     let name = safe_name(runner_name)?;
     let bytes = parse_size(size)?;
-    std::fs::create_dir_all(root).map_err(|error| format!("create storage root: {error}"))?;
+    // Reject an existing non-directory (including symlinks) before create_dir_all:
+    // otherwise a regular file produces an incidental AlreadyExists error instead
+    // of the storage-root policy error. Keep the post-creation metadata check below
+    // as a second validation against changes during setup.
+    match std::fs::symlink_metadata(root) {
+        Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
+            return Err("runner storage root must be a real directory".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(root)
+                .map_err(|error| format!("create storage root: {error}"))?;
+        }
+        Err(error) => return Err(format!("inspect storage root: {error}")),
+    }
 
     let root_metadata = std::fs::symlink_metadata(root).map_err(|error| error.to_string())?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {

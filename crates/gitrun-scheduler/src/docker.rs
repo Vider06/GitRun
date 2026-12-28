@@ -2683,6 +2683,12 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
             // This does not claim the rest of Docker hardening is enabled.
             args.extend(gsr_supervisor_capability_args());
         }
+        if spec.home_backend == RunnerHomeBackend::Btrfs {
+            // Btrfs nested subvolume creation requires CAP_SYS_ADMIN. Keep it
+            // absent even when the operator relaxes the broader runner posture,
+            // so child subvolumes cannot escape the runner's parent qgroup limit.
+            args.extend(["--cap-drop".into(), "SYS_ADMIN".into()]);
+        }
     }
 
     if !spec.is_windows {

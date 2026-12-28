@@ -303,8 +303,10 @@ mod linux {
     pub(super) fn automatic_download_dir_for(home: Option<PathBuf>) -> io::Result<PathBuf> {
         if let Some(home) = home {
             let downloads = home.join("Downloads");
-            fs::create_dir_all(&downloads)?;
-            return Ok(downloads);
+            match fs::create_dir_all(&downloads) {
+                Ok(()) => return Ok(downloads),
+                Err(_) => return private_temporary_export_dir(),
+            }
         }
 
         private_temporary_export_dir()
@@ -771,6 +773,27 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"preserve me");
         assert_eq!(fs::read(&saved).unwrap(), b"new export");
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn automatic_export_falls_back_when_downloads_is_not_a_directory() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let home = std::env::temp_dir().join(format!(
+            "gitrun-export-home-{}-{}",
+            std::process::id(),
+            super::linux::random_hex(8).unwrap()
+        ));
+        fs::create_dir(&home).unwrap();
+        fs::write(home.join("Downloads"), b"not a directory").unwrap();
+
+        let directory = super::linux::automatic_download_dir_for(Some(home.clone())).unwrap();
+        assert_ne!(directory, home.join("Downloads"));
+        assert!(directory.is_dir());
+        assert_eq!(fs::metadata(&directory).unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(fs::read(home.join("Downloads")).unwrap(), b"not a directory");
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[cfg(unix)]

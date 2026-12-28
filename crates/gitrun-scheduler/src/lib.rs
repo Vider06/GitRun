@@ -3297,7 +3297,7 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
         let mut end = line.len();
         for (index, ch) in line.char_indices() {
             if let Some(active) = quote {
-                if active == '"' && ch == '\\\\' && !escaped {
+                if active == '"' && ch == '\\' && !escaped {
                     escaped = true;
                     continue;
                 }
@@ -3330,7 +3330,7 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
         let mut separator = None;
         for (index, ch) in uncommented.char_indices() {
             if let Some(active) = quote {
-                if active == '"' && ch == '\\\\' && !escaped {
+                if active == '"' && ch == '\\' && !escaped {
                     escaped = true;
                     continue;
                 }

@@ -475,7 +475,68 @@ fn update_one(
     };
     let require_single_use = (config.single_use_for_mounts_for_repo)(repo);
     let ephemeral_mismatch = require_single_use && !docker::container_is_ephemeral(name)?;
-    if old_image_id == new_image_id && !force_replace && !ephemeral_mismatch {
+
+    if ephemeral_mismatch {
+        // Never overlap an old reusable runner with its one-use replacement:
+        // both registrations would be eligible for the same queued jobs until
+        // the old one was removed. Drain first, then recreate fail-closed.
+        let runners = client.list_runners(repo)?;
+        let runner = runners.iter().find(|runner| runner.name == name);
+        if runner.is_some_and(|runner| runner.busy) {
+            return Ok(UpdateOutcome::Busy);
+        }
+        if let Some(runner) = runner {
+            client.delete_runner(repo, runner.id)?;
+        }
+        docker::remove_container(name)?;
+
+        let registration_token = client.registration_token(repo)?;
+        let secret_env = (config.secret_env_for_repo)(repo).map_err(GtuuError::Vault)?;
+        let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(repo);
+        docker::create_runner(&crate::docker::RunnerSpec {
+            name,
+            repo,
+            permanent: true,
+            registration_token: &registration_token,
+            image: config.image,
+            labels: config.runner_labels,
+            no_default_labels: false,
+            ephemeral: true,
+            disable_update: config.disable_update,
+            cpus: config.cpus,
+            memory: config.memory,
+            pids_limit: config.pids_limit,
+            shared_cache_volume: config.shared_cache_volume,
+            cache_scope: config.cache_scope,
+            network: config.network,
+            seccomp_profile: config.seccomp_profile,
+            apparmor_profile: config.apparmor_profile,
+            docker_socket_gid: config.docker_socket_gid,
+            runner_home_size: config.runner_home_size,
+            home_backend: config.runner_home_backend,
+            rootfs_read_only: config.runner_rootfs_read_only,
+            secret_env: &secret_env,
+            gsr_policy_env: config.gsr_policy_env,
+            is_windows: false,
+            workflow_job_name: None,
+            workflow_run_id: None,
+            workflow_job_id: None,
+            workload_routing_id: None,
+            prewarm_workload_id: None,
+            prewarm_target_epoch: None,
+            prewarm_hold_until_epoch: None,
+            dock_target: false,
+            docker_socket_enabled,
+            docker_socket_hardening: config.docker_socket_hardening,
+            windows_hyperv_isolation: config.runner_windows_hyperv_isolation,
+        })?;
+        if !wait_for_online(client, repo, name, config.online_wait_timeout)? {
+            return Ok(UpdateOutcome::Offline);
+        }
+        return Ok(UpdateOutcome::Updated);
+    }
+
+    if old_image_id == new_image_id && !force_replace {
         return Ok(UpdateOutcome::Current);
     }
 

@@ -3757,8 +3757,8 @@ fn execute_mount_namespace(
                             0x04 | 0x40,
                         );
                         let _ = libc::close(target_fd);
-                        let _ = libc::close(staging_fd);
                         if moved != 0 {
+                            let _ = libc::close(staging_fd);
                             let _ = libc::unlinkat(
                                 run_fd,
                                 staging_name.as_ptr(),
@@ -3779,9 +3779,45 @@ fn execute_mount_namespace(
                             }
                         };
                         if libc::umount2(staging_path.as_ptr(), 0) != 0 {
+                            // Restore a busy mount to its recorded target. The staging
+                            // descriptor pins the mount while the target is reopened.
+                            let restore_fd = libc::syscall(
+                                libc::SYS_openat2,
+                                root_fd,
+                                target_relative_c.as_ptr(),
+                                &OpenHow {
+                                    flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+                                    mode: 0,
+                                    resolve: 0x02 | 0x04 | 0x08,
+                                } as *const OpenHow,
+                                std::mem::size_of::<OpenHow>(),
+                            ) as libc::c_int;
+                            let restored = if restore_fd >= 0 {
+                                let result = libc::syscall(
+                                    libc::SYS_move_mount,
+                                    staging_fd,
+                                    c\"\".as_ptr(),
+                                    restore_fd,
+                                    c\"\".as_ptr(),
+                                    0x04 | 0x40,
+                                );
+                                let _ = libc::close(restore_fd);
+                                result == 0
+                            } else {
+                                false
+                            };
+                            let _ = libc::close(staging_fd);
+                            if restored {
+                                let _ = libc::unlinkat(
+                                    run_fd,
+                                    staging_name.as_ptr(),
+                                    if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                                );
+                            }
                             let _ = libc::close(run_fd);
-                            libc::_exit(47);
+                            libc::_exit(if restored { 47 } else { 67 });
                         }
+                        let _ = libc::close(staging_fd);
                         let removed = libc::unlinkat(
                             run_fd,
                             staging_name.as_ptr(),
@@ -3850,6 +3886,7 @@ fn execute_mount_namespace(
             62 => "reject source path replacement during mount staging",
             63 => "refuse operation because the target kernel mount ID changed or is unavailable",
             66 => "relocate mount to helper-owned cleanup location before unmount",
+            67 => "restore busy mount to its recorded target",
             64 => "set read-only attributes on detached source mount before attachment (kernel mount_setattr support is required)",
             _ => "complete namespace operation",
         };

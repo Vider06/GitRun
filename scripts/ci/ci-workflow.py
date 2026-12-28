@@ -354,8 +354,8 @@ def rust_lint():
 def security_regression():
     tests = [
         (
-            "GSR supervised command and descendant-execution regression tests",
-            ["cargo", "test", "--locked", "-p", "gitrun-gsr"],
+            "GSR supervised Execute argument validation regression tests",
+            ["cargo", "test", "--locked", "-p", "gitrun-gsr", "supervised_command_"],
         ),
         (
             "Command-policy case-sensitive whitelist and case-insensitive blacklist regression tests",

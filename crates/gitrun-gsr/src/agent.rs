@@ -261,7 +261,12 @@ pub fn supervise_command(
             return 125;
         }
     };
-    match crate::exec_supervisor::run_supervisor_command(events_path, &policy, executable, arguments) {
+    match crate::exec_supervisor::run_supervisor_command(
+        events_path,
+        &policy,
+        executable,
+        arguments,
+    ) {
         Ok(code) => code,
         Err(error) => {
             let message = format!("GSR supervised Execute failed closed: {error}");

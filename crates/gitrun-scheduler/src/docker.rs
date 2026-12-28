@@ -3474,7 +3474,9 @@ pub fn exec_container_stream_supervised_as_runner<F>(
     args: &[&str],
     on_output: F,
 ) -> Result<i32>
-where F: FnMut(bool, &[u8]) {
+where
+    F: FnMut(bool, &[u8]),
+{
     let mut supervised = vec!["/usr/local/bin/gitrun-gsr-agent", "--supervise-exec", "--"];
     supervised.extend_from_slice(args);
     exec_container_stream_as(container, Some("0:0"), &supervised, on_output)

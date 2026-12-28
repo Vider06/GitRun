@@ -37,7 +37,12 @@ fn main() {
                 eprintln!("gitrun-gsr-agent: --supervise-exec requires -- followed by an executable and optional arguments");
                 125
             } else {
-                gitrun_gsr::agent::supervise_command(events_path, &config, &arguments[2], &arguments[3..])
+                gitrun_gsr::agent::supervise_command(
+                    events_path,
+                    &config,
+                    &arguments[2],
+                    &arguments[3..],
+                )
             }
         }
         _ => gitrun_gsr::agent::run(events_path, &config),

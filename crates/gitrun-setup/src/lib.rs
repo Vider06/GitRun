@@ -54,14 +54,73 @@ pub enum BootstrapAuth {
 /// already-open descriptor to avoid chmod/path substitution races.
 #[cfg(not(any(kani, verus)))]
 pub fn secure_github_app_private_key(path: &Path) -> Result<(PathBuf, String), SetupError> {
+    let effective_uid = unsafe { libc::geteuid() };
+    let expected_uid = if effective_uid == 0 {
+        std::env::var("PKEXEC_UID")
+            .or_else(|_| std::env::var("SUDO_UID"))
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(0)
+    } else {
+        effective_uid
+    };
+    secure_github_app_private_key_for_uid(path, expected_uid)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn trusted_saved_key_owner_uid(path: &Path) -> Result<u32, SetupError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(SetupError::Command(
+            "saved GitHub App private key must be a regular, single-link, non-symlink file".into(),
+        ));
+    }
+    let uid = metadata.uid();
+    if uid == 0 {
+        return Ok(0);
+    }
+
+    // The path comes from the root-owned saved GitRun configuration. When a
+    // systemd-run reinstall has no PKEXEC_UID/SUDO_UID, recover the original
+    // desktop identity from the passwd home that contains this key.
+    let passwd = fs::read_to_string("/etc/passwd")?;
+    let home = passwd.lines().find_map(|line| {
+        let fields = line.split(':').collect::<Vec<_>>();
+        (fields.len() >= 7 && fields[2].parse::<u32>().ok() == Some(uid))
+            .then(|| PathBuf::from(fields[5]))
+    }).ok_or_else(|| SetupError::Command(
+        "cannot resolve the saved GitHub App key owner to a local account".into(),
+    ))?;
+    let home_metadata = fs::symlink_metadata(&home)?;
+    if home_metadata.file_type().is_symlink()
+        || !home_metadata.is_dir()
+        || home_metadata.uid() != uid
+        || home_metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err(SetupError::Command(
+            "saved GitHub App key owner's home directory is not trusted".into(),
+        ));
+    }
+    let canonical_home = fs::canonicalize(&home)?;
+    let canonical_key = fs::canonicalize(path)?;
+    if !canonical_key.starts_with(&canonical_home) {
+        return Err(SetupError::Command(
+            "saved GitHub App private key is outside its recorded owner's home directory".into(),
+        ));
+    }
+    Ok(uid)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn secure_github_app_private_key_for_uid(
+    path: &Path,
+    expected_uid: u32,
+) -> Result<(PathBuf, String), SetupError> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-    use std::os::unix::fs::MetadataExt;
-
-    // Resolve parent-directory aliases before opening, but reject a symlink
-    // at the selected final component and never mutate a path containing a
-    // line delimiter that could corrupt the legacy privileged request format.
     let selected = fs::symlink_metadata(path)?;
     if selected.file_type().is_symlink() || !selected.is_file() {
         return Err(SetupError::Command(
@@ -69,11 +128,7 @@ pub fn secure_github_app_private_key(path: &Path) -> Result<(PathBuf, String), S
         ));
     }
     let canonical = fs::canonicalize(path)?;
-    if canonical
-        .to_string_lossy()
-        .chars()
-        .any(|character| character == 10 as char || character == 13 as char)
-    {
+    if canonical.to_string_lossy().chars().any(|character| character == '\n' || character == '\r') {
         return Err(SetupError::Command(
             "canonical GitHub App private key path must not contain newlines".into(),
         ));
@@ -86,9 +141,7 @@ pub fn secure_github_app_private_key(path: &Path) -> Result<(PathBuf, String), S
     }
 
     let mut options = fs::OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     let file = options.open(&canonical).map_err(|error| {
         SetupError::Command(format!(
             "unable to safely open GitHub App private key {}: {error}",
@@ -101,34 +154,14 @@ pub fn secure_github_app_private_key(path: &Path) -> Result<(PathBuf, String), S
             "GitHub App private key changed during canonical path validation".into(),
         ));
     }
-    let effective_uid = unsafe { libc::geteuid() };
-    let expected_uid = if effective_uid == 0 {
-        std::env::var("PKEXEC_UID")
-            .or_else(|_| std::env::var("SUDO_UID"))
-            .ok()
-            .and_then(|value| value.parse::<u32>().ok())
-            .unwrap_or(0)
-    } else {
-        effective_uid
-    };
     if before.uid() != expected_uid {
         return Err(SetupError::Command(
-            "GitHub App private key must be owned by the requesting user".into(),
+            "GitHub App private key must be owned by the trusted requesting user".into(),
         ));
     }
-    if !before.is_file() {
+    if !before.is_file() || before.nlink() != 1 || before.len() > 1024 * 1024 {
         return Err(SetupError::Command(
-            "GitHub App private key must be a regular file".into(),
-        ));
-    }
-    if before.nlink() != 1 {
-        return Err(SetupError::Command(
-            "GitHub App private key must not have additional hard links".into(),
-        ));
-    }
-    if before.len() > 1024 * 1024 {
-        return Err(SetupError::Command(
-            "GitHub App private key exceeds the 1 MiB safety limit".into(),
+            "GitHub App private key must be a bounded, single-link regular file".into(),
         ));
     }
 
@@ -139,7 +172,6 @@ pub fn secure_github_app_private_key(path: &Path) -> Result<(PathBuf, String), S
             "GitHub App private key could not be secured to mode 0600".into(),
         ));
     }
-
     let path_metadata = fs::symlink_metadata(&canonical)?;
     if path_metadata.file_type().is_symlink()
         || !path_metadata.is_file()
@@ -152,8 +184,7 @@ pub fn secure_github_app_private_key(path: &Path) -> Result<(PathBuf, String), S
     }
 
     let mut key = String::new();
-    file.take((1024 * 1024 + 1) as u64)
-        .read_to_string(&mut key)?;
+    file.take((1024 * 1024 + 1) as u64).read_to_string(&mut key)?;
     if key.len() > 1024 * 1024 {
         return Err(SetupError::Command(
             "GitHub App private key exceeds the 1 MiB safety limit".into(),
@@ -1236,6 +1267,9 @@ pub fn reinstall_linux_with_auth(
         ));
     }
     let existing_config = fs::read_to_string(config_path)?;
+    // Validate credentials and complete the GitHub App token exchange before
+    // stopping services or removing any installed runtime resources.
+    validate_bootstrap_auth(&auth, owner_uid)?;
 
     println!("[GitRun reinstall] Stopping the existing GitRun services");
     stop_gitrun_services()?;
@@ -1318,7 +1352,7 @@ pub fn bootstrap_linux_with_auth_and_profile(
             return Err(SetupError::InvalidRepository((*repo).to_owned()));
         }
     }
-    validate_bootstrap_auth(&auth)?;
+    validate_bootstrap_auth(&auth, owner_uid)?;
 
     let systemd_control_manager =
         gitrun_platform::detect_service_manager() == Some(gitrun_platform::ServiceManager::Systemd);
@@ -1504,7 +1538,7 @@ fn render_bootstrap_config(auth: &BootstrapAuth, repositories: &str) -> String {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn validate_bootstrap_auth(auth: &BootstrapAuth) -> Result<(), SetupError> {
+fn validate_bootstrap_auth(auth: &BootstrapAuth, owner_uid: Option<u32>) -> Result<(), SetupError> {
     match auth {
         BootstrapAuth::Pat(token) => {
             validate_env_value(token, "GITHUB_TOKEN")?;
@@ -1518,8 +1552,13 @@ fn validate_bootstrap_auth(auth: &BootstrapAuth) -> Result<(), SetupError> {
             validate_env_value(installation_id, "GITRUN_GITHUB_APP_INSTALLATION_ID")?;
             validate_env_value(private_key_path, "GITRUN_GITHUB_APP_PRIVATE_KEY_PATH")?;
 
+            let key_path = Path::new(private_key_path);
+            let expected_uid = match owner_uid {
+                Some(uid) => uid,
+                None => trusted_saved_key_owner_uid(key_path)?,
+            };
             let (_canonical_path, key) =
-                secure_github_app_private_key(Path::new(private_key_path))?;
+                secure_github_app_private_key_for_uid(key_path, expected_uid)?;
             let app = gitrun_core::AppAuth::new(
                 app_id,
                 installation_id,

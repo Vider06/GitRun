@@ -147,6 +147,7 @@ mod linux {
     const PTRACE_O_TRACEVFORK: libc::c_ulong = 0x0000_0004;
     const PTRACE_O_TRACECLONE: libc::c_ulong = 0x0000_0008;
     const PTRACE_O_TRACEEXEC: libc::c_ulong = 0x0000_0010;
+    const PTRACE_O_TRACEVFORKDONE: libc::c_ulong = 0x0000_0020;
     const PTRACE_O_TRACESECCOMP: libc::c_ulong = 0x0000_0080;
     const PTRACE_O_TRACESYSGOOD: libc::c_ulong = 0x0000_0001;
     const PTRACE_O_EXITKILL: libc::c_ulong = 0x0010_0000;
@@ -155,6 +156,7 @@ mod linux {
     const PTRACE_EVENT_VFORK: libc::c_ulong = 2;
     const PTRACE_EVENT_CLONE: libc::c_ulong = 3;
     const PTRACE_EVENT_EXEC: libc::c_ulong = 4;
+    const PTRACE_EVENT_VFORK_DONE: libc::c_ulong = 5;
     const PTRACE_EVENT_SECCOMP: libc::c_ulong = 7;
     const PTRACE_EVENT_STOP: libc::c_ulong = 128;
     const SYSCALL_STOP_SIGNAL: i32 = libc::SIGTRAP | 0x80;
@@ -570,6 +572,9 @@ mod linux {
         let mut tracees = HashSet::from([root_pid]);
         let mut root_exit: Option<i32> = None;
         let mut deferred_exits = VecDeque::<(libc::pid_t, i32)>::new();
+        // A vfork parent remains blocked in the kernel until its child execs
+        // or exits, so PTRACE_INTERRUPT cannot stop it during child inspection.
+        let mut vfork_blocked_parents = HashSet::<libc::pid_t>::new();
 
         loop {
             if stopping.load(Ordering::Relaxed) {
@@ -635,8 +640,13 @@ mod linux {
                 // stopped until the kernel has consumed these pointers. The
                 // syscall-exit stop handles failed execve; PTRACE_EVENT_EXEC
                 // handles successful execve.
-                let mut frozen =
-                    freeze_tracees(pid, &mut tracees, &mut deferred_exits, events_path)?;
+                let mut frozen = freeze_tracees(
+                    pid,
+                    &mut tracees,
+                    &mut deferred_exits,
+                    &mut vfork_blocked_parents,
+                    events_path,
+                )?;
                 debug_stage("seccomp:tracees-frozen", pid);
                 let decision = inspect_exec(pid, policy, events_path)?;
                 debug_stage(&format!("seccomp:decision={decision:?}"), pid);
@@ -656,6 +666,7 @@ mod linux {
                             &mut tracees,
                             &mut frozen,
                             &mut deferred_exits,
+                            &mut vfork_blocked_parents,
                             events_path,
                         )? {
                             ExecCompletion::SyscallReturned(returned_pid) => {
@@ -689,12 +700,21 @@ mod linux {
                 continue;
             }
 
+            if event == PTRACE_EVENT_VFORK_DONE as i32 {
+                vfork_blocked_parents.remove(&pid);
+                continue_tracee(pid)?;
+                continue;
+            }
+
             if matches!(
                 event as libc::c_ulong,
                 PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE
             ) {
                 let new_pid = ptrace_event_pid(pid)?;
                 tracees.insert(new_pid);
+                if event == PTRACE_EVENT_VFORK as i32 {
+                    vfork_blocked_parents.insert(pid);
+                }
                 // The child has its own initial PTRACE_EVENT_STOP. We only
                 // resume it after that stop is collected and registered.
                 continue_tracee(pid)?;
@@ -728,6 +748,7 @@ mod linux {
             | PTRACE_O_TRACEVFORK
             | PTRACE_O_TRACECLONE
             | PTRACE_O_TRACEEXEC
+            | PTRACE_O_TRACEVFORKDONE
             | PTRACE_O_TRACESECCOMP
             | PTRACE_O_TRACESYSGOOD
             | PTRACE_O_EXITKILL
@@ -753,6 +774,7 @@ mod linux {
         target: libc::pid_t,
         tracees: &mut HashSet<libc::pid_t>,
         deferred_exits: &mut VecDeque<(libc::pid_t, i32)>,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
         events_path: &Path,
     ) -> Result<FrozenTracees, SupervisorError> {
         let mut frozen = FrozenTracees::default();
@@ -762,7 +784,11 @@ mod linux {
             let pending: Vec<_> = tracees
                 .iter()
                 .copied()
-                .filter(|pid| *pid != target && !covered.contains(pid))
+                .filter(|pid| {
+                    *pid != target
+                        && !covered.contains(pid)
+                        && !vfork_blocked_parents.contains(pid)
+                })
                 .collect();
             if pending.is_empty() {
                 return Ok(frozen);
@@ -833,6 +859,11 @@ mod linux {
             tracees.insert(pid);
             let signal = (status >> 8) & 0xff;
             let event = (status >> 16) & 0xffff;
+            if event == PTRACE_EVENT_VFORK_DONE as i32 {
+                vfork_blocked_parents.remove(&pid);
+                frozen.resume.push((pid, 0));
+                continue;
+            }
             if event == PTRACE_EVENT_SECCOMP as i32 {
                 // Two threads can reach execve's seccomp stop concurrently.
                 // Only the first inspected syscall is eligible to run while
@@ -888,6 +919,7 @@ mod linux {
         tracees: &mut HashSet<libc::pid_t>,
         frozen: &mut FrozenTracees,
         deferred_exits: &mut VecDeque<(libc::pid_t, i32)>,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
         events_path: &Path,
     ) -> Result<ExecCompletion, SupervisorError> {
         let result = unsafe { libc::ptrace(PTRACE_SYSCALL, pid, 0, 0) };
@@ -938,6 +970,9 @@ mod linux {
             }
 
             if waited != pid {
+                if event == PTRACE_EVENT_VFORK_DONE as i32 {
+                    vfork_blocked_parents.remove(&waited);
+                }
                 // A tracee that was stopped during the freeze should remain
                 // held if an external signal or exit event arrives meanwhile.
                 if event == PTRACE_EVENT_SECCOMP as i32 {
@@ -1731,7 +1766,14 @@ mod linux {
             assert!(is_stopped(wait_for_initial_stop(child).unwrap()));
 
             let mut frozen =
-                freeze_tracees(child, &mut tracees, &mut deferred, &event_path).unwrap();
+                freeze_tracees(
+                    child,
+                    &mut tracees,
+                    &mut deferred,
+                    &mut HashSet::new(),
+                    &event_path,
+                )
+                .unwrap();
             let before = unsafe { (*counter).load(Ordering::Relaxed) };
             std::thread::sleep(Duration::from_millis(25));
             let during = unsafe { (*counter).load(Ordering::Relaxed) };

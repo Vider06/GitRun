@@ -538,7 +538,7 @@ def docker_supervised_execute_e2e():
         (context / "Dockerfile").write_text(
             "\n".join(
                 [
-                    "FROM node:26.15.0-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255",
+                    "FROM node:26.15.0-trixie@sha256:86c78f34c538c01f3b2ee47fdb39fddf7992152d7abf9a4623884ff886731689",
                     "COPY gitrun-gsr-agent /usr/local/bin/gitrun-gsr-agent",
                     "COPY gsr-policy.env /tmp/gsr-policy.env",
                     "COPY blocked-child /tmp/gitrun-blocked-child",

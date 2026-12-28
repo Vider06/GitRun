@@ -867,6 +867,19 @@ def security_regression():
     )
     tests.append(
         (
+            "Vault stale-handle transaction regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-vault",
+                "stale_vault_handles_merge_concurrent_scoped_mutations",
+            ],
+        )
+    )
+    tests.append(
+        (
             "Privileged JSON backup ancestry rejection regression test",
             [
                 "cargo",

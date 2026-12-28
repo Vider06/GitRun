@@ -175,6 +175,8 @@ const MASTER_KEY_FILE: &str = "master.key";
 #[cfg(not(any(kani, verus)))]
 const SECRETS_FILE: &str = "secrets.json";
 #[cfg(not(any(kani, verus)))]
+const TRANSACTION_LOCK_FILE: &str = ".vault-transaction.lock";
+#[cfg(not(any(kani, verus)))]
 const NONCE_LEN: usize = 12;
 #[cfg(not(any(kani, verus)))]
 const DATA_KEY_CONTEXT: &[u8] = b"GitRun/GitVault/data-key/v1";
@@ -235,6 +237,73 @@ pub struct Vault {
 }
 
 #[cfg(not(any(kani, verus)))]
+struct VaultTransactionLock {
+    file: fs::File,
+}
+
+#[cfg(all(not(any(kani, verus)), unix))]
+impl VaultTransactionLock {
+    fn acquire(dir: &Path) -> Result<Self> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::fd::AsRawFd;
+
+        let path = dir.join(TRANSACTION_LOCK_FILE);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 => {
+                return Err(VaultError::UnsafePath("vault transaction lock must be a regular, single-link file".into()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let file = fs::OpenOptions::new().read(true).write(true).create(true)
+            .mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(VaultError::UnsafePath("vault transaction lock is not a regular, single-link file".into()));
+        }
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(Self { file })
+    }
+}
+
+#[cfg(all(not(any(kani, verus)), not(unix)))]
+impl VaultTransactionLock {
+    fn acquire(_dir: &Path) -> Result<Self> {
+        Err(VaultError::UnsafePath("cross-process vault transactions are unsupported on this platform".into()))
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+impl Drop for VaultTransactionLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn read_vault_data(dir: &Path) -> Result<VaultFile> {
+    let path = dir.join(SECRETS_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            Err(VaultError::UnsafePath("secrets.json must be a regular, non-symlink file".into()))
+        }
+        Ok(_) => {
+            let raw = read_private_vault_file(&path, "secrets.json")?;
+            Ok(serde_json::from_str(&raw)?)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(VaultFile::default()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
 impl Vault {
     /// Opens (or initializes) a vault at `dir`, generating a new master key
     /// on first use. `dir` should be a path only GitRun's own processes can
@@ -251,6 +320,7 @@ impl Vault {
         let dir = dir.into();
         fs::create_dir_all(&dir)?;
         secure_vault_directory(&dir)?;
+        let _transaction = VaultTransactionLock::acquire(&dir)?;
         let key_bytes = load_or_create_master_key(&dir, events.as_ref())?;
         let legacy_cipher = Aes256Gcm::new_from_slice(&key_bytes)
             .map_err(|_| VaultError::InvalidMasterKey(key_bytes.len()))?;
@@ -258,20 +328,7 @@ impl Vault {
         let cipher = Aes256Gcm::new_from_slice(&data_key)
             .map_err(|_| VaultError::InvalidMasterKey(data_key.len()))?;
 
-        let secrets_path = dir.join(SECRETS_FILE);
-        let data = match fs::symlink_metadata(&secrets_path) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                return Err(VaultError::UnsafePath(
-                    "secrets.json must be a regular, non-symlink file".to_owned(),
-                ));
-            }
-            Ok(_) => {
-                let raw = read_private_vault_file(&secrets_path, "secrets.json")?;
-                serde_json::from_str(&raw)?
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => VaultFile::default(),
-            Err(error) => return Err(error.into()),
-        };
+        let data = read_vault_data(&dir)?;
 
         Ok(Self {
             dir,
@@ -328,6 +385,8 @@ impl Vault {
             // secret content; still report them with the correct operation.
             .map_err(|_| VaultError::EncryptionFailed(name.to_owned()))?;
 
+        let _transaction = VaultTransactionLock::acquire(&self.dir)?;
+        self.data = read_vault_data(&self.dir)?;
         let key = storage_key(name, &scope);
         let replacement = StoredSecret {
             nonce: base64_encode(&nonce_bytes),
@@ -436,6 +495,8 @@ impl Vault {
     }
 
     pub fn delete_scoped(&mut self, name: &str, scope: &Scope) -> Result<()> {
+        let _transaction = VaultTransactionLock::acquire(&self.dir)?;
+        self.data = read_vault_data(&self.dir)?;
         let key = storage_key(name, scope);
         let removed = self
             .data
@@ -1206,6 +1267,23 @@ mod tests {
         assert!(names.contains(&"a".to_owned()));
         assert!(names.contains(&"b".to_owned()));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_vault_handles_merge_concurrent_scoped_mutations() {
+        let dir = temp_vault_dir();
+        let mut first = Vault::open(&dir).unwrap();
+        let mut second = Vault::open(&dir).unwrap();
+        first.set_scoped("FIRST", "one", Scope::Repo("owner/one".into())).unwrap();
+        second.set_scoped("SECOND", "two", Scope::Repo("owner/two".into())).unwrap();
+        let current = Vault::open(&dir).unwrap();
+        assert_eq!(current.get_scoped("FIRST", &Scope::Repo("owner/one".into())).unwrap(), "one");
+        assert_eq!(current.get_scoped("SECOND", &Scope::Repo("owner/two".into())).unwrap(), "two");
+        first.delete_scoped("SECOND", &Scope::Repo("owner/two".into())).unwrap_err();
+        let current = Vault::open(&dir).unwrap();
+        assert_eq!(current.get_scoped("SECOND", &Scope::Repo("owner/two".into())).unwrap(), "two");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

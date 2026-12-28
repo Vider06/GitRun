@@ -315,6 +315,8 @@ pub struct GtuuConfig<'a> {
     pub gsr_policy_env: &'a [(String, String)],
     /// Repository-specific Docker socket compatibility policy.
     pub docker_socket_enabled_for_repo: &'a dyn Fn(&str) -> bool,
+    /// Host-mount-capable repositories require one-use runner registrations.
+    pub single_use_for_mounts_for_repo: &'a dyn Fn(&str) -> bool,
 }
 
 /// Updates every permanent container for the configured repositories whose
@@ -471,7 +473,9 @@ fn update_one(
         UpdateCurrentImage::Present(id) => id,
         UpdateCurrentImage::Missing => return Ok(UpdateOutcome::Missing),
     };
-    if old_image_id == new_image_id && !force_replace {
+    let require_single_use = (config.single_use_for_mounts_for_repo)(repo);
+    let ephemeral_mismatch = require_single_use && !docker::container_is_ephemeral(name)?;
+    if old_image_id == new_image_id && !force_replace && !ephemeral_mismatch {
         return Ok(UpdateOutcome::Current);
     }
 
@@ -499,7 +503,7 @@ fn update_one(
         image: config.image,
         labels: config.runner_labels,
         no_default_labels: false,
-        ephemeral: config.ephemeral,
+        ephemeral: config.ephemeral || require_single_use,
         disable_update: config.disable_update,
         cpus: config.cpus,
         memory: config.memory,

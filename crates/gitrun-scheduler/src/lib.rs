@@ -2576,6 +2576,9 @@ fn create_runner(
         gitrun_core::GitRunSettings::path_for_state_dir(state_dir),
     )?;
     let repository_settings = settings.effective_for_repository(repo);
+    let mount_single_use = repository_settings.docker.allowed_mounts.enabled
+        && repository_settings.docker.allowed_mounts.rules.iter().any(|rule| rule.allow)
+        && repository_settings.docker.logic_containers.values().any(|container| container.mountable);
     let docker_socket_gid = if repository_settings.docker.direct_socket_enabled {
         resolve_docker_socket_gid()?
     } else {
@@ -2643,7 +2646,8 @@ fn create_runner(
             // claimed by a later workflow job.
             ephemeral: config.ephemeral
                 || dispatch_route_id.is_some()
-                || (is_windows && !permanent),
+                || (is_windows && !permanent)
+                || (!is_windows && mount_single_use),
             disable_update: config.runner_disable_update,
             cpus: resource_allocation
                 .map(|allocation| allocation.cpus.as_str())
@@ -3557,6 +3561,12 @@ pub fn run_gtuu_with_options(
             .docker
             .direct_socket_enabled
     };
+    let single_use_for_mounts_for_repo = |repo: &str| {
+        let docker = settings.effective_for_repository(repo).docker;
+        docker.allowed_mounts.enabled
+            && docker.allowed_mounts.rules.iter().any(|rule| rule.allow)
+            && docker.logic_containers.values().any(|container| container.mountable)
+    };
     let docker_socket_gid = if config
         .repositories
         .iter()
@@ -3595,6 +3605,7 @@ pub fn run_gtuu_with_options(
         docker_socket_hardening: config.gsr_docker_socket_hardening,
         gsr_policy_env: &gsr_policy_env,
         docker_socket_enabled_for_repo: &socket_enabled_for_repo,
+        single_use_for_mounts_for_repo: &single_use_for_mounts_for_repo,
     };
     if check_only {
         let report = gtuu::check_permanent_containers(&gtuu_config, repository_filter)?;

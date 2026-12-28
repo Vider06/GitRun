@@ -1335,6 +1335,17 @@ fn container_label_on(host: &DockerHost, name: &str, label: &str) -> Result<Opti
     let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok((!value.is_empty()).then_some(value))
 }
+
+#[cfg(not(any(kani, verus)))]
+pub fn container_is_ephemeral(name: &str) -> Result<bool> {
+    container_is_ephemeral_on(&DockerHost::Local, name)
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn container_is_ephemeral_on(host: &DockerHost, name: &str) -> Result<bool> {
+    Ok(container_label_on(host, name, "gitrun.ephemeral")?
+        .is_some_and(|value| value.eq_ignore_ascii_case("true")))
+}
 #[cfg(not(any(kani, verus)))]
 fn container_status_string(host: &DockerHost, name: &str) -> Result<Option<String>> {
     let output = run_on(host, &["inspect", "-f", "{{json .State}}", name])?;
@@ -2441,6 +2452,8 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         format!("gitrun.repo={}", spec.repo),
         "--label".into(),
         "gitrun.managed=true".into(),
+        "--label".into(),
+        format!("gitrun.ephemeral={}", spec.ephemeral),
         "--label".into(),
         format!(
             "gitrun.runner_home_backend={}",

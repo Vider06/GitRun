@@ -1318,6 +1318,14 @@ fn package_operation_arguments(
     Ok((action, spec))
 }
 
+fn validate_mount_runner_single_use(ephemeral: bool) -> Result<(), &'static str> {
+    if ephemeral {
+        Ok(())
+    } else {
+        Err("GitDockRun host mounts require a single-use runner; recreate this runner with ephemeral registration")
+    }
+}
+
 struct ApiExecutionBackend {
     config: Config,
     state_dir: std::path::PathBuf,
@@ -2144,6 +2152,9 @@ impl ApiExecutionBackend {
     fn dock_mount(&self, request: &AuthorizedOperation) -> Result<ExecutionResult, ExecutionError> {
         let _lifecycle_guard = acquire_gitdock_lifecycle_guard(&self.state_dir).map_err(failed)?;
         let binding = self.require_dock_binding_record(request)?;
+        let ephemeral = docker::container_is_ephemeral(&binding.container_id)
+            .map_err(|error| failed(format!("verify single-use mount runner: {error}")))?;
+        validate_mount_runner_single_use(ephemeral).map_err(failed)?;
         let source = arg(request, "source")?;
         let target = arg(request, "target")?;
         let read_only = match arg(request, "read_only")? {
@@ -4255,6 +4266,15 @@ mod mount_runtime_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mount_rejects_reusable_runner_before_host_attach() {
+        assert!(validate_mount_runner_single_use(true).is_ok());
+        assert_eq!(
+            validate_mount_runner_single_use(false),
+            Err("GitDockRun host mounts require a single-use runner; recreate this runner with ephemeral registration")
+        );
     }
 
     #[test]

@@ -823,6 +823,19 @@ def security_regression():
     )
     tests.append(
         (
+            "GitDockRun host mounts require single-use runner regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "mount_rejects_reusable_runner_before_host_attach",
+            ],
+        )
+    )
+    tests.append(
+        (
             "GitInstallRun operation-to-package-manager dispatch regression tests",
             [
                 "cargo",

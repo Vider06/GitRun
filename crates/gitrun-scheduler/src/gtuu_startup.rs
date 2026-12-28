@@ -133,6 +133,12 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
             .docker
             .direct_socket_enabled
     };
+    let single_use_for_mounts_for_repo = |repo: &str| {
+        let docker = settings.effective_for_repository(repo).docker;
+        docker.allowed_mounts.enabled
+            && docker.allowed_mounts.rules.iter().any(|rule| rule.allow)
+            && docker.logic_containers.values().any(|container| container.mountable)
+    };
     let docker_socket_gid = if config
         .repositories
         .iter()
@@ -178,6 +184,7 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
         docker_socket_hardening: config.gsr_docker_socket_hardening,
         gsr_policy_env: &gsr_policy_env,
         docker_socket_enabled_for_repo: &socket_enabled_for_repo,
+        single_use_for_mounts_for_repo: &single_use_for_mounts_for_repo,
     };
 
     match crate::gtuu::update_permanent_containers(&client, &gtuu_config) {

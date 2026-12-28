@@ -276,6 +276,17 @@ impl Config {
 
     pub fn from_env_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let content = Self::read_config_file(path.as_ref())?;
+        Self::from_env_contents(&content)
+    }
+
+    /// Reads a bounded configuration snapshot using the same no-follow and
+    /// regular-file checks as from_env_file, for callers that must validate
+    /// and later publish exactly the same bytes.
+    pub fn read_env_file_contents(path: impl AsRef<Path>) -> Result<String, ConfigError> {
+        Self::read_config_file(path.as_ref())
+    }
+
+    pub fn from_env_contents(content: &str) -> Result<Self, ConfigError> {
         let mut lookup = std::collections::HashMap::new();
         for (line_index, raw) in content.lines().enumerate() {
             let line = raw.trim();
@@ -283,8 +294,6 @@ impl Config {
                 continue;
             }
             let Some((raw_key, value)) = line.split_once('=') else {
-                // Do not echo the malformed line: it may be a pasted secret
-                // or token that accidentally omitted its key and '='.
                 return Err(ConfigError::Invalid(format!(
                     "invalid env file syntax at line {}: expected KEY=VALUE",
                     line_index + 1

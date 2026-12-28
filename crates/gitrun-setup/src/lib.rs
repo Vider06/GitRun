@@ -2925,7 +2925,8 @@ pub fn repair_installed_runtime_permissions(config_path: &Path) -> Result<(), Se
     // destination has been parsed and validated successfully.
     let desktop_uid = (config_metadata.uid() != 0).then_some(config_metadata.uid());
 
-    let config = Config::from_env_file(config_path)?;
+    let config_snapshot = Config::read_env_file_contents(config_path)?;
+    let config = Config::from_env_contents(&config_snapshot)?;
     config.validate()?;
     let state_dir = PathBuf::from(&config.state_dir);
     if desktop_uid.is_some() && state_dir != Path::new("/var/lib/gitrun") {
@@ -2967,7 +2968,7 @@ pub fn repair_installed_runtime_permissions(config_path: &Path) -> Result<(), Se
     // retains the legacy owner that enforces the non-standard-path restriction
     // on every retry.
     if desktop_uid.is_some() {
-        secure_system_config_file(config_path, desktop_uid)?;
+        secure_system_config_file_snapshot(config_path, desktop_uid, config_snapshot.as_bytes())?;
     }
 
     Ok(())
@@ -3069,6 +3070,7 @@ fn publish_root_owned_snapshot(
     gid: u32,
     mode: u32,
     max_bytes: u64,
+    expected_contents: Option<&[u8]>,
 ) -> Result<(), SetupError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
@@ -3108,6 +3110,11 @@ fn publish_root_owned_snapshot(
 
     let mut snapshot = Vec::with_capacity(before.len() as usize);
     (&source).take(max_bytes + 1).read_to_end(&mut snapshot)?;
+    if expected_contents.is_some_and(|expected| expected != snapshot.as_slice()) {
+        return Err(SetupError::Command(
+            "legacy trusted file changed after configuration validation; refusing to publish different bytes".into(),
+        ));
+    }
     let after = source.metadata()?;
     if snapshot.len() as u64 > max_bytes
         || before.dev() != after.dev()
@@ -3192,6 +3199,7 @@ pub fn secure_system_settings_file(
         expected_gid,
         mode,
         1024 * 1024,
+        None,
     )?;
 
     let final_metadata = fs::symlink_metadata(path)?;
@@ -3212,14 +3220,31 @@ pub fn secure_system_settings_file(
 /// Keep the credential-bearing system configuration readable only by root.
 /// Desktop and terminal UIs access it through the persistent Control Manager.
 #[cfg(not(any(kani, verus)))]
-pub fn secure_system_config_file(path: &Path, _desktop_uid: Option<u32>) -> Result<(), SetupError> {
+pub fn secure_system_config_file(path: &Path, desktop_uid: Option<u32>) -> Result<(), SetupError> {
+    secure_system_config_file_inner(path, desktop_uid, None)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn secure_system_config_file_snapshot(
+    path: &Path,
+    desktop_uid: Option<u32>,
+    expected_contents: &[u8],
+) -> Result<(), SetupError> {
+    secure_system_config_file_inner(path, desktop_uid, Some(expected_contents))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn secure_system_config_file_inner(
+    path: &Path,
+    _desktop_uid: Option<u32>,
+    expected_contents: Option<&[u8]>,
+) -> Result<(), SetupError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let parent = path
         .parent()
         .ok_or_else(|| SetupError::Command("system config path has no parent directory".into()))?;
     validate_root_owned_directory_chain(parent)?;
-
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 {
         return Err(SetupError::Command(
@@ -3227,7 +3252,15 @@ pub fn secure_system_config_file(path: &Path, _desktop_uid: Option<u32>) -> Resu
         ));
     }
 
-    publish_root_owned_snapshot(path, Some(metadata.uid()), 0, 0, 0o600, 1024 * 1024)?;
+    publish_root_owned_snapshot(
+        path,
+        Some(metadata.uid()),
+        0,
+        0,
+        0o600,
+        1024 * 1024,
+        expected_contents,
+    )?;
 
     let final_metadata = fs::symlink_metadata(path)?;
     if final_metadata.file_type().is_symlink()

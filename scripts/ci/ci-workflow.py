@@ -36,6 +36,53 @@ def run(args, env=None, check=True, capture=False, cwd=ROOT):
     return p
 
 
+def bootstrap():
+    runner_temp = Path(os.environ["RUNNER_TEMP"])
+    ci_dir = runner_temp / "gitrun-ci"
+    paths = {
+        "CI_DIR": ci_dir,
+        "CI_LOGS": ci_dir / "logs",
+        "CI_STEPS": ci_dir / "steps.tsv",
+        "CI_CACHES": ci_dir / "caches.tsv",
+        "CI_CHECKS": ci_dir / "checks.tsv",
+        "CI_ANNOT": ci_dir / "annotations.txt",
+        "CI_TAILS": ci_dir / "tails.txt",
+        "CI_DETAILS": ci_dir / "details.md",
+    }
+    paths["CI_LOGS"].mkdir(parents=True, exist_ok=True)
+    for name in ("CI_STEPS", "CI_CACHES", "CI_CHECKS", "CI_ANNOT", "CI_TAILS", "CI_DETAILS"):
+        paths[name].touch(exist_ok=True)
+    now = int(time.time())
+    (ci_dir / "t0").write_text(f"{now}\n", encoding="utf-8")
+    (ci_dir / "started_at").write_text(
+        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") + "\n",
+        encoding="utf-8",
+    )
+    ghfile("GITHUB_ENV", "".join(f"{name}={path}\n" for name, path in paths.items()))
+    print("GitRun CI bootstrap")
+    print(f"Runner: {os.getenv('RUNNER_NAME', 'unknown')} ({os.getenv('RUNNER_OS', 'unknown')}/{os.getenv('RUNNER_ARCH', 'unknown')})")
+    print(f"Workspace: {ROOT}")
+    print(f"Python: {sys.version.split()[0]}")
+    jq = shutil.which("jq")
+    if jq is None:
+        arch = os.getenv("RUNNER_ARCH", "X64").lower()
+        assets = {
+            "x64": (
+                "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64",
+                "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f",
+            ),
+            "arm64": (
+                "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64",
+                "8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309",
+            ),
+        }
+        if arch not in assets:
+            raise RuntimeError(f"jq bootstrap does not support runner architecture {arch}")
+        url, digest = assets[arch]
+        jq = ensure_pinned_tool("jq", "1.8.2", url, digest)
+    print(f"jq: {jq}")
+
+
 def start_clock():
     now = int(time.time())
     ghfile("GITHUB_ENV", f"GITRUN_JOB_STARTED={now}\n")
@@ -409,6 +456,121 @@ def supervised_execute_e2e():
     )
 
 
+def docker_supervised_execute_e2e():
+    if not Path("/var/run/docker.sock").is_socket():
+        raise RuntimeError("Docker socket is unavailable for supervised Execute E2E")
+    run(["docker", "info"])
+    run(["cargo", "build", "--locked", "-p", "gitrun-gsr", "--bin", "gitrun-gsr-agent"])
+
+    with tempfile.TemporaryDirectory(prefix="gitrun-docker-exec-e2e-") as temporary:
+        context = Path(temporary)
+        shutil.copy2(ROOT / "target/release/gitrun-gsr-agent", context / "gitrun-gsr-agent")
+        (context / "gsr-policy.env").write_text(
+            "\n".join(
+                [
+                    "GITRUN_GSR_COMMAND_POLICY_ENABLED=true",
+                    "GITRUN_GSR_ALLOW_UNSAFE_RUNNER=false",
+                    "GITRUN_GSR_COMMAND_BASELINE_BLACKLIST_ENABLED=false",
+                    "GITRUN_GSR_COMMAND_BLACKLIST_ENABLED=true",
+                    "GITRUN_GSR_COMMAND_BLACKLIST=/tmp/gitrun-blocked-child",
+                    "GITRUN_GSR_COMMAND_WHITELIST_ENABLED=false",
+                    "GITRUN_GSR_COMMAND_WHITELIST=",
+                    "GITRUN_GSR_VIOLATION_ACTION=kill",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        (context / "blocked-child").write_text(
+            "#!/bin/sh\ntouch /tmp/gitrun-blocked-child-ran\n",
+            encoding="utf-8",
+        )
+        (context / "Dockerfile").write_text(
+            "\n".join(
+                [
+                    "FROM debian:bookworm-slim",
+                    "COPY gitrun-gsr-agent /usr/local/bin/gitrun-gsr-agent",
+                    "COPY gsr-policy.env /run/gitrun/gsr-policy.env",
+                    "COPY blocked-child /tmp/gitrun-blocked-child",
+                    "RUN printf 'runner:x:1000:1000:runner:/home/runner:/usr/sbin/nologin\\n' >> /etc/passwd"
+                    " && printf 'runner:x:1000:\\n' >> /etc/group"
+                    " && mkdir -p /home/runner /run/gitrun"
+                    " && chown -R runner:runner /home/runner"
+                    " && chown root:root /run/gitrun /run/gitrun/gsr-policy.env"
+                    " && chmod 0755 /run/gitrun"
+                    " && chmod 0444 /run/gitrun/gsr-policy.env"
+                    " && chmod 0755 /usr/local/bin/gitrun-gsr-agent /tmp/gitrun-blocked-child",
+                    'CMD ["sleep", "infinity"]',
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        image = "gitrun-gsr-docker-e2e:ci"
+        container = "gitrun-gsr-docker-e2e"
+        run(["docker", "build", "--pull", "-t", image, str(context)])
+        try:
+            run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    container,
+                    "--cap-add",
+                    "SYS_PTRACE",
+                    "--security-opt",
+                    "seccomp=unconfined",
+                    image,
+                ]
+            )
+            result = run(
+                [
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "-p",
+                    "gitrun-scheduler",
+                    "--no-run",
+                    "--message-format=json",
+                ],
+                capture=True,
+            )
+            executable = None
+            for line in result.stdout.splitlines():
+                try:
+                    message = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                target = message.get("target", {})
+                if (
+                    message.get("reason") == "compiler-artifact"
+                    and target.get("test") is True
+                    and target.get("name") == "gitrun_scheduler"
+                    and message.get("executable")
+                ):
+                    executable = message["executable"]
+                    break
+            if not executable:
+                raise RuntimeError("Cargo did not report the gitrun-scheduler test executable")
+            test_env = os.environ.copy()
+            test_env["GITRUN_DOCKER_EXEC_E2E_CONTAINER"] = container
+            run(
+                [
+                    executable,
+                    "--exact",
+                    "docker::tests::supervised_docker_execute_wrappers_enforce_descendant_policy",
+                    "--ignored",
+                    "--nocapture",
+                ],
+                env=test_env,
+            )
+        finally:
+            run(["docker", "rm", "-f", container], check=False)
+            run(["docker", "image", "rm", image], check=False)
+
+
 def security_regression():
     tests = [
         (
@@ -634,6 +796,7 @@ def security_regression():
     if not run_cargo_group(tests):
         raise SystemExit(1)
     supervised_execute_e2e()
+    docker_supervised_execute_e2e()
 
 
 def watchdog_regression():
@@ -4312,6 +4475,7 @@ def validate_cargo_lockfiles():
 
 
 CMDS = {
+    "bootstrap": bootstrap,
     "selftest": selftest,
     "rust-source-inventory": rust_source_inventory,
     "install-verus": install_verus,

@@ -3937,6 +3937,78 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a Docker fixture started by scripts/ci/ci-workflow.py"]
+    fn supervised_docker_execute_wrappers_enforce_descendant_policy() {
+        let container = std::env::var("GITRUN_DOCKER_EXEC_E2E_CONTAINER")
+            .expect("CI must provide the Docker E2E container name");
+        let allowed = ["/bin/echo", "gitrun-docker-supervised-ok"];
+        let output = exec_container_supervised_as_runner(&container, &allowed)
+            .expect("non-streaming supervised Docker Execute must start");
+        assert!(
+            output.status.success(),
+            "non-streaming supervised Execute failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("gitrun-docker-supervised-ok"));
+
+        let mut streamed = Vec::new();
+        let stream_status = exec_container_stream_supervised_as_runner(
+            &container,
+            &allowed,
+            |is_stderr, bytes| {
+                if !is_stderr {
+                    streamed.extend_from_slice(bytes);
+                }
+            },
+        )
+        .expect("streaming supervised Docker Execute must start");
+        assert_eq!(stream_status, 0, "streaming allowed command must succeed");
+        assert!(String::from_utf8_lossy(&streamed).contains("gitrun-docker-supervised-ok"));
+
+        let blocked = ["/bin/sh", "-c", "/tmp/gitrun-blocked-child"];
+        let blocked_output = exec_container_supervised_as_runner(&container, &blocked)
+            .expect("non-streaming blocked Docker Execute must return an exit status");
+        assert!(
+            !blocked_output.status.success(),
+            "non-streaming Execute allowed a blacklisted descendant"
+        );
+        let marker_check = exec_container_as_runner(
+            &container,
+            &["/usr/bin/test", "!", "-e", "/tmp/gitrun-blocked-child-ran"],
+        )
+        .expect("marker check must execute");
+        assert!(
+            marker_check.status.success(),
+            "blacklisted descendant ran during non-streaming Execute"
+        );
+
+        let mut blocked_stream = Vec::new();
+        let blocked_stream_status = exec_container_stream_supervised_as_runner(
+            &container,
+            &blocked,
+            |is_stderr, bytes| {
+                if is_stderr {
+                    blocked_stream.extend_from_slice(bytes);
+                }
+            },
+        )
+        .expect("streaming blocked Docker Execute must return an exit status");
+        assert_ne!(
+            blocked_stream_status, 0,
+            "streaming Execute allowed a blacklisted descendant"
+        );
+        let marker_check = exec_container_as_runner(
+            &container,
+            &["/usr/bin/test", "!", "-e", "/tmp/gitrun-blocked-child-ran"],
+        )
+        .expect("streaming marker check must execute");
+        assert!(
+            marker_check.status.success(),
+            "blacklisted descendant ran during streaming Execute"
+        );
+    }
+
+    #[test]
     fn workflow_exec_user_is_explicitly_unprivileged() {
         assert_eq!(exec_user_arguments(Some("runner")), ["--user", "runner"]);
         assert!(exec_user_arguments(None).is_empty());

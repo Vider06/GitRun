@@ -359,15 +359,9 @@ pub fn provision(
                         }
                     };
                     if qgroup_exists(&report, &qgroup) {
-                        if !qgroup_registry_recorded {
-                            append_registry(
-                                &btrfs_qgroup_registry_path(&root),
-                                &btrfs_qgroup_registry_entry(&name),
-                            )?;
-                        }
-                        return Err(format!(
-                            "{error}; qgroup exists after failed creation; preserving the subvolume and registry entry for safe cleanup"
-                        ));
+                        // This attempt did not create the qgroup. It may belong
+                        // to another runner or predate this provisioning attempt;
+                        // never register it as ours or let orphan cleanup destroy it.
                     }
                     if qgroup_registry_recorded {
                         remove_registry_entry(
@@ -798,9 +792,20 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
                 .parse::<u64>()
                 .map_err(|_| "invalid Btrfs subvolume ID")?;
             let qgroup = format!("1/{}", qgroup_id(&name));
+            let registry = btrfs_qgroup_registry_path(&root);
+            let registry_entry = btrfs_qgroup_registry_entry(&name);
+            let registry_contents = read_registry(&registry)?;
+            let qgroup_registered = registry_contents
+                .lines()
+                .any(|line| line == registry_entry);
             let report = output("btrfs", &["qgroup", "show", "--raw", root_string])?;
 
             if qgroup_exists(&report, &qgroup) {
+                if !qgroup_registered {
+                    return Err(format!(
+                        "refusing to destroy unregistered Btrfs qgroup {qgroup}; preserving runner home"
+                    ));
+                }
                 let _ = output(
                     "btrfs",
                     &[
@@ -813,10 +818,7 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
                 );
                 output("btrfs", &["qgroup", "destroy", &qgroup, root_string])?;
             }
-            remove_registry_entry(
-                &btrfs_qgroup_registry_path(&root),
-                &format!("{}:", qgroup_id(&name)),
-            )?;
+            remove_registry_entry(&registry, &format!("{}:", qgroup_id(&name)))?;
             output("btrfs", &["subvolume", "delete", path_string])?;
         }
         Backend::Xfs => {
@@ -1507,6 +1509,29 @@ esac
             .next()
             .unwrap();
         assert!(!collision_attempt.contains("btrfs qgroup destroy"));
+        assert!(!collision_root.join("runner-1").exists());
+        assert!(
+            read_registry(&btrfs_qgroup_registry_path(&collision_root))
+                .unwrap()
+                .is_empty()
+        );
+
+        let foreign_qgroup_root = harness_root.join("foreign-qgroup-root");
+        std::fs::create_dir(&foreign_qgroup_root).unwrap();
+        let foreign_home = foreign_qgroup_root.join("runner-1");
+        std::fs::create_dir(&foreign_home).unwrap();
+        let foreign_log_before = std::fs::read_to_string(
+            std::env::var_os("GITRUN_TEST_LOG").unwrap()
+        ).unwrap().len();
+        assert!(cleanup(Backend::Btrfs, &foreign_home).is_err());
+        assert!(foreign_home.exists());
+        let foreign_log = std::fs::read_to_string(
+            std::env::var_os("GITRUN_TEST_LOG").unwrap()
+        ).unwrap();
+        assert!(
+            !foreign_log[foreign_log_before..].contains("btrfs qgroup destroy"),
+            "cleanup must preserve an unregistered qgroup"
+        );
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let xfs_rollback_root = harness_root.join("xfs-rollback-root");

@@ -4364,7 +4364,8 @@ mod tests {
             .split("fn repair_system_runtime_directory")
             .next()
             .unwrap();
-        let parse = repair.find("Config::from_env_file(config_path)").unwrap();
+        let snapshot = repair.find("Config::read_env_file_contents(config_path)").unwrap();
+        let parse = repair.find("Config::from_env_contents(&config_snapshot)").unwrap();
         let path_policy = repair
             .find("state_dir != Path::new(\"/var/lib/gitrun\")")
             .unwrap();
@@ -4379,6 +4380,7 @@ mod tests {
             .find("secure_system_config_file(config_path, desktop_uid)")
             .unwrap();
 
+        assert!(snapshot < parse);
         assert!(parse < path_policy);
         assert!(path_policy < settings_preflight);
         assert!(settings_preflight < state_migration);

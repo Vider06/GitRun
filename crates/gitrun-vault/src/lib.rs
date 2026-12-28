@@ -1611,6 +1611,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn root_reopens_a_user_owned_vault_lock_as_the_directory_owner() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
+        let dir = temp_dir("root-reopen-user-vault-lock");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock_path = dir.join(TRANSACTION_LOCK_FILE);
+        std::fs::write(&lock_path, b"").unwrap();
+        let directory = CString::new(dir.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::chown(directory.as_ptr(), 65_534, 65_534) }, 0);
+
+        let lock = VaultTransactionLock::acquire(&dir).unwrap();
+        assert_eq!(lock.metadata().unwrap().uid(), 65_534);
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn transaction_lock_owner_matches_vault_directory_owner() {
         use std::os::unix::fs::MetadataExt;
         let dir = temp_dir("transaction-lock-owner");

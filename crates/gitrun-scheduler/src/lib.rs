@@ -2320,18 +2320,27 @@ fn execute(
             // same specialized backend/image instead of silently using the
             // generic local default.
             let prior_runner_labels = if route_labels.is_none() {
-                client
+                let runner = client
                     .list_runners(repo)?
                     .into_iter()
                     .find(|runner| runner.name == *name)
-                    .map(|runner| {
-                        runner
-                            .labels
-                            .into_iter()
-                            .map(|label| label.name)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
+                    .ok_or_else(|| {
+                        std::io::Error::other(format!(
+                            "cannot recover the registered labels for orphaned runner {name}; refusing to replace its specialized backend/image with a generic runner"
+                        ))
+                    })?;
+                let labels = runner
+                    .labels
+                    .into_iter()
+                    .map(|label| label.name)
+                    .collect::<Vec<_>>();
+                if labels.is_empty() {
+                    return Err(std::io::Error::other(format!(
+                        "orphaned runner {name} has no registered selection labels; refusing unsafe generic recreation"
+                    ))
+                    .into());
+                }
+                labels
             } else {
                 Vec::new()
             };

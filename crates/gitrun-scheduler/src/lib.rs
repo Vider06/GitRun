@@ -4005,7 +4005,7 @@ mod tests {
     fn console_log_field_escapes_control_characters_without_losing_printable_text() {
         let input = "workflow\nforged: \u{1b}[2J\tname\r\0";
         let escaped = escape_console_log_field(input);
-        assert_eq!(escaped, "workflow\\nforged: \\u{1b}[2J\\tname\\r\\0");
+        assert_eq!(escaped, "workflow\\nforged: \\u{1b}[2J\\tname\\r\\u{0}");
         assert!(!escaped.contains('\n'));
         assert!(!escaped.contains('\r'));
         assert!(!escaped.contains('\u{1b}'));

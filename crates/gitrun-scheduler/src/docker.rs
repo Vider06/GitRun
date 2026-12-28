@@ -1021,6 +1021,10 @@ pub fn running_managed_container_resource_reservations(
 #[cfg(not(any(kani, verus)))]
 pub struct ManagedContainer {
     pub name: String,
+    /// Stable scheduler identity of the Docker backend ("local" or "vm:<name>").
+    pub backend_id: String,
+    /// Exact Docker daemon used for every lifecycle operation on this runner.
+    pub host: DockerHost,
     /// Full immutable Docker identity captured with the inventory snapshot.
     /// Destructive reconciliation actions must use this ID, never re-resolve
     /// a mutable name after the plan has been computed.
@@ -1139,11 +1143,25 @@ pub fn all_managed_container_names_on(host: &DockerHost) -> Result<Vec<String>> 
 /// docker `Status` string and whether they carry the "permanent" label.
 #[cfg(not(any(kani, verus)))]
 pub fn managed_containers(repo: &str) -> Result<Vec<ManagedContainer>> {
-    managed_containers_on(&DockerHost::Local, repo)
+    managed_containers_on_backend(&DockerHost::Local, "local", repo)
 }
 
 #[cfg(not(any(kani, verus)))]
 pub fn managed_containers_on(host: &DockerHost, repo: &str) -> Result<Vec<ManagedContainer>> {
+    managed_containers_on_backend(host, "remote", repo)
+}
+
+/// Inventory managed runners on one named backend. The backend ID is stable
+/// across VM address changes and is retained with the immutable container ID.
+#[cfg(not(any(kani, verus)))]
+pub fn managed_containers_on_backend(
+    host: &DockerHost,
+    backend_id: &str,
+    repo: &str,
+) -> Result<Vec<ManagedContainer>> {
+    if backend_id.trim().is_empty() || backend_id.chars().any(char::is_control) {
+        return Err(DockerError::Command("invalid managed Docker backend identity".into()));
+    }
     let output = run_checked_on(
         host,
         &[
@@ -1261,6 +1279,8 @@ pub fn managed_containers_on(host: &DockerHost, repo: &str) -> Result<Vec<Manage
         }
         containers.push(ManagedContainer {
             name: name.to_owned(),
+            backend_id: backend_id.to_owned(),
+            host: host.clone(),
             id,
             status,
             permanent,

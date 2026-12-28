@@ -39,6 +39,9 @@ pub enum ContainerHealth {
 #[cfg(not(any(kani, verus)))]
 pub struct ContainerView {
     pub name: String,
+    /// Backend and immutable container identity retained in the planner snapshot.
+    pub backend_id: String,
+    pub container_id: String,
     pub health: ContainerHealth,
     pub permanent: bool,
 }
@@ -726,6 +729,8 @@ mod tests {
         input.containers = (0..2)
             .map(|i| ContainerView {
                 name: format!("dynamic-{i}"),
+                backend_id: "local".into(),
+                container_id: format!("{i:064x}"),
                 health: ContainerHealth::Running,
                 permanent: false,
             })
@@ -1056,6 +1061,8 @@ mod tests {
         let mut input = base_input();
         input.containers = vec![ContainerView {
             name: "flaky".into(),
+            backend_id: "local".into(),
+            container_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             health: ContainerHealth::Running,
             permanent: true,
         }];
@@ -1308,6 +1315,8 @@ mod tests {
         input.containers = (0..2)
             .map(|i| ContainerView {
                 name: format!("dynamic-{i}"),
+                backend_id: "local".into(),
+                container_id: format!("{i:064x}"),
                 health: ContainerHealth::Running,
                 permanent: false,
             })

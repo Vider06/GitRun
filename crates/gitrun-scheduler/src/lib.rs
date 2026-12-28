@@ -593,6 +593,94 @@ fn resolve_backend_and_image(
     }
 }
 
+/// Inventory every Docker backend that can receive runners through the
+/// validated Logic Containers rules. A configured VM that cannot be resolved
+/// or inventoried makes the snapshot incomplete, so reconciliation fails
+/// closed instead of creating runners against an understated global cap.
+#[cfg(not(any(kani, verus)))]
+fn managed_containers_for_reconcile(
+    _config: &Config,
+    state_dir: &std::path::Path,
+    vm_registry: &VmResolutionRegistry,
+    repo: &str,
+) -> Result<Vec<docker::ManagedContainer>, Box<dyn std::error::Error>> {
+    let mut containers = docker::managed_containers_on_backend(
+        &docker::DockerHost::Local,
+        "local",
+        repo,
+    )?;
+    let rules = logic_containers::load_rules(&state_dir.join("logic-containers.json"))
+        .map_err(|error| std::io::Error::other(format!(
+            "cannot inventory configured runner backends: {error}"
+        )))?;
+    let mut vm_names = std::collections::BTreeSet::new();
+    for rule in &rules {
+        if let logic_containers::Backend::Vm { vm_name } = &rule.backend {
+            vm_names.insert(vm_name.clone());
+        }
+    }
+    if vm_names.is_empty() {
+        return Ok(containers);
+    }
+    let vm_configs = vm::load_vm_configs(state_dir)
+        .map_err(|error| std::io::Error::other(format!(
+            "cannot load configured VM backends for runner inventory: {error}"
+        )))?;
+    for vm_name in vm_names {
+        let vm_config = vm::find_vm_config(&vm_configs, &vm_name).ok_or_else(|| {
+            std::io::Error::other(format!(
+                "Logic Containers references VM '{vm_name}' but no VM configuration exists; refusing an incomplete runner inventory"
+            ))
+        })?;
+        let host = match vm_resolution::resolve_or_spawn(vm_registry, state_dir, vm_config) {
+            vm_resolution::VmResolutionResult::Ready(host) => host,
+            vm_resolution::VmResolutionResult::Resolving => {
+                return Err(std::io::Error::other(format!(
+                    "VM backend '{vm_name}' is not ready for runner inventory; deferring reconciliation"
+                )).into())
+            }
+            vm_resolution::VmResolutionResult::Failed(error) => {
+                return Err(std::io::Error::other(format!(
+                    "VM backend '{vm_name}' could not be inventoried: {error}"
+                )).into())
+            }
+        };
+        let backend_id = format!("vm:{vm_name}");
+        containers.extend(docker::managed_containers_on_backend(
+            &host,
+            &backend_id,
+            repo,
+        )?);
+    }
+    Ok(containers)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn ensure_unique_backend_runner_names(
+    containers: &[docker::ManagedContainer],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut names = std::collections::HashMap::<&str, &str>::new();
+    for container in containers {
+        if let Some(previous_backend) =
+            names.insert(container.name.as_str(), container.backend_id.as_str())
+        {
+            return Err(std::io::Error::other(format!(
+                "ambiguous managed runner name '{}' exists on backends '{}' and '{}'; refusing name-based GitHub lifecycle reconciliation",
+                container.name, previous_backend, container.backend_id
+            )).into());
+        }
+        if container.id.len() != 64
+            || !container.id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(std::io::Error::other(format!(
+                "managed runner '{}' on backend '{}' has no immutable full container ID",
+                container.name, container.backend_id
+            )).into());
+        }
+    }
+    Ok(())
+}
+
 /// Records that a repo's reconcile cycle panicked/errored hard, so an
 /// operator (or GSR, see `gsr_bridge.rs`) can see the last crash without
 /// having to scroll back through logs.
@@ -922,7 +1010,13 @@ fn reconcile_repo(
         }
     }
 
-    let containers = docker::managed_containers(repo)?;
+    let containers = managed_containers_for_reconcile(
+        config,
+        state_dir,
+        vm_registry,
+        repo,
+    )?;
+    ensure_unique_backend_runner_names(&containers)?;
     // GitDockRun requirements are routing/security metadata: if the file
     // exists but cannot be read or parsed, abort this repo's reconcile cycle
     // rather than silently treating targeted jobs as ordinary local jobs.
@@ -1681,6 +1775,8 @@ fn reconcile_repo(
 fn to_container_view(container: &ManagedContainer) -> ContainerView {
     ContainerView {
         name: container.name.clone(),
+        backend_id: container.backend_id.clone(),
+        container_id: container.id.clone(),
         // Docker has several states besides "running"/"exited"
         // (created, restarting, paused, dead, ...). Only the exact
         // "running" state is healthy enough to be treated as live.
@@ -2090,8 +2186,10 @@ fn execute(
     match action {
         Action::RemoveExited { name } => {
             ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
-            let expected_id = expected_container_id(inventory, name)?;
-            ensure_current_container_identity(name, expected_id)?;
+            let container = expected_container(inventory, name)?;
+            let expected_id = container.id.as_str();
+            let backend = &container.host;
+            ensure_current_container_identity(backend, name, expected_id)?;
             // An exited runner crosses a trust boundary: never restart/reuse
             // its filesystem or credentials. Quarantine the identity first,
             // then remove the container and create a fresh runner if capacity
@@ -2106,7 +2204,7 @@ fn execute(
             if let Err(error) = gitrun_gsr::events::emit(&events_path, &event) {
                 eprintln!("gitrun-autoscaler: failed to emit runner quarantine event: {error}");
             }
-            deregister_and_remove(client, repo, name, expected_id)?;
+            deregister_and_remove(backend, client, repo, name, expected_id)?;
         }
         Action::CreateRunner {
             permanent,
@@ -2182,8 +2280,10 @@ fn execute(
         }
         Action::RecreateOrphaned { name, permanent } => {
             ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
-            let expected_id = expected_container_id(inventory, name)?;
-            ensure_current_container_identity(name, expected_id)?;
+            let container = expected_container(inventory, name)?;
+            let expected_id = container.id.as_str();
+            let backend = &container.host;
+            ensure_current_container_identity(backend, name, expected_id)?;
             let prior = inventory.iter().find(|container| container.name == *name);
             let route_labels = prior
                 .and_then(|container| container.workload_routing_id.as_deref())
@@ -2194,7 +2294,7 @@ fn execute(
             let prewarm_target_epoch = prior.and_then(|container| container.prewarm_target_epoch);
             let prewarm_hold_until_epoch =
                 prior.and_then(|container| container.prewarm_hold_until_epoch);
-            deregister_and_remove(client, repo, name, expected_id)?;
+            deregister_and_remove(backend, client, repo, name, expected_id)?;
             // Preserve the validated workload family/profile on recovery,
             // rather than silently turning a routed runner into a generic one.
             if !create_runner(
@@ -2225,18 +2325,22 @@ fn execute(
         }
         Action::RestartUnresponsive { name } => {
             ensure_not_dock_bound(state_dir, repo, name, "restart unresponsive runner")?;
-            let expected_id = expected_container_id(inventory, name)?;
-            ensure_current_container_identity(name, expected_id)?;
+            let container = expected_container(inventory, name)?;
+            let expected_id = container.id.as_str();
+            let backend = &container.host;
+            ensure_current_container_identity(backend, name, expected_id)?;
             // Track when this container first needed a restart, so the
             // cooldown in ReconcileInput.recovery_age is meaningful on the
             // *next* cycle. This call also seeds the timer on first sight.
             state.recovery_age(name);
-            docker::restart_container(expected_id)?;
+            docker::restart_container_on(backend, expected_id)?;
         }
         Action::RemoveIdle { name } => {
             ensure_not_dock_bound(state_dir, repo, name, "remove idle runner")?;
-            let expected_id = expected_container_id(inventory, name)?;
-            ensure_current_container_identity(name, expected_id)?;
+            let container = expected_container(inventory, name)?;
+            let expected_id = container.id.as_str();
+            let backend = &container.host;
+            ensure_current_container_identity(backend, name, expected_id)?;
 
             // In Automation mode, an idle-runner stop in an allowlisted repo
             // requires a fresh GitHub runner snapshot and a GSR permit before
@@ -2302,7 +2406,7 @@ fn execute(
                         gitrun_gsr::automation_gate::authorize_action(&policy, intent, &audit_path)
                             .map_err(|error| std::io::Error::other(error.to_string()))?;
                     let removed =
-                        remove_if_still_idle(client, repo, name, expected_id, Some(runner.id))?;
+                        remove_if_still_idle(backend, client, repo, name, expected_id, Some(runner.id))?;
                     if let Err(error) = permit.record_outcome(
                         removed,
                         if removed {
@@ -2329,7 +2433,7 @@ fn execute(
                 }
             }
 
-            let _ = remove_if_still_idle(client, repo, name, expected_id, None)?;
+            let _ = remove_if_still_idle(backend, client, repo, name, expected_id, None)?;
             state.clear_idle(name);
         }
     }
@@ -2366,21 +2470,30 @@ fn ensure_not_dock_bound(
 }
 
 #[cfg(not(any(kani, verus)))]
+fn expected_container<'a>(
+    inventory: &'a [docker::ManagedContainer],
+    name: &str,
+) -> Result<&'a docker::ManagedContainer, Box<dyn std::error::Error>> {
+    let mut matches = inventory.iter().filter(|container| container.name == name);
+    let container = matches.next().ok_or_else(|| {
+        std::io::Error::other(format!(
+            "refusing destructive scheduler action: no backend/container identity in inventory for {name}"
+        ))
+    })?;
+    if matches.next().is_some() || container.id.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "refusing destructive scheduler action: ambiguous or empty backend/container identity for {name}"
+        )).into());
+    }
+    Ok(container)
+}
+
+#[cfg(not(any(kani, verus)))]
 fn expected_container_id<'a>(
     inventory: &'a [docker::ManagedContainer],
     name: &str,
 ) -> Result<&'a str, Box<dyn std::error::Error>> {
-    inventory
-        .iter()
-        .find(|container| container.name == name)
-        .map(|container| container.id.as_str())
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| {
-            std::io::Error::other(format!(
-            "refusing destructive scheduler action: no immutable Docker ID in inventory for {name}"
-        ))
-            .into()
-        })
+    Ok(expected_container(inventory, name)?.id.as_str())
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2402,10 +2515,11 @@ fn check_container_identity(
 
 #[cfg(not(any(kani, verus)))]
 fn ensure_current_container_identity(
+    host: &docker::DockerHost,
     name: &str,
     expected_id: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let current_id = docker::container_id(name)?;
+    let current_id = docker::container_id_on(host, name)?;
     check_container_identity(name, expected_id, current_id.as_deref())
         .map_err(std::io::Error::other)?;
     Ok(())
@@ -2413,6 +2527,7 @@ fn ensure_current_container_identity(
 
 #[cfg(not(any(kani, verus)))]
 fn deregister_and_remove(
+    host: &docker::DockerHost,
     client: &GitHubClient,
     repo: &str,
     name: &str,
@@ -2420,15 +2535,15 @@ fn deregister_and_remove(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Recheck the mutable name before touching GitHub registration. Docker
     // removal itself is always pinned to the immutable ID captured at snapshot.
-    ensure_current_container_identity(name, expected_id)?;
+    ensure_current_container_identity(host, name, expected_id)?;
     // Do not remove the container if GitHub cannot be queried: otherwise
     // a transient API failure can leave an orphaned runner registration behind.
     let runners = client.list_runners(repo)?;
     if let Some(runner) = runners.iter().find(|r| r.name == name) {
-        ensure_current_container_identity(name, expected_id)?;
+        ensure_current_container_identity(host, name, expected_id)?;
         client.delete_runner(repo, runner.id)?;
     }
-    docker::remove_container(expected_id)?;
+    docker::remove_container_on(host, expected_id)?;
     Ok(())
 }
 
@@ -2442,13 +2557,14 @@ fn expected_runner_matches_authorized_id(
 
 #[cfg(not(any(kani, verus)))]
 fn remove_if_still_idle(
+    host: &docker::DockerHost,
     client: &GitHubClient,
     repo: &str,
     name: &str,
     expected_id: &str,
     expected_runner_id: Option<u64>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    ensure_current_container_identity(name, expected_id)?;
+    ensure_current_container_identity(host, name, expected_id)?;
     let runner = client
         .list_runners(repo)?
         .into_iter()
@@ -2481,7 +2597,7 @@ fn remove_if_still_idle(
         return Ok(false);
     }
 
-    ensure_current_container_identity(name, expected_id)?;
+    ensure_current_container_identity(host, name, expected_id)?;
     client.delete_runner(repo, runner.id)?;
     docker::remove_container(expected_id)?;
     Ok(true)
@@ -4627,7 +4743,9 @@ mod reconcile_identity_pin_tests {
     fn destructive_action_requires_id_from_original_inventory() {
         let inventory = vec![docker::ManagedContainer {
             name: "gitrun-owner-repo-1".into(),
-            id: "immutable-container-id".into(),
+            backend_id: "local".into(),
+            host: docker::DockerHost::Local,
+            id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             status: "running".into(),
             permanent: false,
             dock_target: false,
@@ -4664,6 +4782,8 @@ mod reconcile_identity_pin_tests {
     fn destructive_action_rejects_empty_inventory_id() {
         let inventory = vec![docker::ManagedContainer {
             name: "runner".into(),
+            backend_id: "local".into(),
+            host: docker::DockerHost::Local,
             id: String::new(),
             status: "running".into(),
             permanent: false,
@@ -4677,6 +4797,65 @@ mod reconcile_identity_pin_tests {
             prewarm_hold_until_epoch: None,
         }];
         assert!(expected_container_id(&inventory, "runner").is_err());
+    }
+}
+
+#[cfg(test)]
+mod backend_runner_inventory_tests {
+    use super::*;
+    use crate::docker::{DockerHost, ManagedContainer};
+
+    fn container(name: &str, backend_id: &str, id: &str) -> ManagedContainer {
+        ManagedContainer {
+            name: name.into(),
+            backend_id: backend_id.into(),
+            host: match backend_id {
+                "local" => DockerHost::Local,
+                other => DockerHost::Remote(other.into()),
+            },
+            id: id.into(),
+            status: "running".into(),
+            permanent: false,
+            dock_target: false,
+            workflow_job: None,
+            workflow_run_id: None,
+            workflow_job_id: None,
+            workload_routing_id: None,
+            prewarm_workload_id: None,
+            prewarm_target_epoch: None,
+            prewarm_hold_until_epoch: None,
+        }
+    }
+
+    #[test]
+    fn backend_inventory_counts_and_preserves_remote_container_identity() {
+        let remote_id = "b".repeat(64);
+        let inventory = vec![
+            container("local-runner", "local", &"a".repeat(64)),
+            container("windows-runner", "vm:windows", &remote_id),
+        ];
+        ensure_unique_backend_runner_names(&inventory).expect("unique names and full IDs");
+        let remote = expected_container(&inventory, "windows-runner")
+            .expect("remote runner in snapshot");
+        assert_eq!(remote.backend_id, "vm:windows");
+        assert_eq!(remote.id, remote_id);
+        assert_eq!(remote.host, DockerHost::Remote("vm:windows".into()));
+    }
+
+    #[test]
+    fn backend_inventory_rejects_ambiguous_names_across_hosts() {
+        let inventory = vec![
+            container("same-runner", "local", &"a".repeat(64)),
+            container("same-runner", "vm:windows", &"b".repeat(64)),
+        ];
+        assert!(ensure_unique_backend_runner_names(&inventory).is_err());
+        assert!(expected_container(&inventory, "same-runner").is_err());
+    }
+
+    #[test]
+    fn backend_inventory_rejects_missing_immutable_container_ids() {
+        let inventory = vec![container("runner", "vm:windows", "short-id")];
+        assert!(ensure_unique_backend_runner_names(&inventory).is_err());
     }
 }
 

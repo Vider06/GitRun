@@ -738,6 +738,17 @@ def security_regression():
             ],
         ),
         (
+            "Scheduler multi-backend runner inventory and immutable identity regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "backend_runner_inventory_tests",
+            ],
+        ),
+        (
             "Runner privileged bootstrap PATH regression tests",
             [
                 "cargo",

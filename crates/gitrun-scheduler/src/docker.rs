@@ -4000,7 +4000,7 @@ mod tests {
         assert_eq!(stream_status, 0, "streaming allowed command must succeed");
         assert!(String::from_utf8_lossy(&streamed).contains("gitrun-docker-supervised-ok"));
 
-        let blocked = ["/bin/sh", "-c", "/tmp/gitrun-blocked-child"];
+        let blocked = ["/bin/sh", "-c", "child=/tmp/gitrun-; child=${child}blocked-child; \"$child\""];
         let blocked_output = exec_container_supervised_as_runner(&container, &blocked)
             .expect("non-streaming blocked Docker Execute must return an exit status");
         assert!(

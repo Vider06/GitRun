@@ -3635,19 +3635,138 @@ fn execute_mount_namespace(
                         libc::_exit(0);
                     }
                     MountAction::Unmount { expected_mount_id } => {
-                        // Check mount identity inside the pinned target
-                        // namespace, immediately before the unmount operation.
                         if mount_id_from_fd(target_fd) != Some(expected_mount_id) {
                             let _ = libc::close(target_fd);
                             libc::_exit(63);
                         }
-                        // umount2 requires a pathname. The target container is
-                        // rejected if CAP_SYS_ADMIN is in its effective or
-                        // bounding set, preventing a workflow process from
-                        // racing this identity check by replacing mounts.
+
+                        // Relocate the pinned mount before pathname-based
+                        // umount. /run is opened without symlinks and must be
+                        // root-owned and non-writable by group/other.
+                        let run_fd = libc::syscall(
+                            libc::SYS_openat2,
+                            root_fd,
+                            c"run".as_ptr(),
+                            &OpenHow {
+                                flags: (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+                                mode: 0,
+                                resolve: 0x02 | 0x04 | 0x08,
+                            } as *const OpenHow,
+                            std::mem::size_of::<OpenHow>(),
+                        ) as libc::c_int;
+                        if run_fd < 0 {
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+                        let mut run_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+                        if libc::fstat(run_fd, run_stat.as_mut_ptr()) != 0 {
+                            let _ = libc::close(run_fd);
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+                        let run_stat = run_stat.assume_init();
+                        if run_stat.st_uid != 0 || (run_stat.st_mode & 0o022) != 0 {
+                            let _ = libc::close(run_fd);
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+
+                        let staging_name = match CString::new(format!(
+                            ".gitrun-unmount-{}-{}",
+                            expected_mount_id,
+                            libc::getpid()
+                        )) {
+                            Ok(name) => name,
+                            Err(_) => {
+                                let _ = libc::close(run_fd);
+                                let _ = libc::close(target_fd);
+                                libc::_exit(66);
+                            }
+                        };
+                        let target_is_dir = target_type == libc::S_IFDIR;
+                        let created = if target_is_dir {
+                            libc::mkdirat(run_fd, staging_name.as_ptr(), 0o700)
+                        } else {
+                            libc::openat(
+                                run_fd,
+                                staging_name.as_ptr(),
+                                libc::O_CREAT | libc::O_EXCL | libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                                0o600,
+                            )
+                        };
+                        if created < 0 {
+                            let _ = libc::close(run_fd);
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+                        if !target_is_dir {
+                            let _ = libc::close(created);
+                        }
+
+                        let staging_fd = libc::syscall(
+                            libc::SYS_openat2,
+                            run_fd,
+                            staging_name.as_ptr(),
+                            &OpenHow {
+                                flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+                                mode: 0,
+                                resolve: 0x02 | 0x04 | 0x08,
+                            } as *const OpenHow,
+                            std::mem::size_of::<OpenHow>(),
+                        ) as libc::c_int;
+                        if staging_fd < 0 {
+                            let _ = libc::unlinkat(
+                                run_fd,
+                                staging_name.as_ptr(),
+                                if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                            );
+                            let _ = libc::close(run_fd);
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+
+                        let moved = libc::syscall(
+                            libc::SYS_move_mount,
+                            target_fd,
+                            c"".as_ptr(),
+                            staging_fd,
+                            c"".as_ptr(),
+                            0x04 | 0x40,
+                        );
                         let _ = libc::close(target_fd);
-                        if libc::umount2(target_relative_c.as_ptr(), 0) != 0 {
+                        let _ = libc::close(staging_fd);
+                        if moved != 0 {
+                            let _ = libc::unlinkat(
+                                run_fd,
+                                staging_name.as_ptr(),
+                                if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                            );
+                            let _ = libc::close(run_fd);
+                            libc::_exit(66);
+                        }
+
+                        let staging_path = match CString::new(format!(
+                            "/run/{}",
+                            staging_name.to_string_lossy()
+                        )) {
+                            Ok(path) => path,
+                            Err(_) => {
+                                let _ = libc::close(run_fd);
+                                libc::_exit(66);
+                            }
+                        };
+                        if libc::umount2(staging_path.as_ptr(), 0) != 0 {
+                            let _ = libc::close(run_fd);
                             libc::_exit(47);
+                        }
+                        let removed = libc::unlinkat(
+                            run_fd,
+                            staging_name.as_ptr(),
+                            if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                        );
+                        let _ = libc::close(run_fd);
+                        if removed != 0 {
+                            libc::_exit(66);
                         }
                         libc::_exit(0);
                     }
@@ -3707,6 +3826,7 @@ fn execute_mount_namespace(
             61 => "inspect staged source identity",
             62 => "reject source path replacement during mount staging",
             63 => "refuse operation because the target kernel mount ID changed or is unavailable",
+            66 => "relocate mount to helper-owned cleanup location before unmount",
             64 => "set read-only attributes on detached source mount before attachment (kernel mount_setattr support is required)",
             _ => "complete namespace operation",
         };

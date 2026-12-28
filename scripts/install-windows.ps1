@@ -112,11 +112,60 @@ if (-not (Test-Path $ComposeFile)) {
 
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 
-$currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-icacls $ConfigDir /inheritance:r | Out-Null
-Assert-LastExitCode "Config directory ACL hardening"
-icacls $ConfigDir /grant:r "${currentUser}:(OI)(CI)(F)" "*S-1-5-18:(OI)(CI)(F)" "*S-1-5-32-544:(OI)(CI)(F)" | Out-Null
-Assert-LastExitCode "Config directory ACL assignment"
+function Set-RestrictedFileSystemAcl {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+        [switch]$Directory
+    )
+
+    $acl = Get-Acl -LiteralPath $Path
+    # Protect the DACL and discard inherited entries, then explicitly remove
+    # every remaining ACE. Replacing only our three grants would preserve
+    # unrelated explicit inheritable permissions from a preexisting directory.
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) {
+        [void]$acl.RemoveAccessRuleSpecific($rule)
+    }
+
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $principals = @(
+        $identity.User,
+        [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+        [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    )
+    $inheritance = [System.Security.AccessControl.InheritanceFlags]::None
+    if ($Directory) {
+        $inheritance = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+            [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    }
+    foreach ($principal in $principals) {
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            $principal,
+            [System.Security.AccessControl.FileSystemRights]::FullControl,
+            $inheritance,
+            [System.Security.AccessControl.PropagationFlags]::None,
+            [System.Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$acl.AddAccessRule($rule)
+    }
+    $acl.SetOwner($identity.User)
+    Set-Acl -LiteralPath $Path -AclObject $acl
+
+    $verified = Get-Acl -LiteralPath $Path
+    if (-not $verified.AreAccessRulesProtected) {
+        throw "DACL protection was not retained for $Path."
+    }
+    $allowed = @($principals | ForEach-Object { $_.Value })
+    foreach ($rule in @($verified.Access)) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or
+            $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -notin $allowed) {
+            throw "Unexpected access rule remains on $Path."
+        }
+    }
+}
+
+Set-RestrictedFileSystemAcl -Path $ConfigDir -Directory
 
 if (-not (Test-Path $EnvFile)) {
     Copy-Item (Join-Path $InstallDir "config\config.example.env") $EnvFile
@@ -198,6 +247,17 @@ try {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $tempEnv = Join-Path $ConfigDir (".gitrun.env.{0}.tmp" -f ([guid]::NewGuid().ToString("N")))
     try {
+        # Create an empty file first, apply a protected DACL, and only then
+        # write the token. The temporary file is in ConfigDir, so replacement
+        # of EnvFile retains this already-restricted file security descriptor.
+        $tempHandle = [System.IO.File]::Open(
+            $tempEnv,
+            [System.IO.FileMode]::CreateNew,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None
+        )
+        $tempHandle.Dispose()
+        Set-RestrictedFileSystemAcl -Path $tempEnv
         [System.IO.File]::WriteAllLines($tempEnv, [string[]]$updatedLines, $utf8NoBom)
         Move-Item -LiteralPath $tempEnv -Destination $EnvFile -Force
     }
@@ -214,11 +274,6 @@ finally {
     $plainToken = $null
     $token = $null
 }
-
-icacls $EnvFile /inheritance:r | Out-Null
-Assert-LastExitCode "Credential file ACL hardening"
-icacls $EnvFile /grant:r "${currentUser}:F" "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
-Assert-LastExitCode "Credential file ACL assignment"
 
 $state = Join-Path $InstallDir "state"
 $logs = Join-Path $InstallDir "logs"

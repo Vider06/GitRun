@@ -3945,11 +3945,11 @@ mod tests {
             "/usr/bin/python3",
             "-c",
             concat!(
-                "import ctypes, errno, sys\\n",
-                "libc = ctypes.CDLL(None, use_errno=True)\\n",
-                "ctypes.set_errno(0); p = libc.prctl(22, 2, 0, 0, 0); pe = ctypes.get_errno()\\n",
-                "ctypes.set_errno(0); s = libc.syscall(317, 1, 0, 0); se = ctypes.get_errno()\\n",
-                "sys.exit(0 if (p, pe, s, se) == (-1, errno.EPERM, -1, errno.EPERM) else 1)\\n",
+                "import ctypes, errno, sys\n",
+                "libc = ctypes.CDLL(None, use_errno=True)\n",
+                "ctypes.set_errno(0); p = libc.prctl(22, 2, 0, 0, 0); pe = ctypes.get_errno()\n",
+                "ctypes.set_errno(0); s = libc.syscall(317, 1, 0, 0); se = ctypes.get_errno()\n",
+                "sys.exit(0 if (p, pe, s, se) == (-1, errno.EPERM, -1, errno.EPERM) else 1)\n",
             ),
         ];
         let seccomp_output = exec_container_supervised_as_runner(&container, &seccomp_probe)

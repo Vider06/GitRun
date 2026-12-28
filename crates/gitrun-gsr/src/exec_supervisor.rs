@@ -1890,16 +1890,16 @@ mod command_validation_tests {
             .expect("make isolated test directory accessible to runner");
         let events = directory.join("gsr-events.jsonl");
         let probe = concat!(
-            "import ctypes, errno, sys\\n",
-            "libc = ctypes.CDLL(None, use_errno=True)\\n",
-            "ctypes.set_errno(0)\\n",
-            "prctl_result = libc.prctl(22, 2, 0, 0, 0)\\n",
-            "prctl_errno = ctypes.get_errno()\\n",
-            "ctypes.set_errno(0)\\n",
-            "seccomp_result = libc.syscall(317, 1, 0, 0)\\n",
-            "seccomp_errno = ctypes.get_errno()\\n",
-            "if (prctl_result, prctl_errno) != (-1, errno.EPERM): sys.exit(1)\\n",
-            "if (seccomp_result, seccomp_errno) != (-1, errno.EPERM): sys.exit(2)\\n",
+            "import ctypes, errno, sys\n",
+            "libc = ctypes.CDLL(None, use_errno=True)\n",
+            "ctypes.set_errno(0)\n",
+            "prctl_result = libc.prctl(22, 2, 0, 0, 0)\n",
+            "prctl_errno = ctypes.get_errno()\n",
+            "ctypes.set_errno(0)\n",
+            "seccomp_result = libc.syscall(317, 1, 0, 0)\n",
+            "seccomp_errno = ctypes.get_errno()\n",
+            "if (prctl_result, prctl_errno) != (-1, errno.EPERM): sys.exit(1)\n",
+            "if (seccomp_result, seccomp_errno) != (-1, errno.EPERM): sys.exit(2)\n",
         );
         let result = run_supervisor_command(
             &events,

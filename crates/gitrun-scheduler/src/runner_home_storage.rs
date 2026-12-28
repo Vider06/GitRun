@@ -381,16 +381,25 @@ pub fn provision(
 }
 
 fn projects_registry_path() -> PathBuf {
-    std::env::var_os("GITRUN_XFS_PROJECTS_FILE").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/projects"))
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("GITRUN_XFS_PROJECTS_FILE") {
+        return PathBuf::from(path);
+    }
+    PathBuf::from("/etc/projects")
 }
 fn projid_registry_path() -> PathBuf {
-    std::env::var_os("GITRUN_XFS_PROJID_FILE").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/etc/projid"))
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("GITRUN_XFS_PROJID_FILE") {
+        return PathBuf::from(path);
+    }
+    PathBuf::from("/etc/projid")
 }
 fn registry_lock_path() -> PathBuf {
-    std::env::var_os("GITRUN_XFS_REGISTRY_LOCK").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/run/lock/gitrun-xfs-project-registry.lock"))
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("GITRUN_XFS_REGISTRY_LOCK") {
+        return PathBuf::from(path);
+    }
+    PathBuf::from("/run/lock/gitrun-xfs-project-registry.lock")
 }
 
 fn with_registry_lock<T>(operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {

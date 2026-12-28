@@ -5534,6 +5534,36 @@ fn record_updater_operation_root_command(
     Err("protected updater history is Linux-only".into())
 }
 
+#[cfg(target_os = "linux")]
+fn lock_system_config_updates(
+    parent: &Path,
+) -> Result<std::fs::File, Box<dyn std::error::Error>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let path = parent.join(".gitrun.env.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != 0
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err("system config update lock is not a private root-owned regular file".into());
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(file)
+}
+
 fn save_config_root_command(input_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !running_as_root() {
         return Err("saving system settings requires administrator privileges".into());
@@ -5548,18 +5578,26 @@ fn save_config_root_command(input_path: &str) -> Result<(), Box<dyn std::error::
     let config: Config = serde_json::from_slice(&bytes)?;
     config.validate()?;
     let system_config = Path::new(TRUSTED_SYSTEM_CONFIG_FILE);
-    let config_metadata = std::fs::symlink_metadata(system_config)?;
     let config_parent = system_config
         .parent()
         .ok_or("system config has no parent directory")?;
     let parent_metadata = std::fs::symlink_metadata(config_parent)?;
-    if config_metadata.file_type().is_symlink()
-        || !config_metadata.is_file()
-        || config_metadata.uid() != 0
-        || config_metadata.permissions().mode() & 0o022 != 0
-        || !parent_metadata.is_dir()
+    if !parent_metadata.is_dir()
+        || parent_metadata.file_type().is_symlink()
         || parent_metadata.uid() != 0
         || parent_metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err("trusted system GitRun config parent is missing or unsafe".into());
+    }
+    // Serialize the entire read/validate/replace/secure sequence so two
+    // administrator-authorized saves cannot overwrite each other's updates.
+    let _config_lock = lock_system_config_updates(config_parent)?;
+    let config_metadata = std::fs::symlink_metadata(system_config)?;
+    if config_metadata.file_type().is_symlink()
+        || !config_metadata.is_file()
+        || config_metadata.nlink() != 1
+        || config_metadata.uid() != 0
+        || config_metadata.permissions().mode() & 0o022 != 0
     {
         return Err("trusted system GitRun config path is missing or unsafe".into());
     }

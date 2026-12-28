@@ -55,7 +55,7 @@ GitDockRun --unmount MOUNT_ID --docked runner
 
 Read/write/execute/melt/mount/unmount operations must match an authorized binding. The host revalidates the immutable Docker ID before privileged operations. `melt` is a filesystem transfer into a target followed by source-container removal; it is not a live mount.
 
-`GitDockRun --execute` is disabled by default because the global API policy does not enable it until an operator explicitly opts in. When enabled, the host requires both the repository/container authorization and the target Logic Container's `execute` capability, then runs the command through the supervised Docker exec path. The command must be one simple executable followed by plain arguments: shell operators, quoting, expansion, and compound shell syntax are rejected. Use ordinary Actions workflow steps for complex scripts; those remain the recommended path inside the runner's supervised process tree.
+`GitDockRun --execute` is disabled by default because the global API policy does not enable it until an operator explicitly opts in. When enabled, the host requires the global API policy, the target Logic Container's `execute` capability, requester binding authorization, and an independently enabled host-side command whitelist that matches the parsed invocation. Only then does it run the command through the supervised Docker exec path. The command must be one simple executable followed by plain arguments: shell operators, quoting, expansion, and compound shell syntax are rejected. Use ordinary Actions workflow steps for complex scripts; those remain the recommended path inside the runner's supervised process tree.
 
 ### Host mounts (Linux local Docker only)
 

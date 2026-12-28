@@ -3752,7 +3752,7 @@ mod tests {
 
     #[test]
     fn supervisor_protocol_requires_the_exact_supported_image_label() {
-        assert!(supervisor_protocol_label_supported("1\\n"));
+        assert!(supervisor_protocol_label_supported("1\n"));
         assert!(!supervisor_protocol_label_supported(""));
         assert!(!supervisor_protocol_label_supported("2"));
         assert!(!supervisor_protocol_label_supported("1-extra"));

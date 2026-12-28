@@ -310,12 +310,12 @@ pub fn provision(
 
             std::fs::create_dir(&path)
                 .map_err(|error| format!("create XFS runner directory: {error}"))?;
-            if let Err(error) = append_registry(projects, &project_line) {
+            if let Err(error) = append_registry(&projects, &project_line) {
                 let _ = std::fs::remove_dir(&path);
                 return Err(error);
             }
-            if let Err(error) = append_registry(project_ids, &project_id_line) {
-                let _ = remove_registry_entry(projects, &format!("{id}:"));
+            if let Err(error) = append_registry(&project_ids, &project_id_line) {
+                let _ = remove_registry_entry(&projects, &format!("{id}:"));
                 let _ = std::fs::remove_dir(&path);
                 return Err(error);
             }
@@ -356,8 +356,8 @@ pub fn provision(
                     "xfs_quota",
                     &["-x", "-c", &format!("project -C {project}"), mount_string],
                 );
-                let _ = remove_registry_entry(projects, &format!("{id}:"));
-                let _ = remove_registry_entry(project_ids, &format!("{project}:"));
+                let _ = remove_registry_entry(&projects, &format!("{id}:"));
+                let _ = remove_registry_entry(&project_ids, &format!("{project}:"));
                 let _ = std::fs::remove_dir(&path);
                 return Err(error);
             }

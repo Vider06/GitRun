@@ -836,7 +836,7 @@ fn refresh_json_backups_impl(
     Ok(created)
 }
 
-#[cfg(not(any(kani, verus)))]
+#[cfg(all(not(any(kani, verus)), unix))]
 fn validate_protected_backup_root(root: &Path) -> Result<(), UpdateError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -876,7 +876,7 @@ fn validate_protected_backup_root(root: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
-#[cfg(not(any(kani, verus)))]
+#[cfg(all(not(any(kani, verus)), unix))]
 fn is_protected_backup_directory(directory: &Path) -> Result<bool, UpdateError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -885,6 +885,18 @@ fn is_protected_backup_directory(directory: &Path) -> Result<bool, UpdateError> 
         && !metadata.file_type().is_symlink()
         && metadata.uid() == 0
         && metadata.permissions().mode() & 0o022 == 0)
+}
+
+#[cfg(all(not(any(kani, verus)), not(unix)))]
+fn validate_protected_backup_root(_root: &Path) -> Result<(), UpdateError> {
+    Err(UpdateError::InvalidManifest(
+        "protected JSON backup scans require Unix directory ownership metadata".into(),
+    ))
+}
+
+#[cfg(all(not(any(kani, verus)), not(unix)))]
+fn is_protected_backup_directory(_directory: &Path) -> Result<bool, UpdateError> {
+    Ok(false)
 }
 
 #[cfg(not(any(kani, verus)))]

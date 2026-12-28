@@ -12,6 +12,13 @@ const GSR_EVENTS_PATH: &str = "/run/gitrun/gsr-events.jsonl";
 const SUPERVISE_ARG: &str = "--supervise-runner";
 const SUPERVISE_EXEC_ARG: &str = "--supervise-exec";
 
+fn supervised_exec_arguments(arguments: &[String]) -> Option<(&str, &[String])> {
+    if arguments.get(1).map(String::as_str) != Some("--") || arguments.len() < 3 {
+        return None;
+    }
+    Some((arguments[2].as_str(), &arguments[3..]))
+}
+
 fn main() {
     if let Err(reason) = gitrun_platform::ensure_supported_runtime() {
         eprintln!("gitrun-gsr-agent: {reason}");
@@ -32,20 +39,61 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let exit_code = match arguments.first().map(String::as_str) {
         Some(SUPERVISE_ARG) => gitrun_gsr::agent::supervise_runner(events_path, &config),
-        Some(SUPERVISE_EXEC_ARG) => {
-            if arguments.get(1).map(String::as_str) != Some("--") || arguments.len() < 3 {
-                eprintln!("gitrun-gsr-agent: --supervise-exec requires -- followed by an executable and optional arguments");
-                125
-            } else {
+        Some(SUPERVISE_EXEC_ARG) => match supervised_exec_arguments(&arguments) {
+            Some((program, command_arguments)) => {
                 gitrun_gsr::agent::supervise_command(
                     events_path,
                     &config,
-                    &arguments[2],
-                    &arguments[3..],
+                    program,
+                    command_arguments,
                 )
             }
-        }
+            None => {
+                eprintln!("gitrun-gsr-agent: --supervise-exec requires -- followed by an executable and optional arguments");
+                125
+            }
+        },
         _ => gitrun_gsr::agent::run(events_path, &config),
     };
     std::process::exit(exit_code);
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::supervised_exec_arguments;
+
+    #[test]
+    fn supervised_exec_requires_separator_and_executable() {
+        for arguments in [
+            vec!["--supervise-exec".to_owned()],
+            vec!["--supervise-exec".to_owned(), "/usr/bin/env".to_owned()],
+            vec![
+                "--supervise-exec".to_owned(),
+                "--wrong".to_owned(),
+                "/usr/bin/env".to_owned(),
+            ],
+        ] {
+            assert!(supervised_exec_arguments(&arguments).is_none());
+        }
+    }
+
+    #[test]
+    fn supervised_exec_preserves_program_and_argument_boundaries() {
+        let arguments = vec![
+            "--supervise-exec".to_owned(),
+            "--".to_owned(),
+            "/usr/bin/env".to_owned(),
+            "NAME=value with spaces".to_owned(),
+            "--literal".to_owned(),
+        ];
+
+        let (program, command_arguments) =
+            supervised_exec_arguments(&arguments).expect("valid supervised command");
+        assert_eq!(program, "/usr/bin/env");
+        assert_eq!(
+            command_arguments,
+            ["NAME=value with spaces", "--literal"]
+        );
+    }
 }

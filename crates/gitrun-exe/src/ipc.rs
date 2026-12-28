@@ -50,4 +50,24 @@ mod tests {
         let decoded: WireRequest = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, request);
     }
+
+    #[test]
+    fn wire_response_acceptance_and_error_variants_round_trip() {
+        for response in [
+            WireResponse::Accepted,
+            WireResponse::Error {
+                message: "request denied".into(),
+            },
+        ] {
+            let encoded = serde_json::to_string(&response).unwrap();
+            let decoded: WireResponse = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, response);
+        }
+    }
+
+    #[test]
+    fn wire_response_rejects_unknown_variants_and_malformed_json() {
+        assert!(serde_json::from_str::<WireResponse>(r#"{"Unknown":{}}"#).is_err());
+        assert!(serde_json::from_str::<WireResponse>(r#"{"Error":{"message":"partial"#).is_err());
+    }
 }

@@ -857,7 +857,10 @@ fn validate_private_key_path(value: &str) -> Result<String, String> {
         )
     })?;
     let canonical_text = canonical.to_string_lossy();
-    if canonical_text.chars().any(|character| character == 10 as char || character == 13 as char) {
+    if canonical_text
+        .chars()
+        .any(|character| character == 10 as char || character == 13 as char)
+    {
         return Err("canonical GitHub App private key path must not contain newlines".into());
     }
     secure_private_key_file(&canonical)?;

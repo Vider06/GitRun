@@ -808,6 +808,19 @@ def security_regression():
             ],
         )
     )
+    tests.append(
+        (
+            "GitHub App private-key canonical path security regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "github_app_key_path_security_tests",
+            ],
+        )
+    )
     if not run_cargo_group(tests):
         raise SystemExit(1)
     supervised_execute_e2e()

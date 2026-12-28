@@ -4548,6 +4548,41 @@ exit 0
     }
 }
 
+
+#[cfg(all(test, unix, not(any(kani, verus))))]
+mod github_app_key_path_security_tests {
+    use super::secure_github_app_private_key;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn canonical_newline_path_is_rejected_before_chmod() {
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-app-key-newline-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let directory = root.join("parent\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/etc/shadow");
+        std::fs::create_dir_all(&directory).unwrap();
+        let key = directory.join("app.pem");
+        std::fs::write(&key, "not-a-real-key").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let error = secure_github_app_private_key(&key)
+            .expect_err("canonical path containing a newline must be rejected");
+        assert!(
+            error.to_string().contains("canonical GitHub App private key path"),
+            "unexpected error: {error}"
+        );
+        let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644, "rejected path must not be chmodded");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 #[cfg(kani)]
 mod kani_verification {
     use super::{parse_setup_flag, setup_nonce_byte_is_hex, setup_nonce_is_valid};

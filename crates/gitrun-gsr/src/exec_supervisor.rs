@@ -1818,6 +1818,7 @@ mod command_validation_tests {
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
+    #[ignore = "requires root and a dedicated runner account; invoked explicitly by CI"]
     fn supervisor_denies_blacklisted_descendant_exec() {
         use std::os::unix::fs::PermissionsExt;
         use std::sync::Mutex;

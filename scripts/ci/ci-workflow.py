@@ -403,6 +403,7 @@ def supervised_execute_e2e():
             executable,
             "--exact",
             "exec_supervisor::command_validation_tests::supervisor_denies_blacklisted_descendant_exec",
+            "--ignored",
             "--nocapture",
         ]
     )

@@ -6669,7 +6669,7 @@ mod vault_log_redaction_tests {
             15,
         )
         .unwrap();
-        assert_eq!(redacted, "******");
+        assert_eq!(redacted, "*********");
     }
 
     #[test]

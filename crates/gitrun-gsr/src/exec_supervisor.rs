@@ -122,6 +122,12 @@ mod linux {
 
     const RUNNER_USER: &str = "runner";
 
+    fn debug_stage(stage: &str, pid: libc::pid_t) {
+        if std::env::var_os("GITRUN_GSR_DEBUG").is_some() {
+            eprintln!("[gsr-supervisor] {stage} pid={pid}");
+        }
+    }
+
     // libc exposes ptrace's request parameter as c_uint on GNU Linux and
     // c_int on musl Linux. Keep the request constants ABI-matched per target.
     #[cfg(target_env = "musl")]
@@ -197,7 +203,9 @@ mod linux {
         executable: &str,
         arguments: &[String],
     ) -> Result<i32, SupervisorError> {
+        debug_stage("startup:lookup-runner", 0);
         let runner = lookup_runner()?;
+        debug_stage("startup:runner-ready", 0);
         let stopping = Arc::new(AtomicBool::new(false));
         signal_hook::flag::register(signal_hook::consts::SIGTERM, stopping.clone())
             .map_err(|error| SupervisorError::Syscall("register SIGTERM", error))?;
@@ -215,6 +223,7 @@ mod linux {
             ));
         }
 
+        debug_stage("startup:fork", 0);
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             unsafe {
@@ -232,6 +241,7 @@ mod linux {
             child_main(&runner, gate[0], executable, arguments);
         }
 
+        debug_stage("startup:parent-after-fork", pid);
         unsafe { libc::close(gate[0]) };
         let options = ptrace_options();
         if unsafe { libc::ptrace(PTRACE_SEIZE, pid, 0, options) } == -1 {
@@ -253,6 +263,7 @@ mod linux {
                 error,
             ));
         }
+        debug_stage("startup:seized-and-interrupted", pid);
         let wait_result = match wait_for_initial_stop(pid) {
             Ok(status) => status,
             Err(error) => {
@@ -273,6 +284,7 @@ mod linux {
             ));
         }
 
+        debug_stage("startup:initial-stop", pid);
         let ready = [1u8];
         let written = unsafe { libc::write(gate[1], ready.as_ptr().cast(), ready.len()) };
         unsafe { libc::close(gate[1]) };
@@ -284,7 +296,9 @@ mod linux {
             ));
         }
 
+        debug_stage("startup:released", pid);
         continue_tracee(pid)?;
+        debug_stage("startup:enter-supervisor-loop", pid);
         supervise_parent(pid, policy, events_path, stopping)
     }
 
@@ -567,8 +581,10 @@ mod linux {
                 (pid, status)
             } else {
                 let mut status = 0;
+                debug_stage("loop:waitpid-begin", 0);
                 let waited =
                     unsafe { libc::waitpid(-1, &mut status, libc::WUNTRACED | libc::__WALL) };
+                debug_stage(&format!("loop:waitpid-return status={status:#x}"), waited);
                 if waited == -1 {
                     let error = std::io::Error::last_os_error();
                     if error.raw_os_error() == Some(libc::EINTR) {
@@ -614,19 +630,27 @@ mod linux {
             let event = (status >> 16) & 0xffff;
 
             if event == PTRACE_EVENT_SECCOMP as i32 {
+                debug_stage("seccomp:begin", pid);
                 // Snapshot all tracees before reading path/argv, then keep them
                 // stopped until the kernel has consumed these pointers. The
                 // syscall-exit stop handles failed execve; PTRACE_EVENT_EXEC
                 // handles successful execve.
                 let mut frozen =
                     freeze_tracees(pid, &mut tracees, &mut deferred_exits, events_path)?;
-                match inspect_exec(pid, policy, events_path)? {
+                debug_stage("seccomp:tracees-frozen", pid);
+                let decision = inspect_exec(pid, policy, events_path)?;
+                debug_stage(&format!("seccomp:decision={decision:?}"), pid);
+                match decision {
                     ExecDecision::Deny => {
                         deny_exec_syscall(pid)?;
+                        debug_stage("seccomp:syscall-denied", pid);
                         thaw_tracees(&mut frozen, &mut tracees)?;
+                        debug_stage("seccomp:peers-thawed", pid);
                         continue_tracee(pid)?;
+                        debug_stage("seccomp:denied-tracee-resumed", pid);
                     }
                     ExecDecision::Allow => {
+                        debug_stage("seccomp:allow-complete-exec-begin", pid);
                         match complete_inspected_exec(
                             pid,
                             &mut tracees,
@@ -635,6 +659,7 @@ mod linux {
                             events_path,
                         )? {
                             ExecCompletion::SyscallReturned(returned_pid) => {
+                                debug_stage("seccomp:syscall-returned", returned_pid);
                                 thaw_tracees(&mut frozen, &mut tracees)?;
                                 resume_if_alive(returned_pid, 0)?;
                             }
@@ -642,6 +667,7 @@ mod linux {
                                 pid: exec_pid,
                                 former_tid,
                             } => {
+                                debug_stage("seccomp:exec-completed", exec_pid);
                                 if former_tid != exec_pid {
                                     tracees.remove(&former_tid);
                                     // A non-leader exec adopts the TGID as its
@@ -654,6 +680,7 @@ mod linux {
                                 resume_if_alive(exec_pid, 0)?;
                             }
                             ExecCompletion::TraceeExited => {
+                                debug_stage("seccomp:tracee-exited", pid);
                                 thaw_tracees(&mut frozen, &mut tracees)?;
                             }
                         }
@@ -2075,6 +2102,7 @@ mod command_validation_tests {
         std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755))
             .expect("make child executable");
 
+        std::env::set_var("GITRUN_GSR_DEBUG", "1");
         std::env::set_var("GITRUN_GSR_E2E_CHILD", &child);
         std::env::set_var("GITRUN_GSR_E2E_PARENT_MARKER", &parent_marker);
         let policy = CommandPolicy {
@@ -2092,6 +2120,7 @@ mod command_validation_tests {
                     .to_owned(),
             ],
         );
+        std::env::remove_var("GITRUN_GSR_DEBUG");
         std::env::remove_var("GITRUN_GSR_E2E_CHILD");
         std::env::remove_var("GITRUN_GSR_E2E_PARENT_MARKER");
 

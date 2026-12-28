@@ -823,6 +823,19 @@ def security_regression():
     )
     tests.append(
         (
+            "Vault log redaction single-pass and bounded-output regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "vault_log_redaction_tests",
+            ],
+        )
+    )
+    tests.append(
+        (
             "GitDockRun host mounts require single-use runner regression tests",
             [
                 "cargo",

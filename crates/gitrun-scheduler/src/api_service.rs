@@ -1605,9 +1605,8 @@ impl ApiExecutionBackend {
                 let name = arg(request, "namefile")?;
                 ensure_safe_file_name(name)?;
 
-                let mut logs =
+                let raw_logs =
                     docker::container_logs(runner).map_err(|error| failed(error.to_string()))?;
-                logs = redact_vault_values(&self.config, &request.repository, &logs);
 
                 let policy = GitRunSettings::load_or_default(GitRunSettings::path_for_state_dir(
                     &self.state_dir,
@@ -1616,9 +1615,12 @@ impl ApiExecutionBackend {
                 .effective_for_repository(&request.repository)
                 .storage;
 
-                if logs.len() as u64 > policy.max_file_size_bytes {
-                    return Err(failed("GitSaveRun logs exceed repository storage limit"));
-                }
+                let logs = redact_vault_values(
+                    &self.config,
+                    &request.repository,
+                    &raw_logs,
+                    usize::try_from(policy.max_file_size_bytes).unwrap_or(usize::MAX),
+                )?;
 
                 let directory = docker_secure_file_operation_as_runner(
                     runner,
@@ -6567,30 +6569,129 @@ fn escape_workflow_command_data(value: &str) -> String {
         .replace('\n', "%0A")
 }
 
-fn redact_vault_values(config: &Config, repository: &str, text: &str) -> String {
+fn redact_secret_values(
+    text: &str,
+    secret_values: impl IntoIterator<Item = String>,
+    max_output_bytes: usize,
+) -> Result<String, ExecutionError> {
+    use std::collections::HashSet;
+
+    // Deduplicate before matching: repeated secret values must not cause
+    // repeated passes over either the input or generated mask characters.
+    let mut seen = HashSet::new();
+    let mut secrets: Vec<String> = secret_values
+        .into_iter()
+        .filter(|value| !value.is_empty() && seen.insert(value.clone()))
+        .collect();
+    secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+
+    let mut output = String::with_capacity(text.len().min(max_output_bytes));
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let remaining = &text[cursor..];
+        let mut next_match: Option<(usize, &str)> = None;
+        for secret in &secrets {
+            if let Some(offset) = remaining.find(secret.as_str()) {
+                let replace = next_match
+                    .as_ref()
+                    .is_none_or(|(best_offset, best_secret)| {
+                        offset < *best_offset
+                            || (offset == *best_offset && secret.len() > best_secret.len())
+                    });
+                if replace {
+                    next_match = Some((offset, secret.as_str()));
+                }
+            }
+        }
+
+        let Some((offset, secret)) = next_match else {
+            let tail = &text[cursor..];
+            if output.len().saturating_add(tail.len()) > max_output_bytes {
+                return Err(failed("GitSaveRun redacted logs exceed repository storage limit"));
+            }
+            output.push_str(tail);
+            break;
+        };
+
+        let unchanged = &text[cursor..cursor + offset];
+        let required = unchanged.len().saturating_add(3);
+        if output.len().saturating_add(required) > max_output_bytes {
+            return Err(failed("GitSaveRun redacted logs exceed repository storage limit"));
+        }
+        output.push_str(unchanged);
+        output.push_str("***");
+        cursor += offset + secret.len();
+    }
+
+    Ok(output)
+}
+
+fn redact_vault_values(
+    config: &Config,
+    repository: &str,
+    text: &str,
+    max_output_bytes: usize,
+) -> Result<String, ExecutionError> {
     if config.vault_dir.trim().is_empty() {
-        return text.to_owned();
+        return redact_secret_values(text, std::iter::empty(), max_output_bytes);
     }
 
     let groups = config.vault_groups_for_repo(repository);
     let bridge = crate::gsr_bridge::VaultToGsrBridge::new(&config.state_dir);
-    let vault = match Vault::open_with_sink(&config.vault_dir, Box::new(bridge)) {
-        Ok(vault) => vault,
-        // Do not emit raw output when secret redaction cannot be guaranteed.
-        Err(_) => return "[output withheld: GitVault unavailable]".to_owned(),
-    };
-    let secrets = match vault.resolve_for_repo(repository, &groups) {
-        Ok(secrets) => secrets,
-        Err(_) => return "[output withheld: GitVault secret resolution failed]".to_owned(),
-    };
-    let mut result = text.to_owned();
-    for (_, value) in secrets {
-        if value.is_empty() {
-            continue;
-        }
-        result = result.replace(&value, "***");
+    let vault = Vault::open_with_sink(&config.vault_dir, Box::new(bridge))
+        .map_err(|_| failed("[output withheld: GitVault unavailable]"))?;
+    let secrets = vault
+        .resolve_for_repo(repository, &groups)
+        .map_err(|_| failed("[output withheld: GitVault secret resolution failed]"))?;
+    redact_secret_values(
+        text,
+        secrets.into_iter().map(|(_, value)| value),
+        max_output_bytes,
+    )
+}
+
+#[cfg(test)]
+mod vault_log_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn redaction_never_rescans_generated_masks_for_duplicate_one_byte_secrets() {
+        let secrets = (0..64).map(|_| "a".to_owned());
+        let redacted = redact_secret_values("a", secrets, 3).unwrap();
+        assert_eq!(redacted, "***");
     }
-    result
+
+    #[test]
+    fn redaction_deduplicates_values_and_matches_only_original_input() {
+        let redacted = redact_secret_values(
+            "ababa",
+            ["a", "a", "b", "ab"].into_iter().map(str::to_owned),
+            15,
+        )
+        .unwrap();
+        assert_eq!(redacted, "******");
+    }
+
+    #[test]
+    fn redaction_enforces_output_budget_before_appending_masks_or_text() {
+        assert!(redact_secret_values("a", vec!["a".to_owned()], 2).is_err());
+        assert!(redact_secret_values("plain", Vec::<String>::new(), 4).is_err());
+        assert_eq!(
+            redact_secret_values("plain", Vec::<String>::new(), 5).unwrap(),
+            "plain"
+        );
+    }
+
+    #[test]
+    fn redaction_handles_overlapping_secrets_by_matching_longest_at_same_offset() {
+        let redacted = redact_secret_values(
+            "secret-value",
+            ["secret", "secret-value"].into_iter().map(str::to_owned),
+            3,
+        )
+        .unwrap();
+        assert_eq!(redacted, "***");
+    }
 }
 
 fn docker_container_has_marker(container: &str) -> Result<bool, ExecutionError> {

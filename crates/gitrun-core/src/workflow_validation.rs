@@ -661,10 +661,10 @@ mod tests {
 
     #[test]
     fn scans_requests_after_the_old_per_workflow_limit() {
-        let mut workflow = String::from("jobs:\\n  caller:\\n    steps:\\n");
+        let mut workflow = String::from("jobs:\n  caller:\n    steps:\n");
         for index in 0..65 {
             workflow.push_str(&format!(
-                "      - run: GitDockRun --job target-{index} --connect\\n"
+                "      - run: GitDockRun --job target-{index} --connect\n"
             ));
         }
         let requests = scan_dock_requests("ci.yml", &workflow);

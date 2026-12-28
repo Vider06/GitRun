@@ -4639,11 +4639,9 @@ mod resource_pressure_reconciliation_tests {
         let filtered = actions_for_resource_pressure(actions, false);
         assert_eq!(
             filtered,
-            vec![
-                Action::RemoveExited {
-                    name: "exited".into()
-                },
-            ]
+            vec![Action::RemoveExited {
+                name: "exited".into()
+            },]
         );
     }
 

@@ -294,8 +294,8 @@ pub fn provision(
             let root_mount = mountpoint(&root)?;
             let mount_string = root_mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
             let path_string = path.to_str().ok_or("non-UTF8 runner path")?;
-            let projects = Path::new("/etc/projects");
-            let project_ids = Path::new("/etc/projid");
+            let projects = projects_registry_path();
+            let project_ids = projid_registry_path();
             let project_line = format!("{id}:{path_string}");
             let project_id_line = format!("{project}:{id}");
 
@@ -380,18 +380,33 @@ pub fn provision(
     Ok(path)
 }
 
+fn projects_registry_path() -> PathBuf {
+    std::env::var_os("GITRUN_XFS_PROJECTS_FILE").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/projects"))
+}
+fn projid_registry_path() -> PathBuf {
+    std::env::var_os("GITRUN_XFS_PROJID_FILE").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/etc/projid"))
+}
+fn registry_lock_path() -> PathBuf {
+    std::env::var_os("GITRUN_XFS_REGISTRY_LOCK").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/lock/gitrun-xfs-project-registry.lock"))
+}
+
 fn with_registry_lock<T>(operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
 
-        std::fs::create_dir_all("/run/lock").map_err(|error| error.to_string())?;
+        if let Some(parent) = registry_lock_path().parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open("/run/lock/gitrun-xfs-project-registry.lock")
+            .open(registry_lock_path())
             .map_err(|error| error.to_string())?;
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
             return Err(format!(
@@ -533,8 +548,8 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             );
             std::fs::remove_dir_all(&canonical)
                 .map_err(|error| format!("remove XFS runner home: {error}"))?;
-            remove_registry_entry(Path::new("/etc/projects"), &format!("{id}:"))?;
-            remove_registry_entry(Path::new("/etc/projid"), &format!("{project}:"))?;
+            remove_registry_entry(&projects_registry_path(), &format!("{id}:"))?;
+            remove_registry_entry(&projid_registry_path(), &format!("{project}:"))?;
         }
     }
 
@@ -944,4 +959,126 @@ mod tests {
         assert!(error.contains("runner storage root must be a real directory"));
         assert!(target.is_dir());
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn runner_home_storage_backend_lifecycle_harness() {
+        use std::{os::unix::fs::PermissionsExt, process::Command as ProcessCommand};
+        const CHILD_FLAG: &str = "GITRUN_STORAGE_HARNESS_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let temp = TestDir::new("backend-harness-parent");
+            let bin = temp.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let script = bin.join("gitrun-fake-backend");
+            std::fs::write(&script, r#"#!/bin/sh
+cmd=\${0##*/}
+case "$cmd" in
+  chown|chmod) exit 0 ;;
+  findmnt)
+    case " $* " in
+      *" FSTYPE "*) printf '%s\n' "$GITRUN_TEST_FILESYSTEM" ;;
+      *" TARGET "*) printf '%s\n' "$GITRUN_TEST_MOUNTPOINT" ;;
+      *) exit 2 ;;
+    esac ;;
+  xfs_quota)
+    case "$*" in
+      *"state -p"*) printf 'Accounting: ON\nEnforcement: ON\n' ;;
+      *"report -p -n -b"*)
+        [ "$GITRUN_TEST_FAIL" = xfs-report ] && exit 41
+        printf '%s runner 0 %s\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_HARD_KIB" ;;
+      *) exit 0 ;;
+    esac ;;
+  btrfs)
+    case "$1:$2" in
+      quota:status) printf 'Status: ON\n' ;;
+      quota:enable|quota:rescan) exit 0 ;;
+      subvolume:create) mkdir -p "$3" ;;
+      subvolume:delete) rm -rf -- "$3" ;;
+      inspect-internal:rootid) printf '256\n' ;;
+      qgroup:show)
+        case " $* " in
+          *" -r "*) printf '1/%s 0 0 %s\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_BYTES" ;;
+          *) [ "$GITRUN_TEST_FAIL" = btrfs-collision ] && printf '1/%s 0 0 0\n' "$GITRUN_TEST_QGROUP_ID" ;;
+        esac ;;
+      qgroup:limit) [ "$GITRUN_TEST_FAIL" = btrfs-limit ] && exit 42 ;;
+      *) exit 0 ;;
+    esac ;;
+  *) exit 127 ;;
+esac
+"#).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for name in ["findmnt", "chown", "chmod", "xfs_quota", "btrfs"] {
+                std::os::unix::fs::symlink(&script, bin.join(name)).unwrap();
+            }
+            let qgroup = qgroup_id("runner-1").to_string();
+            let child = ProcessCommand::new(std::env::current_exe().unwrap())
+                .arg("runner_home_storage_backend_lifecycle_harness")
+                .arg("--nocapture")
+                .env(CHILD_FLAG, "1")
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("GITRUN_TEST_QGROUP_ID", qgroup)
+                .env("GITRUN_TEST_BYTES", "1048576")
+                .env("GITRUN_TEST_HARD_KIB", "1024")
+                .env("GITRUN_TEST_MOUNTPOINT", temp.path())
+                .env("GITRUN_XFS_PROJECTS_FILE", temp.path().join("etc-projects"))
+                .env("GITRUN_XFS_PROJID_FILE", temp.path().join("etc-projid"))
+                .env("GITRUN_XFS_REGISTRY_LOCK", temp.path().join("registry.lock"))
+                .env("GITRUN_HARNESS_ROOT", temp.path())
+                .status().unwrap();
+            assert!(child.success(), "isolated runner-home backend harness failed");
+            return;
+        }
+
+        let harness_root = PathBuf::from(std::env::var_os("GITRUN_HARNESS_ROOT").unwrap());
+        let xfs_root = harness_root.join("xfs-root");
+        std::fs::create_dir(&xfs_root).unwrap();
+        std::env::set_var("GITRUN_TEST_FILESYSTEM", "xfs");
+        std::env::remove_var("GITRUN_TEST_FAIL");
+        let xfs_home = provision(Backend::Xfs, &xfs_root, "runner-1", "1m").unwrap();
+        assert!(xfs_home.is_dir());
+        let projects_path = std::env::var_os("GITRUN_XFS_PROJECTS_FILE").unwrap();
+        let projid_path = std::env::var_os("GITRUN_XFS_PROJID_FILE").unwrap();
+        assert!(std::fs::read_to_string(&projects_path).unwrap().contains(xfs_home.to_str().unwrap()));
+        assert!(std::fs::read_to_string(&projid_path).unwrap().contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
+        cleanup(Backend::Xfs, &xfs_home).unwrap();
+        assert!(!xfs_home.exists());
+        assert!(!std::fs::read_to_string(&projects_path).unwrap().contains(xfs_home.to_str().unwrap()));
+        assert!(!std::fs::read_to_string(&projid_path).unwrap().contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
+
+        let btrfs_root = harness_root.join("btrfs-root");
+        std::fs::create_dir(&btrfs_root).unwrap();
+        std::env::set_var("GITRUN_TEST_FILESYSTEM", "btrfs");
+        let btrfs_home = provision(Backend::Btrfs, &btrfs_root, "runner-1", "1m").unwrap();
+        assert!(btrfs_home.is_dir());
+        cleanup(Backend::Btrfs, &btrfs_home).unwrap();
+        assert!(!btrfs_home.exists());
+
+        let rollback_root = harness_root.join("rollback-root");
+        std::fs::create_dir(&rollback_root).unwrap();
+        std::env::set_var("GITRUN_TEST_FAIL", "btrfs-limit");
+        assert!(provision(Backend::Btrfs, &rollback_root, "runner-1", "1m").is_err());
+        assert!(!rollback_root.join("runner-1").exists());
+        std::env::remove_var("GITRUN_TEST_FAIL");
+
+        let xfs_rollback_root = harness_root.join("xfs-rollback-root");
+        std::fs::create_dir(&xfs_rollback_root).unwrap();
+        std::env::set_var("GITRUN_TEST_FILESYSTEM", "xfs");
+        std::env::set_var("GITRUN_TEST_FAIL", "xfs-report");
+        assert!(provision(Backend::Xfs, &xfs_rollback_root, "runner-1", "1m").is_err());
+        assert!(!xfs_rollback_root.join("runner-1").exists());
+        assert!(!std::fs::read_to_string(&projects_path).unwrap().contains(xfs_rollback_root.to_str().unwrap()));
+        assert!(!std::fs::read_to_string(&projid_path).unwrap().contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
+        std::env::remove_var("GITRUN_TEST_FAIL");
+
+        let orphan_root = harness_root.join("orphan-root");
+        std::fs::create_dir(&orphan_root).unwrap();
+        std::fs::create_dir(orphan_root.join("runner-live")).unwrap();
+        std::fs::create_dir(orphan_root.join("runner-orphan")).unwrap();
+        std::env::set_var("GITRUN_TEST_FILESYSTEM", "btrfs");
+        let removed = cleanup_orphans(&orphan_root, &HashSet::from(["runner-live".to_owned()])).unwrap();
+        assert_eq!(removed, 1);
+        assert!(orphan_root.join("runner-live").is_dir());
+        assert!(!orphan_root.join("runner-orphan").exists());
+    }
+
 }

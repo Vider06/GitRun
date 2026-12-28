@@ -2331,7 +2331,8 @@ fn execute(
             })?;
             let image = docker::container_image_on(backend, expected_id)?;
             let is_windows = if let Some(vm_name) = prior_container.backend_id.strip_prefix("vm:") {
-                let vm_configs = vm::load_vm_configs(state_dir)?;
+                let vm_configs = vm::load_vm_configs(state_dir)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
                 vm::find_vm_config(&vm_configs, vm_name)
                     .ok_or_else(|| {
                         std::io::Error::other(format!(

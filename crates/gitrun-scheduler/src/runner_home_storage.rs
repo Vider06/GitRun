@@ -551,6 +551,10 @@ fn cleanup_missing_xfs_projects(
     let mut cleaned = 0usize;
 
     for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         let Some((id, raw_path)) = line.split_once(':') else {
             return Err("invalid XFS projects registry entry".into());
         };

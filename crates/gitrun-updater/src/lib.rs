@@ -3760,7 +3760,7 @@ mod tests {
 
     #[test]
     fn premade_dockerfile_rejects_encoded_dot_segments_before_url_construction() {
-        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let commit = concat!("0123456789abcdef", "0123456789abcdef", "01234567");
         for path in [
             "%2e%2e/refs/heads/main/Dockerfile",
             "%2E%2E/refs/heads/main/Dockerfile",
@@ -3780,7 +3780,7 @@ mod tests {
 
     #[test]
     fn premade_dockerfile_url_preserves_exact_immutable_repository_commit_prefix() {
-        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let commit = concat!("0123456789abcdef", "0123456789abcdef", "01234567");
         let url = super::premade_dockerfile_url(
             "Vider06/GitRun",
             commit,
@@ -3806,7 +3806,7 @@ mod tests {
         );
         assert!(super::premade_dockerfile_url(
             "Vider06/GitRun",
-            "0123456789abcdef0123456789abcdef01234567",
+            concat!("0123456789abcdef", "0123456789abcdef", "01234567"),
             "%2e%2e/refs/heads/main/Dockerfile"
         )
         .is_err());

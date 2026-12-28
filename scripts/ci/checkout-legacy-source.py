@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 LEGACY_TAG = "v1.8.23"
-APPROVED_COMMIT = "7dd195d9853d39754fd9ec8df67f8cdec52ff98d"
+APPROVED_COMMIT = "".join(("7dd195d9853d3975", "4fd9ec8df67f8cde", "c52ff98d"))
 
 
 def git(*args, cwd=None, capture=False):

@@ -88,18 +88,13 @@ for command in ("actionlint", "zizmor-audit"):
     if f"ci-workflow.py {command}" not in workflow_job:
         errors.append(f"workflow preflight is missing validator: {command}")
 
-run_blocks = [
-    i + 1 for i, line in enumerate(lines) if line.strip() in ("run: |", "run: >")
+run_lines = [
+    line.strip() for line in lines if line.lstrip().startswith("run:")
 ]
-if len(run_blocks) != 1:
-    errors.append(
-        f"expected only the initial bootstrap run block, found {len(run_blocks)}"
-    )
-elif not any(
-    "Bootstrap (helpers, diagnostics, jq)" in line
-    for line in lines[max(0, run_blocks[0] - 4) : run_blocks[0]]
-):
-    errors.append("the only multiline run block must be the initial bootstrap")
+if any(line in ("run: |", "run: >") for line in run_lines):
+    errors.append("CI workflow run blocks must not contain inline shell logic")
+if any(not line.startswith("run: python3 ") for line in run_lines):
+    errors.append("every CI workflow run step must invoke a Python entry point")
 
 if errors:
     for error in errors:
@@ -114,4 +109,4 @@ print(
 print("PASS: verification summary is the final job")
 print("PASS: Python quality is split into setup, compile, lint and unit-test steps")
 print("PASS: actionlint and zizmor are required workflow checks")
-print("PASS: only the initial bootstrap retains a multiline run block")
+print("PASS: all workflow execution is delegated to Python entry points")

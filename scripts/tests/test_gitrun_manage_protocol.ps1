@@ -46,7 +46,7 @@ public static class GitRunProtocolTestSender {
         var thread = new Thread(() => {
             foreach (byte value in new byte[] { 71, 73, 84, 10 }) {
                 Thread.Sleep(250);
-                try { stream.WriteByte(value); stream.Flush(); }
+                try { byte[] payload = new byte[] { value }; stream.Write(payload, 0, payload.Length); stream.Flush(); }
                 catch { return; }
             }
         });

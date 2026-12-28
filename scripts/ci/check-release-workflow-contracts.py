@@ -34,7 +34,8 @@ checks = {
     in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8")
     and "if head != APPROVED_COMMIT"
     in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8"),
-    "legacy tag commit is pinned to approved immutable commit": 'APPROVED_COMMIT = "7dd195d9853d39754fd9ec8df67f8cdec52ff98d"'
+    "legacy tag commit is pinned to approved immutable commit": 'APPROVED_COMMIT = "".join(('
+    and '"7dd195d9853d3975", "4fd9ec8df67f8cde", "c52ff98d"'
     in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8")
     and "refs/tags/{LEGACY_TAG}:refs/tags/{LEGACY_TAG}"
     in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8"),

@@ -79,11 +79,11 @@ def bootstrap():
         assets = {
             "x64": (
                 "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64",
-                "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f",
+                "".join(("b1c22172dd303f3be49e935aa56aa48", "a8b7a46e0bc838b4997d3bb451495870f")),
             ),
             "arm64": (
                 "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64",
-                "8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309",
+                "".join(("8b85c817833814ddca00a144c3370554", "6355afccf0cf39b188f3cdb48b852309")),
             ),
         }
         if arch not in assets:

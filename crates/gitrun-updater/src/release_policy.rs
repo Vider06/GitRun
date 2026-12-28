@@ -282,9 +282,9 @@ pub fn resolve_policy_runner_image_for_target(
                 "release manifest version/type does not match its GitHub release".into(),
             ));
         }
-        if let Some(image) = manifest.runner_image {
+        if manifest.runner_image.is_some() {
             manifest.artifact_for(target)?;
-            return Ok(Some(image));
+            return Ok(manifest.runner_image.clone());
         }
     }
     Ok(None)

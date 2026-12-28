@@ -180,14 +180,24 @@ pub fn run() {
     };
 
     // Destructive orphan cleanup must run only after this process owns the
-    // scheduler lifecycle lock. A rejected second instance must never sweep
-    // runner homes that the active instance may still be provisioning.
-    match docker::cleanup_orphaned_runner_homes_on(&docker::DockerHost::Local) {
-        Ok(0) => {}
-        Ok(removed) => eprintln!(
-            "gitrun-autoscaler: cleaned {removed} orphaned quota-backed runner-home directories"
+    // scheduler singleton, and under the same lifecycle lock used by
+    // reconciliation and GTUU. A rejected second instance or a concurrent
+    // lifecycle operation must never sweep homes that are being provisioned.
+    match GtuuLock::acquire(&state_dir) {
+        Ok(_lifecycle_lock) => {
+            match docker::cleanup_orphaned_runner_homes_on(&docker::DockerHost::Local) {
+                Ok(0) => {}
+                Ok(removed) => eprintln!(
+                    "gitrun-autoscaler: cleaned {removed} orphaned quota-backed runner-home directories"
+                ),
+                Err(error) => {
+                    eprintln!("gitrun-autoscaler: runner-home orphan cleanup deferred: {error}")
+                }
+            }
+        }
+        Err(error) => eprintln!(
+            "gitrun-autoscaler: runner-home orphan cleanup deferred because the lifecycle lock is unavailable: {error}"
         ),
-        Err(error) => eprintln!("gitrun-autoscaler: runner-home orphan cleanup deferred: {error}"),
     }
 
     // Only start background workers after every fatal startup check has passed

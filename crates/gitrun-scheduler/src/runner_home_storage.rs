@@ -1001,7 +1001,7 @@ case "$cmd" in
       qgroup:show)
         case " $* " in
           *" -r "*) printf '1/%s 0 0 %s\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_BYTES" ;;
-          *) [ "$GITRUN_TEST_FAIL" = btrfs-collision ] && printf '1/%s 0 0 0\n' "$GITRUN_TEST_QGROUP_ID" ;;
+          *) [ "$GITRUN_TEST_FAIL" = btrfs-collision ] && printf '1/%s 0 0 0\n' "$GITRUN_TEST_QGROUP_ID"; exit 0 ;;
         esac ;;
       qgroup:limit) [ "$GITRUN_TEST_FAIL" = btrfs-limit ] && exit 42; exit 0 ;;
       *) exit 0 ;;

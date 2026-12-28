@@ -6913,8 +6913,14 @@ impl RegisterRegistry {
                 && existing.run_id == entry.run_id)
         });
         if entry.permanent {
-            self.entries
-                .retain(|existing| existing.name != entry.name || !existing.permanent);
+            // A workflow may replace permanent registrations only inside its
+            // authenticated repository. Names are shared across repositories,
+            // so name + permanence alone is not an ownership boundary.
+            self.entries.retain(|existing| {
+                existing.name != entry.name
+                    || !existing.permanent
+                    || existing.repository != entry.repository
+            });
         }
         self.entries.push(entry);
         self.entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -7309,6 +7315,57 @@ mod gsr_execution_boundary_tests {
         assert!(!dock_binding_matches_current_id("sha256:old", "sha256:new"));
         assert!(!dock_binding_matches_current_id("", "sha256:new"));
         assert!(!dock_binding_matches_current_id("sha256:abc", ""));
+    }
+
+    #[test]
+    fn permanent_register_upsert_preserves_other_repository_ownership() {
+        let mut registry = RegisterRegistry {
+            entries: vec![
+                RegisteredPath {
+                    name: "shared-name".into(),
+                    entry: "/other/repository/path".into(),
+                    repository: "other/repo".into(),
+                    workflow: "CI".into(),
+                    run_id: 7,
+                    permanent: true,
+                    updated_at: 1,
+                },
+                RegisteredPath {
+                    name: "shared-name".into(),
+                    entry: "/owner/repo/old-path".into(),
+                    repository: "owner/repo".into(),
+                    workflow: "OldWorkflow".into(),
+                    run_id: 8,
+                    permanent: true,
+                    updated_at: 2,
+                },
+            ],
+        };
+
+        registry.upsert(RegisteredPath {
+            name: "shared-name".into(),
+            entry: "/owner/repo/new-path".into(),
+            repository: "owner/repo".into(),
+            workflow: "CI".into(),
+            run_id: 42,
+            permanent: true,
+            updated_at: 3,
+        });
+
+        assert_eq!(registry.entries.len(), 2);
+        assert!(registry.entries.iter().any(|entry| {
+            entry.repository == "other/repo"
+                && entry.entry == "/other/repository/path"
+                && entry.permanent
+        }));
+        assert!(registry.entries.iter().any(|entry| {
+            entry.repository == "owner/repo"
+                && entry.entry == "/owner/repo/new-path"
+                && entry.permanent
+        }));
+        assert!(!registry.entries.iter().any(|entry| {
+            entry.repository == "owner/repo" && entry.entry == "/owner/repo/old-path"
+        }));
     }
 
     #[cfg(unix)]

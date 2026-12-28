@@ -3275,6 +3275,14 @@ pub fn exec_container_as_runner(container: &str, args: &[&str]) -> Result<Output
     exec_container_as(container, Some("runner"), args)
 }
 
+/// Executes a GitDockRun command through the root-owned GSR agent.
+#[cfg(not(any(kani, verus)))]
+pub fn exec_container_supervised_as_runner(container: &str, args: &[&str]) -> Result<Output> {
+    let mut supervised = vec!["/usr/local/bin/gitrun-gsr-agent", "--supervise-exec", "--"];
+    supervised.extend_from_slice(args);
+    exec_container_as(container, Some("0:0"), &supervised)
+}
+
 #[cfg(not(any(kani, verus)))]
 fn exec_container_as(container: &str, user: Option<&str>, args: &[&str]) -> Result<Output> {
     // Reuse the bounded-output/timeout runner instead of Command::output(),
@@ -3457,6 +3465,19 @@ where
     F: FnMut(bool, &[u8]),
 {
     exec_container_stream_as(container, Some("runner"), args, on_output)
+}
+
+/// Streaming counterpart of exec_container_supervised_as_runner.
+#[cfg(not(any(kani, verus)))]
+pub fn exec_container_stream_supervised_as_runner<F>(
+    container: &str,
+    args: &[&str],
+    on_output: F,
+) -> Result<i32>
+where F: FnMut(bool, &[u8]) {
+    let mut supervised = vec!["/usr/local/bin/gitrun-gsr-agent", "--supervise-exec", "--"];
+    supervised.extend_from_slice(args);
+    exec_container_stream_as(container, Some("0:0"), &supervised, on_output)
 }
 
 #[cfg(not(any(kani, verus)))]

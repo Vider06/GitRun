@@ -354,15 +354,8 @@ def rust_lint():
 def security_regression():
     tests = [
         (
-            "GitDockRun Execute descendant-supervision fail-closed regression tests",
-            [
-                "cargo",
-                "test",
-                "--locked",
-                "-p",
-                "gitrun-gsr",
-                "dock_execute_requires_descendant_supervision",
-            ],
+            "GSR supervised command and descendant-execution regression tests",
+            ["cargo", "test", "--locked", "-p", "gitrun-gsr"],
         ),
         (
             "Command-policy case-sensitive whitelist and case-insensitive blacklist regression tests",

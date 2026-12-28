@@ -191,7 +191,12 @@ mod linux {
 
     /// Runs the Actions runner as an unprivileged tracee and supervises all
     /// descendant execs synchronously in the parent.
-    pub(super) fn run(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
+    pub(super) fn run(
+        events_path: &Path,
+        policy: &CommandPolicy,
+        executable: &str,
+        arguments: &[String],
+    ) -> Result<i32, SupervisorError> {
         let runner = lookup_runner()?;
         let stopping = Arc::new(AtomicBool::new(false));
         signal_hook::flag::register(signal_hook::consts::SIGTERM, stopping.clone())
@@ -224,7 +229,7 @@ mod linux {
 
         if pid == 0 {
             unsafe { libc::close(gate[1]) };
-            child_main(&runner, gate[0]);
+            child_main(&runner, gate[0], executable, arguments);
         }
 
         unsafe { libc::close(gate[0]) };
@@ -305,7 +310,12 @@ mod linux {
 
     /// Child-side bootstrap. Any failure uses _exit so the child does not
     /// run parent-side destructors after fork.
-    fn child_main(runner: &RunnerIdentity, gate_read: RawFd) -> ! {
+    fn child_main(
+        runner: &RunnerIdentity,
+        gate_read: RawFd,
+        executable: &str,
+        arguments: &[String],
+    ) -> ! {
         unsafe {
             if libc::setpgid(0, 0) != 0 {
                 libc::_exit(125);
@@ -342,7 +352,8 @@ mod linux {
             }
         }
 
-        let mut command = std::process::Command::new(RUNNER_SCRIPT);
+        let mut command = std::process::Command::new(executable);
+        command.args(arguments);
         command.env_clear();
         for (key, value) in std::env::vars_os() {
             command.env(key, value);
@@ -1771,15 +1782,27 @@ mod linux {
 
 #[cfg(not(any(kani, verus)))]
 pub fn run_supervisor(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        linux::run(events_path, policy)
-    }
+    run_supervisor_command(events_path, policy, "/home/runner/actions-runner/run.sh", &[])
+}
 
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+/// Runs an arbitrary command as the unprivileged runner identity while applying
+/// the same ptrace/seccomp policy to every descendant execve/execveat.
+#[cfg(not(any(kani, verus)))]
+pub fn run_supervisor_command(
+    events_path: &Path,
+    policy: &CommandPolicy,
+    executable: &str,
+    arguments: &[String],
+) -> Result<i32, SupervisorError> {
+    if executable.is_empty() || executable.as_bytes().contains(&0)
+        || arguments.iter().any(|argument| argument.as_bytes().contains(&0))
     {
-        run(events_path, policy)
+        return Err(SupervisorError::Ptrace("invalid supervised command arguments"));
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    { linux::run(events_path, policy, executable, arguments) }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    { let _ = (events_path, policy, executable, arguments); Err(SupervisorError::UnsupportedPlatform) }
 }
 
 #[cfg(kani)]

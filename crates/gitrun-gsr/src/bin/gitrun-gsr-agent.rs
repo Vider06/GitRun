@@ -10,6 +10,7 @@ use std::path::Path;
 const GSR_POLICY_FILE: &str = "/run/gitrun/gsr-policy.env";
 const GSR_EVENTS_PATH: &str = "/run/gitrun/gsr-events.jsonl";
 const SUPERVISE_ARG: &str = "--supervise-runner";
+const SUPERVISE_EXEC_ARG: &str = "--supervise-exec";
 
 fn main() {
     if let Err(reason) = gitrun_platform::ensure_supported_runtime() {
@@ -28,13 +29,18 @@ fn main() {
     };
 
     let events_path = Path::new(GSR_EVENTS_PATH);
-    let supervise = std::env::args().nth(1).as_deref() == Some(SUPERVISE_ARG);
-
-    let exit_code = if supervise {
-        gitrun_gsr::agent::supervise_runner(events_path, &config)
-    } else {
-        gitrun_gsr::agent::run(events_path, &config)
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let exit_code = match arguments.first().map(String::as_str) {
+        Some(SUPERVISE_ARG) => gitrun_gsr::agent::supervise_runner(events_path, &config),
+        Some(SUPERVISE_EXEC_ARG) => {
+            if arguments.get(1).map(String::as_str) != Some("--") || arguments.len() < 3 {
+                eprintln!("gitrun-gsr-agent: --supervise-exec requires -- followed by an executable and optional arguments");
+                125
+            } else {
+                gitrun_gsr::agent::supervise_command(events_path, &config, &arguments[2], &arguments[3..])
+            }
+        }
+        _ => gitrun_gsr::agent::run(events_path, &config),
     };
-
     std::process::exit(exit_code);
 }

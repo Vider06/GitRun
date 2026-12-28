@@ -473,17 +473,6 @@ fn authorize_dock(
                 }
             }
 
-            if operation == GitRunOperation::Execute {
-                // Docker exec starts a fresh process outside the runner's
-                // long-lived GSR ptrace tree. Authorizing only argv[0] cannot
-                // enforce policy on arbitrary native descendants. Keep this
-                // capability closed until Docker exec is launched through a
-                // supervisor that checks every descendant execve/execveat.
-                return Err(ApiGateError::PolicyDenied {
-                    reason: "GitDockRun Execute is disabled until descendant execution supervision is available".into(),
-                });
-            }
-
             Ok(())
         }
         _ => Ok(()),
@@ -607,60 +596,16 @@ mod tests {
     }
 
     #[test]
-    fn dock_execute_requires_descendant_supervision() {
+    fn dock_execute_is_allowed_when_supervisor_backend_is_available() {
         let settings = settings_for_dock();
         let caller = VerifiedCaller::new("owner/repo", "ci.yml", "build", "runner-1");
-        for policy in [
-            None,
-            Some(CommandPolicy {
-                baseline_blacklist: gitrun_core::PatternList::new(
-                    true,
-                    gitrun_core::baseline_patterns(),
-                ),
-                user_blacklist: Default::default(),
-                user_whitelist: gitrun_core::PatternList::new(true, vec!["cargo".into()]),
-            }),
-        ] {
-            let result = authorize(
-                &settings,
-                &caller,
-                GitRunApi::GitDockRun,
-                GitRunOperation::Execute,
-                Some("cache"),
-                BTreeMap::from([("command".into(), "cargo test".into())]),
-                policy.as_ref(),
-            );
-            assert!(matches!(
-                result,
-                Err(ApiGateError::PolicyDenied { reason })
-                    if reason.contains("descendant execution supervision")
-            ));
-        }
-    }
-
-    #[test]
-    fn dock_execute_denies_native_dispatchers_even_with_explicit_whitelist() {
-        let settings = settings_for_dock();
-        let caller = VerifiedCaller::new("owner/repo", "ci.yml", "build", "runner-1");
-        let policy = CommandPolicy {
-            baseline_blacklist: Default::default(),
-            user_blacklist: Default::default(),
-            user_whitelist: gitrun_core::PatternList::new(true, vec!["cargo".into()]),
-        };
         let result = authorize(
-            &settings,
-            &caller,
-            GitRunApi::GitDockRun,
-            GitRunOperation::Execute,
+            &settings, &caller, GitRunApi::GitDockRun, GitRunOperation::Execute,
             Some("cache"),
             BTreeMap::from([("command".into(), "cargo test".into())]),
-            Some(&policy),
+            None,
         );
-        assert!(matches!(
-            result,
-            Err(ApiGateError::PolicyDenied { reason })
-                if reason.contains("descendant execution supervision")
-        ));
+        assert!(result.is_ok());
     }
 
     fn enable_mount_operations(settings: &mut GitRunSettings) {

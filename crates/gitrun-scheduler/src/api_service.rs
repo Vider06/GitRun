@@ -1994,7 +1994,7 @@ impl ApiExecutionBackend {
         let argv = parse_simple_command(command).map_err(failed)?;
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
 
-        docker::exec_container_stream_as_runner(container.as_str(), &argv, |is_stderr, bytes| {
+        docker::exec_container_stream_supervised_as_runner(container.as_str(), &argv, |is_stderr, bytes| {
             let value = String::from_utf8_lossy(bytes).into_owned();
             if is_stderr {
                 sink(ExecutionEvent::Stderr(value));
@@ -2013,7 +2013,7 @@ impl ApiExecutionBackend {
         let command = arg(request, "command")?;
         let argv = parse_simple_command(command).map_err(failed)?;
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let output = docker::exec_container_as_runner(container.as_str(), &argv)
+        let output = docker::exec_container_supervised_as_runner(container.as_str(), &argv)
             .map_err(|error| failed(error.to_string()))?;
         command_output(output)
     }

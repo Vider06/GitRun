@@ -100,6 +100,7 @@ RUN mv /bin/sh /bin/sh.gitrun-real \
 
 LABEL org.opencontainers.image.title="GitRun Minimum Actions runner" \
       org.opencontainers.image.description="Minimal GitHub Actions runner with mandatory GitSecureRun enforcement" \
-      org.opencontainers.image.source="https://github.com/Vider06/GitRun"
+      org.opencontainers.image.source="https://github.com/Vider06/GitRun" \\
+      org.gitrun.gsr-supervisor-protocol="1"
 
 ENTRYPOINT ["/bin/bash.gitrun-real", "/entrypoint.sh"]

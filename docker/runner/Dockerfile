@@ -165,7 +165,8 @@ RUN /bin/sh -c 'test "$(printf sh)" = sh' \
 
 LABEL org.opencontainers.image.title="GitRun Actions runner" \
       org.opencontainers.image.description="GitHub Actions runner with GitSecureRun enforcement" \
-      org.opencontainers.image.source="https://github.com/Vider06/GitRun"
+      org.opencontainers.image.source="https://github.com/Vider06/GitRun" \\
+      org.gitrun.gsr-supervisor-protocol="1"
 
 # Run the bootstrap script with the original Bash binary. At runtime, the /run/gitrun tmpfs
 # hides the build-time policy file, so the bootstrap must create the runtime policy before

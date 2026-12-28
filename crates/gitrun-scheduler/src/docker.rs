@@ -3344,7 +3344,34 @@ pub fn exec_container_as_runner(container: &str, args: &[&str]) -> Result<Output
 
 /// Executes a GitDockRun command through the root-owned GSR agent.
 #[cfg(not(any(kani, verus)))]
+fn supervisor_protocol_label_supported(value: &str) -> bool {
+    value.trim() == "1"
+}
+
+#[cfg(not(any(kani, verus)))]
+fn require_supervisor_protocol(container: &str) -> Result<()> {
+    let image_id = container_image_on(&DockerHost::Local, container)?;
+    let label = run_checked_on(
+        &DockerHost::Local,
+        &[
+            "image",
+            "inspect",
+            "--format",
+            "{{ index .Config.Labels \"org.gitrun.gsr-supervisor-protocol\" }}",
+            &image_id,
+        ],
+    )?;
+    if !supervisor_protocol_label_supported(&label) {
+        return Err(DockerError::Command(format!(
+            "container {container} uses an image without GitRun GSR one-shot supervisor protocol v1; update/recreate the Logic Container before using GitDockRun Execute"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn exec_container_supervised_as_runner(container: &str, args: &[&str]) -> Result<Output> {
+    require_supervisor_protocol(container)?;
     let mut supervised = vec!["/usr/local/bin/gitrun-gsr-agent", "--supervise-exec", "--"];
     supervised.extend_from_slice(args);
     exec_container_as(container, Some("0:0"), &supervised)
@@ -3544,6 +3571,7 @@ pub fn exec_container_stream_supervised_as_runner<F>(
 where
     F: FnMut(bool, &[u8]),
 {
+    require_supervisor_protocol(container)?;
     let mut supervised = vec!["/usr/local/bin/gitrun-gsr-agent", "--supervise-exec", "--"];
     supervised.extend_from_slice(args);
     exec_container_stream_as(container, Some("0:0"), &supervised, on_output)
@@ -3721,6 +3749,14 @@ fn ensure_label(labels: &str, extra: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervisor_protocol_requires_the_exact_supported_image_label() {
+        assert!(supervisor_protocol_label_supported("1\\n"));
+        assert!(!supervisor_protocol_label_supported(""));
+        assert!(!supervisor_protocol_label_supported("2"));
+        assert!(!supervisor_protocol_label_supported("1-extra"));
+    }
 
     #[test]
     fn btrfs_runner_home_always_drops_sys_admin() {

@@ -238,7 +238,7 @@ $tokenStartInfo.FileName = $ssh.Source
 $tokenStartInfo.UseShellExecute = $false
 $tokenStartInfo.RedirectStandardInput = $true
 $tokenStartInfo.CreateNoWindow = $false
-$tokenStartInfo.Arguments = @('-T', $Target, ('umask 077; cat > {0} && chmod 600 {0}' -f $tokenFilePath)) -join ' '
+$tokenStartInfo.Arguments = @('-T', $Target, ('umask 077; cat > {0} && chmod 600 {0} && (nohup sh -c ''sleep 60; rm -f -- {0}'' </dev/null >/dev/null 2>&1 &)' -f $tokenFilePath)) -join ' '
 $tokenProcess = $null
 try {
     $tokenProcess = [System.Diagnostics.Process]::Start($tokenStartInfo)

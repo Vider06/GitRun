@@ -971,16 +971,18 @@ mod tests {
             std::fs::create_dir(&bin).unwrap();
             let script = bin.join("gitrun-fake-backend");
             std::fs::write(&script, r#"#!/bin/sh
-cmd=\${0##*/}
+cmd=$(basename "$0")
 case "$cmd" in
   chown|chmod) exit 0 ;;
   findmnt)
+    printf "%s %s\n" "$cmd" "$*" >> "$GITRUN_TEST_LOG"
     case " $* " in
       *" FSTYPE "*) printf '%s\n' "$GITRUN_TEST_FILESYSTEM" ;;
       *" TARGET "*) printf '%s\n' "$GITRUN_TEST_MOUNTPOINT" ;;
       *) exit 2 ;;
     esac ;;
   xfs_quota)
+    printf "%s %s\n" "$cmd" "$*" >> "$GITRUN_TEST_LOG"
     case "$*" in
       *"state -p"*) printf 'Accounting: ON\nEnforcement: ON\n' ;;
       *"report -p -n -b"*)
@@ -989,6 +991,7 @@ case "$cmd" in
       *) exit 0 ;;
     esac ;;
   btrfs)
+    printf "%s %s\n" "$cmd" "$*" >> "$GITRUN_TEST_LOG"
     case "$1:$2" in
       quota:status) printf 'Status: ON\n' ;;
       quota:enable|quota:rescan) exit 0 ;;
@@ -1000,7 +1003,7 @@ case "$cmd" in
           *" -r "*) printf '1/%s 0 0 %s\n' "$GITRUN_TEST_QGROUP_ID" "$GITRUN_TEST_BYTES" ;;
           *) [ "$GITRUN_TEST_FAIL" = btrfs-collision ] && printf '1/%s 0 0 0\n' "$GITRUN_TEST_QGROUP_ID" ;;
         esac ;;
-      qgroup:limit) [ "$GITRUN_TEST_FAIL" = btrfs-limit ] && exit 42 ;;
+      qgroup:limit) [ "$GITRUN_TEST_FAIL" = btrfs-limit ] && exit 42; exit 0 ;;
       *) exit 0 ;;
     esac ;;
   *) exit 127 ;;
@@ -1019,6 +1022,7 @@ esac
                 .env("GITRUN_TEST_QGROUP_ID", qgroup)
                 .env("GITRUN_TEST_BYTES", "1048576")
                 .env("GITRUN_TEST_HARD_KIB", "1024")
+                .env("GITRUN_TEST_LOG", temp.path().join("commands.log"))
                 .env("GITRUN_TEST_MOUNTPOINT", temp.path())
                 .env("GITRUN_XFS_PROJECTS_FILE", temp.path().join("etc-projects"))
                 .env("GITRUN_XFS_PROJID_FILE", temp.path().join("etc-projid"))
@@ -1058,6 +1062,9 @@ esac
         std::env::set_var("GITRUN_TEST_FAIL", "btrfs-limit");
         assert!(provision(Backend::Btrfs, &rollback_root, "runner-1", "1m").is_err());
         assert!(!rollback_root.join("runner-1").exists());
+        let rollback_log = std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
+        assert!(rollback_log.contains("btrfs subvolume delete"));
+        assert!(rollback_log.contains("btrfs qgroup destroy"));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let xfs_rollback_root = harness_root.join("xfs-rollback-root");
@@ -1068,6 +1075,8 @@ esac
         assert!(!xfs_rollback_root.join("runner-1").exists());
         assert!(!std::fs::read_to_string(&projects_path).unwrap().contains(xfs_rollback_root.to_str().unwrap()));
         assert!(!std::fs::read_to_string(&projid_path).unwrap().contains(&format!("gitrun-{}:", qgroup_id("runner-1"))));
+        let rollback_log = std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
+        assert!(rollback_log.contains("project -C gitrun-"));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let orphan_root = harness_root.join("orphan-root");

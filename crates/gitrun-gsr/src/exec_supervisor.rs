@@ -476,6 +476,14 @@ mod linux {
                 jf: 0,
                 k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
             },
+            // The prctl argument check leaves args[0] in the accumulator.
+            // Reload the syscall number before dispatching syscall comparisons.
+            libc::sock_filter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_DATA_NR_OFFSET,
+            },
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
                 jt: 9,

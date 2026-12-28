@@ -260,6 +260,36 @@ pub fn select_release(
         .next())
 }
 
+/// Resolve the newest policy-approved signed runner image independently of
+/// binary upgrade eligibility. This lets startup retry image work after a
+/// previous pull or pin failed while the installed binary is already current.
+#[cfg(not(any(kani, verus)))]
+pub fn resolve_policy_runner_image_for_target(
+    repository: &str,
+    policy: UpdatePolicy,
+    target: &str,
+) -> Result<Option<super::RunnerImage>, UpdateError> {
+    for release in select_policy_releases(repository, policy)? {
+        let manifest = fetch_manifest(&release.manifest_url)?;
+        if manifest
+            .version
+            .strip_prefix('v')
+            .unwrap_or(&manifest.version)
+            != release.version.as_str()
+            || manifest.release_type != release.release_type
+        {
+            return Err(UpdateError::InvalidManifest(
+                "release manifest version/type does not match its GitHub release".into(),
+            ));
+        }
+        if let Some(image) = manifest.runner_image {
+            manifest.artifact_for(target)?;
+            return Ok(Some(image));
+        }
+    }
+    Ok(None)
+}
+
 /// Resolve and cryptographically validate the manifest belonging to the
 /// selected GitHub release. The manifest's own release type and version must
 /// agree with the release metadata before it can be used.

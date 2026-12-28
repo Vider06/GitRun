@@ -356,10 +356,9 @@ pub fn provision(
                         &format!("{}:", qgroup_id(&name)),
                     )?;
                 }
-                output("btrfs", &["subvolume", "delete", path_string])
-                    .map_err(|cleanup_error| {
-                        format!("{error}; subvolume rollback failed: {cleanup_error}")
-                    })?;
+                output("btrfs", &["subvolume", "delete", path_string]).map_err(
+                    |cleanup_error| format!("{error}; subvolume rollback failed: {cleanup_error}"),
+                )?;
                 return Err(error);
             }
         }
@@ -489,13 +488,15 @@ fn cleanup_missing_btrfs_qgroups(
             return Err("invalid Btrfs qgroup registry entry".into());
         };
         let name = safe_name(raw_name)?;
-        let id_value = id.parse::<u32>().map_err(|_| "invalid Btrfs qgroup registry ID")?;
+        let id_value = id
+            .parse::<u32>()
+            .map_err(|_| "invalid Btrfs qgroup registry ID")?;
         if id_value != qgroup_id(&name) {
-            return Err(format!("Btrfs qgroup registry ID does not match runner {name}"));
+            return Err(format!(
+                "Btrfs qgroup registry ID does not match runner {name}"
+            ));
         }
-        if only_name.is_some_and(|selected| selected != name)
-            || live_names.contains(&name)
-        {
+        if only_name.is_some_and(|selected| selected != name) || live_names.contains(&name) {
             continue;
         }
 
@@ -550,9 +551,7 @@ fn cleanup_missing_xfs_projects(
             continue;
         };
         let name = safe_name(raw_name)?;
-        if only_name.is_some_and(|selected| selected != name)
-            || live_names.contains(&name)
-        {
+        if only_name.is_some_and(|selected| selected != name) || live_names.contains(&name) {
             continue;
         }
 
@@ -780,9 +779,10 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             let projects_contents = read_registry(&projects)?;
             let project_ids_contents = read_registry(&project_ids)?;
             let id_string = id.to_string();
-            let project_registered = projects_contents
-                .lines()
-                .any(|line| line.split_once(':').is_some_and(|(key, _)| key == id_string));
+            let project_registered = projects_contents.lines().any(|line| {
+                line.split_once(':')
+                    .is_some_and(|(key, _)| key == id_string)
+            });
             let project_id_registered = project_ids_contents
                 .lines()
                 .any(|line| line.split_once(':').is_some_and(|(key, _)| key == project));
@@ -1267,7 +1267,9 @@ mod tests {
             let bin = temp.path().join("bin");
             std::fs::create_dir(&bin).unwrap();
             let script = bin.join("gitrun-fake-backend");
-            std::fs::write(&script, r#"#!/bin/sh
+            std::fs::write(
+                &script,
+                r#"#!/bin/sh
 cmd=$(basename "$0")
 case "$cmd" in
   chown|chmod) exit 0 ;;
@@ -1311,7 +1313,9 @@ case "$cmd" in
     esac ;;
   *) exit 127 ;;
 esac
-"#).unwrap();
+"#,
+            )
+            .unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             for name in ["findmnt", "chown", "chmod", "xfs_quota", "btrfs"] {
                 std::os::unix::fs::symlink(&script, bin.join(name)).unwrap();
@@ -1383,7 +1387,10 @@ esac
         let project_id = qgroup_id("runner-1");
         std::fs::write(
             &projects_path,
-            format!("{project_id}:{}\n", xfs_metadata_root.join("runner-1").display()),
+            format!(
+                "{project_id}:{}\n",
+                xfs_metadata_root.join("runner-1").display()
+            ),
         )
         .unwrap();
         std::fs::write(&projid_path, format!("gitrun-{project_id}:{project_id}\n")).unwrap();
@@ -1402,15 +1409,19 @@ esac
         .unwrap();
         std::env::set_var("GITRUN_TEST_FAIL", "btrfs-destroy");
         assert!(cleanup_orphans(&btrfs_metadata_root, &HashSet::new()).is_err());
-        assert!(read_registry(&btrfs_qgroup_registry_path(&btrfs_metadata_root))
-            .unwrap()
-            .contains("runner-1"));
+        assert!(
+            read_registry(&btrfs_qgroup_registry_path(&btrfs_metadata_root))
+                .unwrap()
+                .contains("runner-1")
+        );
         std::env::set_var("GITRUN_TEST_FAIL", "btrfs-orphaned-qgroup");
         let removed = cleanup_orphans(&btrfs_metadata_root, &HashSet::new()).unwrap();
         assert_eq!(removed, 1);
-        assert!(read_registry(&btrfs_qgroup_registry_path(&btrfs_metadata_root))
-            .unwrap()
-            .is_empty());
+        assert!(
+            read_registry(&btrfs_qgroup_registry_path(&btrfs_metadata_root))
+                .unwrap()
+                .is_empty()
+        );
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let rollback_root = harness_root.join("rollback-root");

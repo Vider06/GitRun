@@ -467,7 +467,9 @@ fn authorize_dock(
                 })?;
                 if !policy.user_whitelist.enabled {
                     return Err(ApiGateError::CommandDenied {
-                        reason: "GitDockRun Execute requires the host command whitelist to be enabled".into(),
+                        reason:
+                            "GitDockRun Execute requires the host command whitelist to be enabled"
+                                .into(),
                     });
                 }
                 let command = arguments
@@ -485,13 +487,13 @@ fn authorize_dock(
                         detail: detail.into(),
                     }
                 })?;
-                let (executable, command_arguments) = argv
-                    .split_first()
-                    .ok_or_else(|| ApiGateError::InvalidArguments {
-                        api: GitRunApi::GitDockRun,
-                        operation,
-                        detail: "command must not be empty".into(),
-                    })?;
+                let (executable, command_arguments) =
+                    argv.split_first()
+                        .ok_or_else(|| ApiGateError::InvalidArguments {
+                            api: GitRunApi::GitDockRun,
+                            operation,
+                            detail: "command must not be empty".into(),
+                        })?;
                 match policy.evaluate_invocation(executable, command_arguments) {
                     Decision::Allowed => {}
                     Decision::Denied { reason } => {
@@ -658,7 +660,10 @@ mod tests {
             arguments.clone(),
             None,
         );
-        assert!(matches!(missing_policy, Err(ApiGateError::CommandDenied { .. })));
+        assert!(matches!(
+            missing_policy,
+            Err(ApiGateError::CommandDenied { .. })
+        ));
 
         let disabled_policy = CommandPolicy {
             baseline_blacklist: PatternList::new(false, Vec::new()),

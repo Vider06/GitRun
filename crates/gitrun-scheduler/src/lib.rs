@@ -4781,7 +4781,7 @@ mod reconcile_identity_pin_tests {
             name: "gitrun-owner-repo-1".into(),
             backend_id: "local".into(),
             host: docker::DockerHost::Local,
-            id: "a".repeat(64).into(),
+            id: "a".repeat(64),
             status: "running".into(),
             permanent: false,
             dock_target: false,

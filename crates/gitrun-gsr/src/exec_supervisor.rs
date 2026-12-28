@@ -1837,6 +1837,117 @@ mod linux {
     }
 }
 
+
+#[cfg(not(any(kani, verus)))]
+pub fn run_supervisor(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
+    run_supervisor_command(
+        events_path,
+        policy,
+        "/home/runner/actions-runner/run.sh",
+        &[],
+    )
+}
+
+/// Runs an arbitrary command as the unprivileged runner identity while applying
+/// the same ptrace/seccomp policy to every descendant execve/execveat.
+#[cfg(not(any(kani, verus)))]
+pub fn run_supervisor_command(
+    events_path: &Path,
+    policy: &CommandPolicy,
+    executable: &str,
+    arguments: &[String],
+) -> Result<i32, SupervisorError> {
+    if executable.is_empty()
+        || executable.as_bytes().contains(&0)
+        || arguments
+            .iter()
+            .any(|argument| argument.as_bytes().contains(&0))
+    {
+        return Err(SupervisorError::Ptrace(
+            "invalid supervised command arguments",
+        ));
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        linux::run(events_path, policy, executable, arguments)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (events_path, policy, executable, arguments);
+        Err(SupervisorError::UnsupportedPlatform)
+    }
+}
+
+#[cfg(kani)]
+mod kani_verification {
+    use super::{wait_status_is_exited, wait_status_is_signaled, wait_status_is_stopped};
+
+    #[kani::proof]
+    fn wait_status_classification_is_exact_and_exclusive() {
+        let status: i32 = kani::any();
+        let stopped = wait_status_is_stopped(status);
+        let exited = wait_status_is_exited(status);
+        let signaled = wait_status_is_signaled(status);
+
+        assert_eq!(stopped, (status & 0xff) == 0x7f);
+        assert_eq!(exited, (status & 0x7f) == 0);
+        assert_eq!(signaled, (status & 0x7f) != 0 && (status & 0xff) != 0x7f);
+        assert!(stopped || exited || signaled);
+        assert!(!(stopped && exited));
+        assert!(!(stopped && signaled));
+        assert!(!(exited && signaled));
+    }
+}
+
+#[cfg(verus)]
+mod verus_verification {
+    use super::{wait_status_is_exited, wait_status_is_signaled, wait_status_is_stopped};
+    use vstd::prelude::*;
+
+    verus! {
+        proof fn wait_status_classification_is_exact_and_exclusive(status: i32)
+            ensures
+                wait_status_is_stopped(status)
+                    == ((status & 0x7f) == 0x7f && (status & 0x80) == 0),
+                wait_status_is_exited(status) == ((status & 0x7f) == 0),
+                wait_status_is_signaled(status)
+                    == ((status & 0x7f) != 0
+                        && ((status & 0x7f) != 0x7f || (status & 0x80) != 0)),
+                wait_status_is_stopped(status) || wait_status_is_exited(status) || wait_status_is_signaled(status),
+                !(wait_status_is_stopped(status) && wait_status_is_exited(status)),
+                !(wait_status_is_stopped(status) && wait_status_is_signaled(status)),
+                !(wait_status_is_exited(status) && wait_status_is_signaled(status)),
+        {
+            // Partition the decoded waitpid signal bits. This is equivalent
+            // to the original status-byte checks, but exposes disjoint cases
+            // directly instead of asking the solver to relate overlapping masks.
+            let signal = status & 0x7f;
+            let high_bit = status & 0x80;
+
+            assert(
+                signal == 0
+                    || (signal == 0x7f && high_bit == 0)
+                    || (signal != 0 && (signal != 0x7f || high_bit != 0))
+            );
+            assert(!(signal == 0x7f && high_bit == 0 && signal == 0));
+            assert(
+                !(signal == 0x7f
+                    && high_bit == 0
+                    && signal != 0
+                    && (signal != 0x7f || high_bit != 0))
+            );
+            assert(!(signal == 0 && signal != 0));
+        }
+    }
+}
+
+#[cfg(kani)]
+fn main() {}
+
+#[cfg(verus)]
+fn main() {}
+
+
 #[cfg(test)]
 mod command_validation_tests {
     use super::{run_supervisor_command, SupervisorError};
@@ -2004,111 +2115,3 @@ mod command_validation_tests {
     }
 }
 
-#[cfg(not(any(kani, verus)))]
-pub fn run_supervisor(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
-    run_supervisor_command(
-        events_path,
-        policy,
-        "/home/runner/actions-runner/run.sh",
-        &[],
-    )
-}
-
-/// Runs an arbitrary command as the unprivileged runner identity while applying
-/// the same ptrace/seccomp policy to every descendant execve/execveat.
-#[cfg(not(any(kani, verus)))]
-pub fn run_supervisor_command(
-    events_path: &Path,
-    policy: &CommandPolicy,
-    executable: &str,
-    arguments: &[String],
-) -> Result<i32, SupervisorError> {
-    if executable.is_empty()
-        || executable.as_bytes().contains(&0)
-        || arguments
-            .iter()
-            .any(|argument| argument.as_bytes().contains(&0))
-    {
-        return Err(SupervisorError::Ptrace(
-            "invalid supervised command arguments",
-        ));
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        linux::run(events_path, policy, executable, arguments)
-    }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    {
-        let _ = (events_path, policy, executable, arguments);
-        Err(SupervisorError::UnsupportedPlatform)
-    }
-}
-
-#[cfg(kani)]
-mod kani_verification {
-    use super::{wait_status_is_exited, wait_status_is_signaled, wait_status_is_stopped};
-
-    #[kani::proof]
-    fn wait_status_classification_is_exact_and_exclusive() {
-        let status: i32 = kani::any();
-        let stopped = wait_status_is_stopped(status);
-        let exited = wait_status_is_exited(status);
-        let signaled = wait_status_is_signaled(status);
-
-        assert_eq!(stopped, (status & 0xff) == 0x7f);
-        assert_eq!(exited, (status & 0x7f) == 0);
-        assert_eq!(signaled, (status & 0x7f) != 0 && (status & 0xff) != 0x7f);
-        assert!(stopped || exited || signaled);
-        assert!(!(stopped && exited));
-        assert!(!(stopped && signaled));
-        assert!(!(exited && signaled));
-    }
-}
-
-#[cfg(verus)]
-mod verus_verification {
-    use super::{wait_status_is_exited, wait_status_is_signaled, wait_status_is_stopped};
-    use vstd::prelude::*;
-
-    verus! {
-        proof fn wait_status_classification_is_exact_and_exclusive(status: i32)
-            ensures
-                wait_status_is_stopped(status)
-                    == ((status & 0x7f) == 0x7f && (status & 0x80) == 0),
-                wait_status_is_exited(status) == ((status & 0x7f) == 0),
-                wait_status_is_signaled(status)
-                    == ((status & 0x7f) != 0
-                        && ((status & 0x7f) != 0x7f || (status & 0x80) != 0)),
-                wait_status_is_stopped(status) || wait_status_is_exited(status) || wait_status_is_signaled(status),
-                !(wait_status_is_stopped(status) && wait_status_is_exited(status)),
-                !(wait_status_is_stopped(status) && wait_status_is_signaled(status)),
-                !(wait_status_is_exited(status) && wait_status_is_signaled(status)),
-        {
-            // Partition the decoded waitpid signal bits. This is equivalent
-            // to the original status-byte checks, but exposes disjoint cases
-            // directly instead of asking the solver to relate overlapping masks.
-            let signal = status & 0x7f;
-            let high_bit = status & 0x80;
-
-            assert(
-                signal == 0
-                    || (signal == 0x7f && high_bit == 0)
-                    || (signal != 0 && (signal != 0x7f || high_bit != 0))
-            );
-            assert(!(signal == 0x7f && high_bit == 0 && signal == 0));
-            assert(
-                !(signal == 0x7f
-                    && high_bit == 0
-                    && signal != 0
-                    && (signal != 0x7f || high_bit != 0))
-            );
-            assert(!(signal == 0 && signal != 0));
-        }
-    }
-}
-
-#[cfg(kani)]
-fn main() {}
-
-#[cfg(verus)]
-fn main() {}

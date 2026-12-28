@@ -28,7 +28,8 @@ pub mod release_policy;
 pub mod state;
 #[cfg(not(any(kani, verus)))]
 pub use release_policy::{
-    resolve_policy_update, resolve_policy_update_for_line_transition_target,
+    resolve_policy_runner_image_for_target, resolve_policy_update,
+    resolve_policy_update_for_line_transition_target,
     resolve_policy_update_for_target, select_line_transition_releases, select_release,
     select_releases, PolicyUpdate, ReleaseType, SelectedRelease, UpdatePolicy,
 };

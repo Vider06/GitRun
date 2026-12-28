@@ -848,3 +848,4 @@ mod tests {
         let mut empty = stream_with_bytes(b"");
         assert!(read_payload(&mut empty, "LOGS 0").unwrap().is_empty());
     }
+}

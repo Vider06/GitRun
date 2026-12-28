@@ -280,13 +280,13 @@ pub fn provision(
                     );
                 }
 
+                output("btrfs", &["qgroup", "create", &qgroup, root_string])?;
+                qgroup_created = true;
                 append_registry(
                     &btrfs_qgroup_registry_path(&root),
                     &btrfs_qgroup_registry_entry(&name),
                 )?;
                 qgroup_registry_recorded = true;
-                qgroup_created = true;
-                output("btrfs", &["qgroup", "create", &qgroup, root_string])?;
                 output(
                     "btrfs",
                     &[
@@ -343,11 +343,38 @@ pub fn provision(
                             "{error}; qgroup rollback failed ({cleanup_error}); preserving the subvolume and registry entry for retry"
                         ));
                     }
-                } else if qgroup_registry_recorded {
-                    remove_registry_entry(
-                        &btrfs_qgroup_registry_path(&root),
-                        &format!("{}:", qgroup_id(&name)),
-                    )?;
+                } else {
+                    let report = match output("btrfs", &["qgroup", "show", "--raw", root_string]) {
+                        Ok(report) => report,
+                        Err(report_error) => {
+                            if !qgroup_registry_recorded {
+                                let _ = append_registry(
+                                    &btrfs_qgroup_registry_path(&root),
+                                    &btrfs_qgroup_registry_entry(&name),
+                                );
+                            }
+                            return Err(format!(
+                                "{error}; unable to verify qgroup rollback ({report_error}); preserving the subvolume for retry"
+                            ));
+                        }
+                    };
+                    if qgroup_exists(&report, &qgroup) {
+                        if !qgroup_registry_recorded {
+                            append_registry(
+                                &btrfs_qgroup_registry_path(&root),
+                                &btrfs_qgroup_registry_entry(&name),
+                            )?;
+                        }
+                        return Err(format!(
+                            "{error}; qgroup exists after failed creation; preserving the subvolume and registry entry for safe cleanup"
+                        ));
+                    }
+                    if qgroup_registry_recorded {
+                        remove_registry_entry(
+                            &btrfs_qgroup_registry_path(&root),
+                            &format!("{}:", qgroup_id(&name)),
+                        )?;
+                    }
                 }
 
                 if qgroup_created {

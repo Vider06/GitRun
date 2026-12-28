@@ -3324,7 +3324,12 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
             }
             match ch {
                 '\'' | '"' => quote = Some(ch),
-                '#' if index == 0 || line[..index].chars().last().is_some_and(char::is_whitespace) => {
+                '#' if index == 0
+                    || line[..index]
+                        .chars()
+                        .last()
+                        .is_some_and(char::is_whitespace) =>
+                {
                     end = index;
                     break;
                 }

@@ -4003,7 +4003,7 @@ mod tests {
 
     #[test]
     fn console_log_field_escapes_control_characters_without_losing_printable_text() {
-        let input = "workflow\nforged: [2J\tname\r\0";
+        let input = "workflow\nforged: \u{1b}[2J\tname\r\0";
         let escaped = escape_console_log_field(input);
         assert_eq!(
             escaped,

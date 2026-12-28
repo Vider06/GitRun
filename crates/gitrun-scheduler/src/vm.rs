@@ -717,6 +717,63 @@ fn managed_disk_path(config: &VmConfig, extension: &str) -> Result<PathBuf> {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn legacy_managed_disk_path(config: &VmConfig, extension: &str) -> PathBuf {
+    let base = Path::new(&config.base_disk_image);
+    let parent = base.parent().unwrap_or_else(|| Path::new("."));
+    let stem = base.file_stem().and_then(|value| value.to_str()).unwrap_or("disk");
+    let safe_name = config
+        .name
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') { ch } else { '_' })
+        .collect::<String>();
+    let hash = stable_hash(&config.base_disk_image);
+    parent.join(format!("{stem}-gitrun-{safe_name}-{hash:016x}.{extension}"))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn reject_unmigrated_legacy_disk(config: &VmConfig, extension: &str, managed: &Path) -> Result<()> {
+    let legacy = legacy_managed_disk_path(config, extension);
+    if legacy == managed {
+        return Ok(());
+    }
+    match fs::symlink_metadata(&legacy) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            Err(VmError::InvalidConfig(format!(
+                "VM '{}' has a legacy managed disk at {}; move or securely migrate it to {} before provisioning to preserve guest data",
+                config.name,
+                legacy.display(),
+                managed.display()
+            )))
+        }
+        Ok(_) => Err(VmError::InvalidConfig(format!(
+            "VM '{}' legacy disk path is not a regular file: {}",
+            config.name,
+            legacy.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn canonical_base_disk_image(config: &VmConfig) -> Result<PathBuf> {
+    let canonical = fs::canonicalize(&config.base_disk_image).map_err(|error| {
+        VmError::InvalidConfig(format!(
+            "VM '{}' base disk image cannot be resolved: {error}",
+            config.name
+        ))
+    })?;
+    if !fs::metadata(&canonical)?.is_file() {
+        return Err(VmError::InvalidConfig(format!(
+            "VM '{}' base disk image is not a regular file: {}",
+            config.name,
+            config.base_disk_image
+        )));
+    }
+    Ok(canonical)
+}
+
+#[cfg(not(any(kani, verus)))]
 fn xml_escape_attr(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -866,14 +923,7 @@ fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
 
 #[cfg(not(any(kani, verus)))]
 fn ensure_base_disk(config: &VmConfig) -> Result<()> {
-    let path = Path::new(&config.base_disk_image);
-    if !path.is_file() {
-        return Err(VmError::InvalidConfig(format!(
-            "VM '{}' base disk image is not a regular file: {}",
-            config.name, config.base_disk_image
-        )));
-    }
-    Ok(())
+    canonical_base_disk_image(config).map(|_| ())
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -881,6 +931,9 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     ensure_base_disk(config)?;
     let clone = managed_disk_path(config, "qcow2")?;
     ensure_clone_path_safe(config, &clone)?;
+    if !clone.exists() {
+        reject_unmigrated_legacy_disk(config, "qcow2", &clone)?;
+    }
     if clone.exists() {
         if !clone.is_file() {
             return Err(VmError::InvalidConfig(format!(
@@ -894,6 +947,8 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     }
 
     let clone_str = clone.to_string_lossy().into_owned();
+    let base_image = canonical_base_disk_image(config)?;
+    let base_image_str = base_image.to_string_lossy().into_owned();
     run_tool_checked_with_timeout(
         "qemu-img",
         &[
@@ -901,7 +956,7 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
             "-f",
             "qcow2",
             "-b",
-            &config.base_disk_image,
+            &base_image_str,
             &clone_str,
         ],
         IMAGE_CLONE_TIMEOUT,
@@ -924,6 +979,9 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     ensure_base_disk(config)?;
     let clone = managed_disk_path(config, "vdi")?;
     ensure_clone_path_safe(config, &clone)?;
+    if !clone.exists() {
+        reject_unmigrated_legacy_disk(config, "vdi", &clone)?;
+    }
     if clone.exists() {
         if !clone.is_file() {
             return Err(VmError::InvalidConfig(format!(
@@ -937,11 +995,13 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     }
 
     let clone_str = clone.to_string_lossy().into_owned();
+    let base_image = canonical_base_disk_image(config)?;
+    let base_image_str = base_image.to_string_lossy().into_owned();
     run_tool_checked_with_timeout(
         "VBoxManage",
         &[
             "clonemedium",
-            &config.base_disk_image,
+            &base_image_str,
             &clone_str,
             "--format",
             "VDI",
@@ -964,6 +1024,7 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
 #[cfg(not(any(kani, verus)))]
 fn cleanup_created_disk(path: &Path, created: bool) {
     if created {
+        let _ = fs::remove_file(managed_disk_manifest_path(path));
         let _ = fs::remove_file(path);
     }
 }
@@ -1621,6 +1682,26 @@ mod tests {
         let parsed: Vec<VmConfig> = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].name, "a");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_managed_disk_is_detected_before_a_fresh_clone_can_replace_it() {
+        let dir = temp_state_dir("legacy-disk-detection");
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("base.qcow2");
+        std::fs::write(&base, b"base").unwrap();
+        let mut config = sample_vm("legacy-vm", &base.to_string_lossy());
+        let legacy = legacy_managed_disk_path(&config, "qcow2");
+        std::fs::write(&legacy, b"guest changes").unwrap();
+        let managed = dir.join("private").join("legacy-vm.qcow2");
+
+        let error = reject_unmigrated_legacy_disk(&config, "qcow2", &managed).unwrap_err();
+        assert!(error.to_string().contains("securely migrate it"));
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"guest changes");
+        config.name = "different-vm".into();
+        assert!(reject_unmigrated_legacy_disk(&config, "qcow2", &managed).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

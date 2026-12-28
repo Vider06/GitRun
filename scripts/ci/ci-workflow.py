@@ -476,17 +476,32 @@ def supervised_execute_e2e():
             break
     if not executable:
         raise RuntimeError("Cargo did not report the gitrun-gsr unit-test executable")
-    run(
-        [
-            "sudo",
-            "-n",
-            executable,
-            "exec_supervisor::command_validation_tests::",
-            "--ignored",
-            "--test-threads=1",
-            "--nocapture",
-        ]
-    )
+    # Run each privileged ptrace integration test independently. This
+    # identifies a stalled supervisor scenario precisely and bounds the
+    # regression gate instead of leaving the self-hosted runner occupied.
+    for test_name in (
+        "supervisor_denies_blacklisted_descendant_exec",
+        "supervisor_rejects_seccomp_filter_installation_through_both_interfaces",
+    ):
+        if not run_logged(
+            f"GSR privileged supervisor E2E: {test_name}",
+            [
+                "timeout",
+                "--signal=TERM",
+                "--kill-after=5s",
+                "120s",
+                "sudo",
+                "-n",
+                executable,
+                f"exec_supervisor::command_validation_tests::{test_name}",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ],
+            timeout=135,
+        ):
+            raise SystemExit(1)
 
 
 def docker_supervised_execute_e2e():

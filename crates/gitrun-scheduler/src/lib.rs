@@ -1021,8 +1021,26 @@ fn reconcile_repo(
     // exists but cannot be read or parsed, abort this repo's reconcile cycle
     // rather than silently treating targeted jobs as ordinary local jobs.
     let dock_target_jobs = load_dock_target_jobs(state_dir, repo)?;
-    api_service::reconcile_dock_target_containers(client, state_dir, repo, &containers)
-        .map_err(std::io::Error::other)?;
+    if containers
+        .iter()
+        .any(|container| container.backend_id != "local" && container.dock_target)
+    {
+        return Err(std::io::Error::other(
+            "GitDockRun target lifecycle does not yet support remote Docker backends; refusing local-daemon mutation of a remote runner",
+        )
+        .into());
+    }
+    api_service::reconcile_dock_target_containers(
+        client,
+        state_dir,
+        repo,
+        &containers
+            .iter()
+            .filter(|container| container.backend_id == "local")
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .map_err(std::io::Error::other)?;
     let mut preserved_docks =
         api_service::preserved_dock_containers(state_dir, repo).map_err(std::io::Error::other)?;
     preserved_docks.extend(

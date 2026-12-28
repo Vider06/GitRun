@@ -510,6 +510,33 @@ mod tests {
     }
 
     #[test]
+    fn inventoried_remote_backend_runner_counts_toward_global_maximum() {
+        let mut input = base_input();
+        input.min_runners = 0;
+        input.max_runners = 1;
+        // The reconcile layer supplies containers from every backend. A
+        // Windows VM runner therefore consumes the same repository cap as
+        // a local Docker runner.
+        input.containers = vec![ContainerView {
+            name: "windows-vm-runner".into(),
+            health: ContainerHealth::Running,
+            permanent: false,
+        }];
+        input.runners = vec![RunnerView {
+            name: "windows-vm-runner".into(),
+            online: true,
+            busy: false,
+        }];
+        input.queued_jobs = 1;
+
+        let actions = plan(&input);
+        assert!(
+            !actions.iter().any(|action| matches!(action, Action::CreateRunner { .. })),
+            "the remote runner must consume the only repository-wide slot"
+        );
+    }
+
+    #[test]
     fn desired_count_respects_minimum_when_idle() {
         let input = base_input();
         assert_eq!(desired_count(&input), 3);

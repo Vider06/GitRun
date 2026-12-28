@@ -749,6 +749,17 @@ def security_regression():
             ],
         ),
         (
+            "Scheduler remote backend capacity regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "inventoried_remote_backend_runner_counts_toward_global_maximum",
+            ],
+        ),
+        (
             "Runner privileged bootstrap PATH regression tests",
             [
                 "cargo",

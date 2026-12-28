@@ -1714,6 +1714,7 @@ mod tests {
             name: "r".into(),
             status: "offline".into(),
             busy: false,
+            labels: Vec::new(),
         };
         assert!(!offline.is_online());
     }

@@ -2344,7 +2344,7 @@ fn execute(
                     job_name: None,
                     job_run_id: None,
                     job_id: None,
-                    job_labels,
+                    job_labels: &job_labels,
                     prewarm_workload_id,
                     prewarm_target_epoch,
                     prewarm_hold_until_epoch,
@@ -3267,7 +3267,7 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
             }
             match ch {
                 '\'' | '"' => quote = Some(ch),
-                '#' if index == 0 || line[..index].ends_with(char::is_whitespace) => {
+                '#' if index == 0 || line[..index].chars().last().is_some_and(char::is_whitespace) => {
                     end = index;
                     break;
                 }

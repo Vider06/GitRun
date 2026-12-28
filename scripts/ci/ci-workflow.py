@@ -1556,6 +1556,27 @@ if ($bad -gt 0) { exit 1 }
     print(test.stderr, end="")
     if test.returncode:
         raise SystemExit(test.returncode)
+    installer_test = ROOT / "scripts/tests/test_install_windows_acl.ps1"
+    test = subprocess.run(
+        [
+            pwsh,
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(installer_test),
+            "-SourcePath",
+            str(ROOT / "scripts/install-windows.ps1"),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    print(test.stdout, end="")
+    print(test.stderr, end="")
+    if test.returncode:
+        raise SystemExit(test.returncode)
 
 
 def zizmor_audit():

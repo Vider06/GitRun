@@ -154,6 +154,7 @@ mod linux {
     const SYSCALL_STOP_SIGNAL: i32 = libc::SIGTRAP | 0x80;
 
     const SECCOMP_MODE_FILTER: libc::c_ulong = 2;
+    const SECCOMP_SET_MODE_FILTER: u32 = 1;
     const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
     const SECCOMP_RET_TRACE: u32 = 0x7ff0_0000;
@@ -404,12 +405,61 @@ mod linux {
             },
             // Prevent tracees from stacking filters whose higher-precedence
             // actions (such as USER_NOTIF) could suppress this filter's TRACE.
-            libc::sock_filter { code: BPF_JMP | BPF_JEQ | BPF_K, jt: 0, jf: 1, k: libc::SYS_seccomp as u32 },
-            libc::sock_filter { code: BPF_RET | BPF_K, jt: 0, jf: 0, k: SECCOMP_RET_ERRNO | libc::EPERM as u32 },
-            libc::sock_filter { code: BPF_JMP | BPF_JEQ | BPF_K, jt: 0, jf: 3, k: libc::SYS_prctl as u32 },
-            libc::sock_filter { code: BPF_LD | BPF_W | BPF_ABS, jt: 0, jf: 0, k: SECCOMP_DATA_ARGS_OFFSET },
-            libc::sock_filter { code: BPF_JMP | BPF_JEQ | BPF_K, jt: 0, jf: 1, k: libc::PR_SET_SECCOMP as u32 },
-            libc::sock_filter { code: BPF_RET | BPF_K, jt: 0, jf: 0, k: SECCOMP_RET_ERRNO | libc::EPERM as u32 },
+            // Keep non-installation seccomp operations available for introspection.
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 4,
+                k: libc::SYS_seccomp as u32,
+            },
+            libc::sock_filter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_DATA_ARGS_OFFSET,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 1,
+                k: SECCOMP_SET_MODE_FILTER,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ALLOW,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 3,
+                k: libc::SYS_prctl as u32,
+            },
+            libc::sock_filter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_DATA_ARGS_OFFSET,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 1,
+                k: libc::PR_SET_SECCOMP as u32,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            },
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
                 jt: 9,
@@ -1839,22 +1889,18 @@ mod command_validation_tests {
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
             .expect("make isolated test directory accessible to runner");
         let events = directory.join("gsr-events.jsonl");
-        let probe = r#"
-import ctypes, errno, sys
-libc = ctypes.CDLL(None, use_errno=True)
-ctypes.set_errno(0)
-prctl_result = libc.prctl(22, 2, 0, 0, 0)
-prctl_errno = ctypes.get_errno()
-ctypes.set_errno(0)
-seccomp_result = libc.syscall(317, 1, 0, 0)
-seccomp_errno = ctypes.get_errno()
-if (prctl_result, prctl_errno) != (-1, errno.EPERM):
-    print("prctl(PR_SET_SECCOMP) was not denied:", prctl_result, prctl_errno)
-    sys.exit(1)
-if (seccomp_result, seccomp_errno) != (-1, errno.EPERM):
-    print("seccomp(SECCOMP_SET_MODE_FILTER) was not denied:", seccomp_result, seccomp_errno)
-    sys.exit(1)
-"#;
+        let probe = concat!(
+            "import ctypes, errno, sys\\n",
+            "libc = ctypes.CDLL(None, use_errno=True)\\n",
+            "ctypes.set_errno(0)\\n",
+            "prctl_result = libc.prctl(22, 2, 0, 0, 0)\\n",
+            "prctl_errno = ctypes.get_errno()\\n",
+            "ctypes.set_errno(0)\\n",
+            "seccomp_result = libc.syscall(317, 1, 0, 0)\\n",
+            "seccomp_errno = ctypes.get_errno()\\n",
+            "if (prctl_result, prctl_errno) != (-1, errno.EPERM): sys.exit(1)\\n",
+            "if (seccomp_result, seccomp_errno) != (-1, errno.EPERM): sys.exit(2)\\n",
+        );
         let result = run_supervisor_command(
             &events,
             &empty_policy(),

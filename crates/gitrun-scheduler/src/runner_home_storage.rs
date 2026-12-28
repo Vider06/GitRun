@@ -574,7 +574,7 @@ fn cleanup_missing_xfs_projects(
         let project_id_entry = project_ids_contents
             .lines()
             .find(|entry| entry.split_once(':').is_some_and(|(key, _)| key == project));
-        if project_id_entry.is_some_and(|entry| entry != expected_project_id_line) {
+        if project_id_entry.is_some_and(|entry| entry != expected_project_id_line.as_str()) {
             return Err(format!("XFS project ID registry conflicts for runner {name}"));
         }
 
@@ -807,7 +807,7 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             let project_id_entry = project_ids_contents
                 .lines()
                 .find(|line| line.split_once(':').is_some_and(|(key, _)| key == project));
-            if project_entry.is_some_and(|entry| entry != expected_project_line)
+            if project_entry.is_some_and(|entry| entry != expected_project_line.as_str())
                 || project_id_entry.is_some_and(|entry| entry != expected_project_id_line)
             {
                 return Err("XFS project registry entry conflicts with this runner-home path".into());

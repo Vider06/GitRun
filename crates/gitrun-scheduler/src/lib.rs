@@ -2682,6 +2682,7 @@ fn remove_if_still_idle(
 }
 
 #[cfg(not(any(kani, verus)))]
+#[cfg(not(any(kani, verus)))]
 struct RunnerRecreationConfig {
     backend: docker::DockerHost,
     image: String,

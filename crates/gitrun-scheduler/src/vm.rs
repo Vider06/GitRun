@@ -725,6 +725,7 @@ fn managed_disk_directory() -> Result<PathBuf> {
     managed_disk_directory_at(Path::new(&home))
 }
 
+#[cfg(not(any(kani, verus)))]
 fn managed_disk_file_stem(config: &VmConfig) -> String {
     let safe_name = config
         .name
@@ -1755,6 +1756,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn long_vm_names_leave_room_for_identity_record_suffix() {
+        use std::os::unix::fs::PermissionsExt;
+
         let home = temp_state_dir("managed-disk-long-name");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();

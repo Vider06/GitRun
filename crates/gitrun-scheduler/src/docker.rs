@@ -2606,6 +2606,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
                 // Pin the exact image used for both seeding and the eventual
                 // runner container; a mutable tag must not change between the
                 // two Docker operations.
+                pull_image(spec.image)?;
                 let immutable_image = image_id(spec.image)?;
                 seed_quota_runner_home(host, &immutable_image, &home)?;
                 Ok::<String, DockerError>(immutable_image)

@@ -611,6 +611,7 @@ mod linux {
 
             if is_exited(status) {
                 tracees.remove(&pid);
+                vfork_blocked_parents.remove(&pid);
                 if pid == root_pid {
                     root_exit = Some((status >> 8) & 0xff);
                     kill_process_group(root_pid);
@@ -689,6 +690,7 @@ mod linux {
                                 debug_stage("seccomp:exec-completed", exec_pid);
                                 if former_tid != exec_pid {
                                     tracees.remove(&former_tid);
+                                    vfork_blocked_parents.remove(&former_tid);
                                     // A non-leader exec adopts the TGID as its
                                     // new PID. Do not try to resume the former
                                     // leader a second time with a stale signal.
@@ -846,6 +848,7 @@ mod linux {
                         };
                         if waited == pid {
                             tracees.remove(&pid);
+                            vfork_blocked_parents.remove(&pid);
                             deferred_exits.push_back((pid, status));
                         } else if waited == 0 {
                             return Err(SupervisorError::Ptrace(
@@ -883,6 +886,7 @@ mod linux {
 
             if is_exited(status) || is_signaled(status) {
                 tracees.remove(&pid);
+                vfork_blocked_parents.remove(&pid);
                 deferred_exits.push_back((pid, status));
                 continue;
             }
@@ -984,6 +988,7 @@ mod linux {
 
             if is_exited(status) || is_signaled(status) {
                 tracees.remove(&waited);
+                vfork_blocked_parents.remove(&waited);
                 if waited == pid {
                     deferred_exits.push_back((waited, status));
                     return Ok(ExecCompletion::TraceeExited);

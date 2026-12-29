@@ -687,7 +687,7 @@ def main() -> int:
 
         # A platform command mentioned only in a source comment is not an
         # executable runtime dependency. Keep the scanner focused on code.
-        executable_content = re.sub(r"(?m)^\s*//.*$", "", content)
+        executable_content = re.sub(r"(?m)^[ \t]*//.*$", "", content)
         counts = {
             name: len(pattern.findall(executable_content))
             for name, pattern in PATTERNS.items()

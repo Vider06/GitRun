@@ -384,7 +384,7 @@ fn persist_pending_conversion(state_dir: &Path, repo: &str, name: &str) -> Resul
                     "existing GTUU conversion intent is not a private regular file",
                 )));
             }
-            if fs::read_to_string(&destination)? != format!("{repo}\\n{name}\\n") {
+            if fs::read_to_string(&destination)? != format!("{repo}\n{name}\n") {
                 return Err(GtuuError::Io(std::io::Error::new(
                     std::io::ErrorKind::AlreadyExists,
                     "GTUU conversion intent key collision",

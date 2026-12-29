@@ -8224,3 +8224,21 @@ mod api_socket_path_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod package_name_validation_tests {
+    use super::ensure_safe_package_name;
+
+    #[test]
+    fn accepts_literal_compiler_package_names_with_plus_suffixes() {
+        assert!(ensure_safe_package_name("g++").is_ok());
+        assert!(ensure_safe_package_name("gcc-c++").is_ok());
+    }
+
+    #[test]
+    fn rejects_apt_regex_and_option_like_package_names() {
+        for name in ["curl.", "lib.*", "-f", "foo*"] {
+            assert!(ensure_safe_package_name(name).is_err(), "accepted {name:?}");
+        }
+    }
+}

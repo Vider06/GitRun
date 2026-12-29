@@ -114,13 +114,13 @@ checks = {
     "CI workflow keeps execution in Python except the initial bootstrap": all(
         line.startswith("run: python3 ")
         for line in [
-            item.strip() for item in ci.splitlines() if item.lstrip().startswith("run:")
+            item.strip() for item in ci.splitlines() if item.startswith("        run:")
         ]
     )
     and sum(
         item.strip() == "run: python3 scripts/ci/ci-workflow.py bootstrap"
         for item in ci.splitlines()
-        if item.lstrip().startswith("run:")
+        if item.startswith("        run:")
     )
     == 1
     and [

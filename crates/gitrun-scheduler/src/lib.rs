@@ -645,7 +645,12 @@ fn managed_containers_for_reconcile(
                 "Logic Containers references VM '{vm_name}' but no VM configuration exists; refusing an incomplete runner inventory"
             ))
         })?;
-        let host = match vm_resolution::resolve_or_spawn(vm_registry, state_dir, vm_config) {
+        let host = match vm_resolution::resolve_or_spawn_with_timeout(
+            vm_registry,
+            state_dir,
+            vm_config,
+            std::time::Duration::from_secs(30),
+        ) {
             vm_resolution::VmResolutionResult::Ready(host) => host,
             vm_resolution::VmResolutionResult::Resolving => {
                 return Err(std::io::Error::other(format!(

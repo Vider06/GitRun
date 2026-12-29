@@ -37,6 +37,12 @@ The management backend extraction is implemented in this source line:
 
 The 1.9.1 release workflow builds Server and Desktop as separate components. The Desktop package does not bundle the Server executable.
 
+### Explicit Windows support boundary
+
+- **Windows is not a supported GitRun Server host operating system.** The GitRun Server, scheduler, GSR and host-side setup/runtime are supported on Linux only; installing or running these host components natively on Windows is outside the project's supported platform contract.
+- **Windows runner workloads are supported.** They must run through a configured VM-backed Docker daemon. This workload support does not make Windows a supported GitRun Server host and does not imply that the host-side GitRun components can run on Windows.
+- **Windows management clients are supported** when using the remote management tooling; this also does not imply native Windows Server support.
+
 ## Release workflow outputs
 
 The Server build matrix covers GNU/musl and x86_64/aarch64. The workflow packages canonical build outputs rather than compiling Rust again for every package format.

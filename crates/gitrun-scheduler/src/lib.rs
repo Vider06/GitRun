@@ -3609,7 +3609,7 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
             }
         }
         if let Some(template) = display_name {
-            if template.contains("${{ matrix.") {
+            if template.contains("${{") && template.contains("matrix.") {
                 result.extend(expand(&template, &matrix_values));
             }
         }
@@ -5393,6 +5393,24 @@ jobs:
         assert!(jobs.contains("deploy"));
         assert!(jobs.contains("release display"));
         assert_eq!(jobs.len(), 4);
+    }
+
+    #[test]
+    fn expands_static_matrix_values_in_display_job_names() {
+        let workflow = r#"
+jobs:
+  cache:
+    name: cache-${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [linux, windows]
+    runs-on: ubuntu-latest
+"#;
+        let jobs = workflow_job_ids(workflow);
+        assert!(jobs.contains("cache"));
+        assert!(jobs.contains("cache-${{ matrix.os }}"));
+        assert!(jobs.contains("cache-linux"));
+        assert!(jobs.contains("cache-windows"));
     }
 
     #[test]

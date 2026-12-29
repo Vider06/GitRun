@@ -3482,7 +3482,7 @@ def cargo_json_annotations(output, render=True):
             continue
         msg = item.get("message") or {}
         rendered = (msg.get("rendered") or "").rstrip()
-        if rendered:
+        if rendered and render:
             print(rendered)
         prim = next((x for x in msg.get("spans", []) if x.get("is_primary")), None)
         if not prim or msg.get("level") not in ("error", "warning"):

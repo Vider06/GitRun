@@ -84,8 +84,9 @@ pub struct Config {
     /// job checkouts), enforced by the selected backend (tmpfs, XFS or Btrfs).
     /// Needs headroom for a real checkout + build, not just scratch space.
     pub runner_home_size: String,
-    /// Runner-home backend: bounded `tmpfs`, XFS project quota, or Btrfs
-    /// subvolume qgroup quota. Unbounded Docker named volumes are rejected.
+    /// Runner-home backend: bounded `tmpfs` or XFS project quota.
+    /// Btrfs qgroup-backed runner homes are currently rejected until runner
+    /// seccomp blocks subvolume-create ioctls; Docker named volumes are rejected.
     pub runner_home_backend: String,
     /// Mount the runner container root filesystem read-only. This is the
     /// default sandbox posture; disabling it requires the explicit unsafe

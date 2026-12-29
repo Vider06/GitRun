@@ -759,9 +759,19 @@ fn ensure_private_xfs_registries(root: &Path) -> Result<(), String> {
 
 fn registry_lock_path() -> PathBuf {
     #[cfg(test)]
-    if let Some(path) = std::env::var_os("GITRUN_XFS_REGISTRY_LOCK") {
-        return PathBuf::from(path);
+    {
+        if let Some(path) = std::env::var_os("GITRUN_XFS_REGISTRY_LOCK") {
+            return PathBuf::from(path);
+        }
+        // Ordinary unit tests run unprivileged and must not depend on the
+        // service-owned /run/lock directory. A process-scoped lock serializes
+        // parallel registry tests without changing production permissions.
+        return std::env::temp_dir().join(format!(
+            "gitrun-xfs-project-registry-test-{}.lock",
+            std::process::id()
+        ));
     }
+    #[cfg(not(test))]
     PathBuf::from("/run/lock/gitrun-xfs-project-registry.lock")
 }
 
@@ -1368,9 +1378,11 @@ mod tests {
     #[test]
     fn cleanup_orphans_is_a_noop_for_an_empty_storage_root() {
         let temp = TestDir::new("empty-orphans");
-        let removed = cleanup_orphans(temp.path(), &HashSet::new()).unwrap();
+        let root = temp.path().join("storage");
+        std::fs::create_dir(&root).unwrap();
+        let removed = cleanup_orphans(&root, &HashSet::new()).unwrap();
         assert_eq!(removed, 0);
-        assert!(temp.path().is_dir());
+        assert!(root.is_dir());
     }
 
     #[test]

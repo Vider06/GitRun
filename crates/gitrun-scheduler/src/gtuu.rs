@@ -705,12 +705,30 @@ fn recover_pending_conversions(
                 // to reserve the conversion slot. Unknown Docker states count
                 // as occupied (fail closed).
                 let inventory = docker::managed_containers(&repo)?;
-                let other_occupied = other_live_runner_count(
+                let runners = client.list_runners(&repo)?;
+                let docker_occupied = other_live_runner_count(
                     &name,
                     inventory
                         .iter()
                         .map(|container| (container.name.as_str(), container.status.as_str())),
                 );
+                // VM-backed and remote-Docker runners do not appear in the
+                // local daemon inventory. Count their live GitHub registrations
+                // when they carry GitRun's managed runner labels, avoiding
+                // double-counting registrations already represented by Docker.
+                let nonlocal_occupied = runners
+                    .iter()
+                    .filter(|runner| {
+                        runner.name != name
+                            && (runner.is_online() || runner.busy)
+                            && !inventory.iter().any(|container| container.name == runner.name)
+                            && runner.labels.iter().any(|label| {
+                                label.name == "gitrun" || label.name == "gitrun-ci"
+                            })
+                    })
+                    .count()
+                    .min(u32::MAX as usize) as u32;
+                let other_occupied = docker_occupied.saturating_add(nonlocal_occupied);
                 if other_occupied >= config.max_runners {
                     continue;
                 }
@@ -726,11 +744,7 @@ fn recover_pending_conversions(
                 let registration_token = client.registration_token(&repo)?;
                 let secret_env = (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
                 let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
-                if let Some(runner) = client
-                    .list_runners(&repo)?
-                    .into_iter()
-                    .find(|runner| runner.name == name)
-                {
+                if let Some(runner) = runners.iter().find(|runner| runner.name == name) {
                     if runner.busy {
                         continue;
                     }
@@ -1145,7 +1159,7 @@ mod tests {
         // that replacement, even if the replacement is currently busy.
         let inventory = [
             ("replacement-runner", "Up 12 seconds"),
-            ("stopped-runner", "Exited (0) 2 minutes ago"),
+            ("stopped-runner", "exited"),
         ];
         assert_eq!(
             other_live_runner_count("original-runner", inventory.iter().copied()),

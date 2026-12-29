@@ -594,10 +594,14 @@ def docker_supervised_execute_e2e():
             encoding="utf-8",
         )
 
-        image = "gitrun-gsr-docker-e2e:ci"
-        container = "gitrun-gsr-docker-e2e"
-        run(["docker", "build", "--pull", "-t", image, str(context)])
+        invocation_id = os.urandom(8).hex()
+        image = f"gitrun-gsr-docker-e2e:ci-{invocation_id}"
+        container = f"gitrun-gsr-docker-e2e-{invocation_id}"
+        image_built = False
+        container_created = False
         try:
+            run(["docker", "build", "--pull", "-t", image, str(context)])
+            image_built = True
             run(
                 [
                     "docker",
@@ -612,6 +616,7 @@ def docker_supervised_execute_e2e():
                     image,
                 ]
             )
+            container_created = True
             result = run(
                 [
                     "cargo",
@@ -656,8 +661,10 @@ def docker_supervised_execute_e2e():
                 env=test_env,
             )
         finally:
-            run(["docker", "rm", "-f", container], check=False)
-            run(["docker", "image", "rm", image], check=False)
+            if container_created:
+                run(["docker", "rm", "-f", container], check=False)
+            if image_built:
+                run(["docker", "image", "rm", image], check=False)
 
 
 def security_regression():

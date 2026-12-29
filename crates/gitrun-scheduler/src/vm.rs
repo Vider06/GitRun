@@ -1754,6 +1754,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn long_vm_names_leave_room_for_identity_record_suffix() {
+        let home = temp_state_dir("managed-disk-long-name");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let name = "long-vm-name-".repeat(40);
+        let config = sample_vm(&name, "/vms/base.qcow2");
+        let disk = managed_disk_path_at(&config, "qcow2", &home).unwrap();
+        let disk_name = disk.file_name().unwrap().to_string_lossy();
+        let manifest_name = managed_disk_manifest_path(&disk)
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
+        assert!(disk_name.len() <= 255);
+        assert!(manifest_name.len() <= 255);
+        assert!(manifest_name.ends_with(".gitrun.json"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn managed_vm_disk_storage_rejects_symlinked_storage_components() {
         use std::os::unix::fs::PermissionsExt;
 

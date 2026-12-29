@@ -719,10 +719,9 @@ mod linux {
                 PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE
             ) {
                 let new_pid = ptrace_event_pid(pid)?;
-                tracees.insert(new_pid);
-                if event == PTRACE_EVENT_VFORK as i32 {
-                    vfork_blocked_parents.insert(pid);
-                }
+                register_ptrace_child_event(
+                    pid, event, new_pid, &mut tracees, &mut vfork_blocked_parents,
+                );
                 // The child has its own initial PTRACE_EVENT_STOP. We only
                 // resume it after that stop is collected and registered.
                 continue_tracee(pid)?;
@@ -776,6 +775,19 @@ mod linux {
             former_tid: libc::pid_t,
         },
         TraceeExited,
+    }
+
+    fn register_ptrace_child_event(
+        parent: libc::pid_t,
+        event: i32,
+        child: libc::pid_t,
+        tracees: &mut HashSet<libc::pid_t>,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
+    ) {
+        tracees.insert(child);
+        if event == PTRACE_EVENT_VFORK as i32 {
+            vfork_blocked_parents.insert(parent);
+        }
     }
 
     fn freeze_tracees(
@@ -890,7 +902,9 @@ mod linux {
                 PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE
             ) {
                 let new_pid = ptrace_event_pid(pid)?;
-                tracees.insert(new_pid);
+                register_ptrace_child_event(
+                    pid, event, new_pid, tracees, vfork_blocked_parents,
+                );
             }
 
             // PTRACE_EVENT_STOP/SIGTRAP is the expected interrupt stop.
@@ -993,7 +1007,9 @@ mod linux {
                     PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE
                 ) {
                     let child = ptrace_event_pid(waited)?;
-                    tracees.insert(child);
+                    register_ptrace_child_event(
+                        waited, event, child, tracees, vfork_blocked_parents,
+                    );
                 }
                 let deliver = if event == 0
                     && signal != libc::SIGSTOP
@@ -1416,6 +1432,35 @@ mod linux {
 
         fn test_pid() -> libc::pid_t {
             123
+        }
+
+        #[test]
+        fn nested_vfork_event_registers_child_and_blocked_parent() {
+            let parent = 123;
+            let child = 456;
+            let mut tracees = HashSet::from([parent]);
+            let mut blocked = HashSet::new();
+
+            register_ptrace_child_event(
+                parent,
+                PTRACE_EVENT_VFORK as i32,
+                child,
+                &mut tracees,
+                &mut blocked,
+            );
+
+            assert!(tracees.contains(&child));
+            assert!(blocked.contains(&parent));
+
+            register_ptrace_child_event(
+                parent,
+                PTRACE_EVENT_FORK as i32,
+                789,
+                &mut tracees,
+                &mut blocked,
+            );
+            assert!(!blocked.contains(&789));
+            assert!(tracees.contains(&789));
         }
 
         fn regs(syscall: u64) -> libc::user_regs_struct {

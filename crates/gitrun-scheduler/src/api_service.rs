@@ -4980,6 +4980,8 @@ mod mount_runtime_tests {
             .args([
                 "run",
                 "-d",
+                "--tmpfs",
+                "/run/gitrun:rw,nosuid,nodev,noexec,size=16m,mode=0755",
                 "--name",
                 name.as_str(),
                 image.as_str(),
@@ -5224,7 +5226,7 @@ mod mount_runtime_tests {
                 name.as_str(),
                 "sh",
                 "-c",
-                "find /run -maxdepth 1 -name '.gitrun-unmount-*' -print -quit",
+                "find /run/gitrun -mindepth 1 -maxdepth 1 -name '.gitrun-unmount-*' -print -quit",
             ])
             .output()
             .expect("inspect helper-owned unmount staging locations");

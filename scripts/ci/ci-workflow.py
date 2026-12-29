@@ -38,6 +38,16 @@ def run(args, env=None, check=True, capture=False, cwd=ROOT):
 
 def bootstrap():
     runner_temp = Path(os.environ["RUNNER_TEMP"])
+    minimum_free_bytes = 1024 * 1024 * 1024
+    for label, path in (("workspace", ROOT), ("RUNNER_TEMP", runner_temp)):
+        try:
+            free_bytes = shutil.disk_usage(path).free
+        except OSError as error:
+            raise RuntimeError(f"cannot inspect free disk space for {label} at {path}: {error}") from error
+        if free_bytes < minimum_free_bytes:
+            raise RuntimeError(
+                f"{label} at {path} has only {free_bytes} free bytes; at least 1 GiB is required before CI bootstrap"
+            )
     ci_dir = runner_temp / "gitrun-ci"
     paths = {
         "CI_DIR": ci_dir,

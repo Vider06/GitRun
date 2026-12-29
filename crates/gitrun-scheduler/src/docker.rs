@@ -2376,6 +2376,118 @@ fn append_seccomp_profile_args(args: &mut Vec<String>, profile: &str) {
     args.extend(["--security-opt".to_owned(), format!("seccomp={profile}")]);
 }
 
+#[cfg(target_os = "linux")]
+#[cfg(not(any(kani, verus)))]
+fn validate_seeded_runner_home(root: &Path, current: &Path) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(current).map_err(|error| {
+        DockerError::Command(format!("inspect seeded runner-home entry {}: {error}", current.display()))
+    })?;
+    if metadata.file_type().is_symlink() {
+        let target = current.canonicalize().map_err(|error| {
+            DockerError::Command(format!("resolve seeded runner-home symlink {}: {error}", current.display()))
+        })?;
+        if !target.starts_with(root) {
+            return Err(DockerError::Command(
+                "runner image contains a symlink escaping its seeded home".into(),
+            ));
+        }
+    } else if metadata.is_dir() {
+        for entry in std::fs::read_dir(current).map_err(|error| {
+            DockerError::Command(format!("read seeded runner-home directory {}: {error}", current.display()))
+        })? {
+            let entry = entry.map_err(|error| DockerError::Command(error.to_string()))?;
+            validate_seeded_runner_home(root, &entry.path())?;
+        }
+    } else if !metadata.is_file() {
+        return Err(DockerError::Command(format!(
+            "runner image contains an unsupported filesystem entry in its home: {}",
+            current.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(not(any(kani, verus)))]
+fn seed_quota_runner_home(host: &DockerHost, image_id: &str, destination: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = std::fs::symlink_metadata(destination).map_err(|error| {
+        DockerError::Command(format!("inspect new quota-backed runner home: {error}"))
+    })?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != 1000
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(DockerError::Command(
+            "new quota-backed runner home is not a private runner-owned directory".into(),
+        ));
+    }
+    if std::fs::read_dir(destination)
+        .map_err(|error| DockerError::Command(error.to_string()))?
+        .next()
+        .is_some()
+    {
+        return Err(DockerError::Command(
+            "refusing to seed a non-empty quota-backed runner home".into(),
+        ));
+    }
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seed_container = format!("gitrun-home-seed-{}-{nonce:x}", std::process::id());
+    run_checked_on(
+        host,
+        &[
+            "create",
+            "--name",
+            &seed_container,
+            "--entrypoint",
+            "/bin/true",
+            image_id,
+        ],
+    )?;
+
+    let destination_text = destination
+        .to_str()
+        .ok_or_else(|| DockerError::Command("runner-home path is not valid UTF-8".into()))?;
+    let source = format!("{seed_container}:/home/runner/actions-runner/.");
+    let copy_result = run_checked_on(host, &["cp", &source, destination_text]);
+    let remove_result = run_checked_on(host, &["rm", &seed_container]);
+    if let Err(copy_error) = copy_result {
+        return match remove_result {
+            Ok(()) => Err(copy_error),
+            Err(cleanup_error) => Err(DockerError::Command(format!(
+                "seed runner home from image failed: {copy_error}; remove temporary seed container failed: {cleanup_error}"
+            ))),
+        };
+    }
+    remove_result?;
+
+    let canonical_root = destination.canonicalize().map_err(|error| {
+        DockerError::Command(format!("canonicalize seeded runner home: {error}"))
+    })?;
+    validate_seeded_runner_home(&canonical_root, &canonical_root)?;
+
+    for required in ["config.sh", "run.sh", "bin/Runner.Listener"] {
+        let entry = canonical_root.join(required);
+        let metadata = std::fs::symlink_metadata(&entry).map_err(|error| {
+            DockerError::Command(format!(
+                "runner image is missing required runner-home entry {required}: {error}"
+            ))
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(DockerError::Command(format!(
+                "runner image has an invalid required runner-home entry: {required}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(any(kani, verus)))]
 pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     // Do this before network/volume preparation so an unsupported backend
@@ -2454,6 +2566,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     };
 
     let mut runner_home_path: Option<PathBuf> = None;
+    let mut runner_image_reference = spec.image.to_owned();
     if !spec.is_windows
         && matches!(
             spec.home_backend,
@@ -2473,15 +2586,34 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
                 RunnerHomeBackend::Btrfs => crate::runner_home_storage::Backend::Btrfs,
                 _ => unreachable!("quota provisioning is guarded by the backend match"),
             };
-            runner_home_path = Some(
-                crate::runner_home_storage::provision(
-                    backend,
-                    Path::new("/var/lib/gitrun/runner-homes"),
-                    spec.name,
-                    spec.runner_home_size,
-                )
-                .map_err(DockerError::Command)?,
-            );
+            let home = crate::runner_home_storage::provision(
+                backend,
+                Path::new("/var/lib/gitrun/runner-homes"),
+                spec.name,
+                spec.runner_home_size,
+            )
+            .map_err(DockerError::Command)?;
+            let seed_result = (|| {
+                // Pin the exact image used for both seeding and the eventual
+                // runner container; a mutable tag must not change between the
+                // two Docker operations.
+                let immutable_image = image_id(spec.image)?;
+                seed_quota_runner_home(host, &immutable_image, &home)?;
+                Ok::<String, DockerError>(immutable_image)
+            })();
+            match seed_result {
+                Ok(immutable_image) => runner_image_reference = immutable_image,
+                Err(error) => {
+                    let rollback = crate::runner_home_storage::cleanup(backend, &home);
+                    return Err(match rollback {
+                        Ok(()) => error,
+                        Err(cleanup_error) => DockerError::Command(format!(
+                            "prepare quota-backed runner home: {error}; rollback failed: {cleanup_error}"
+                        )),
+                    });
+                }
+            }
+            runner_home_path = Some(home);
         }
         #[cfg(not(target_os = "linux"))]
         return Err(DockerError::Command(
@@ -2718,7 +2850,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
 
     // Docker requires the image to be the final option boundary; arguments
     // after it become the container command, not Docker environment flags.
-    args.push(spec.image.to_owned());
+    args.push(runner_image_reference);
     // Docker accepts "-e NAME" and reads NAME from the CLI process
     // environment. Keep registration tokens and Vault plaintext out of argv;
     // only variable names are visible in the process listing.

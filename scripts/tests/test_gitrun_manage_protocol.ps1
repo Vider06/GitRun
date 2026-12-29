@@ -15,13 +15,31 @@ if ($null -eq $functionAst) { throw 'Read-ProtocolLine function was not found.' 
 function New-ConnectedStreams {
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
-    $endpoint = [System.Net.IPEndPoint]$listener.LocalEndpoint
-    $client = [System.Net.Sockets.TcpClient]::new()
-    $connect = $client.ConnectAsync([System.Net.IPAddress]::Loopback, $endpoint.Port)
-    $server = $listener.AcceptTcpClient()
-    $connect.GetAwaiter().GetResult()
-    $listener.Stop()
-    return @{ Client = $client; Server = $server; ClientStream = $client.GetStream(); ServerStream = $server.GetStream() }
+    $client = $null
+    $server = $null
+    try {
+        $endpoint = [System.Net.IPEndPoint]$listener.LocalEndpoint
+        $client = [System.Net.Sockets.TcpClient]::new()
+        $connect = $client.ConnectAsync([System.Net.IPAddress]::Loopback, $endpoint.Port)
+        # Observe connection failure before blocking on the listener. If the
+        # connect task faults, AcceptTcpClient would otherwise wait forever.
+        $connect.GetAwaiter().GetResult()
+        $server = $listener.AcceptTcpClient()
+        return @{
+            Client = $client
+            Server = $server
+            ClientStream = $client.GetStream()
+            ServerStream = $server.GetStream()
+        }
+    }
+    catch {
+        if ($server) { $server.Close() }
+        if ($client) { $client.Close() }
+        throw
+    }
+    finally {
+        $listener.Stop()
+    }
 }
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }

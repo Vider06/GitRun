@@ -2161,7 +2161,7 @@ pub struct RunnerSpec<'a> {
 }
 
 /// Where a runner container's home directory is backed. See
-/// `RunnerSpec::home_backend` (tmpfs, XFS project quota, or Btrfs qgroup).
+/// `RunnerSpec::home_backend` (tmpfs or XFS project quota; Btrfs is rejected).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(not(any(kani, verus)))]
 pub enum RunnerHomeBackend {

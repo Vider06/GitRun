@@ -664,71 +664,89 @@ fn projid_registry_path() -> PathBuf {
     PathBuf::from("/var/lib/gitrun/xfs-projid")
 }
 fn ensure_private_xfs_registries() -> Result<(), String> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    with_registry_lock(|| {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    for (private_path, legacy_path) in [
-        (projects_registry_path(), Path::new("/etc/projects")),
-        (projid_registry_path(), Path::new("/etc/projid")),
-    ] {
-        let parent = private_path
-            .parent()
-            .ok_or_else(|| format!("XFS registry path has no parent: {}", private_path.display()))?;
-        let parent_metadata = std::fs::symlink_metadata(parent)
-            .map_err(|error| format!("inspect XFS registry directory {}: {error}", parent.display()))?;
-        if parent_metadata.file_type().is_symlink()
-            || !parent_metadata.is_dir()
-            || parent_metadata.uid() != unsafe { libc::geteuid() }
-            || parent_metadata.permissions().mode() & 0o022 != 0
-        {
-            return Err(format!(
-                "XFS registry directory {} must be a real, service-owned, non-writable-by-group-or-world directory",
-                parent.display()
-            ));
-        }
+        let test_override = cfg!(test)
+            && (std::env::var_os("GITRUN_XFS_PROJECTS_FILE").is_some()
+                || std::env::var_os("GITRUN_XFS_PROJID_FILE").is_some());
+        for (private_path, legacy_path) in [
+            (projects_registry_path(), Path::new("/etc/projects")),
+            (projid_registry_path(), Path::new("/etc/projid")),
+        ] {
+            let parent = private_path.parent().ok_or_else(|| {
+                format!("XFS registry path has no parent: {}", private_path.display())
+            })?;
+            let parent_metadata = std::fs::symlink_metadata(parent).map_err(|error| {
+                format!("inspect XFS registry directory {}: {error}", parent.display())
+            })?;
+            if parent_metadata.file_type().is_symlink()
+                || !parent_metadata.is_dir()
+                || parent_metadata.uid() != unsafe { libc::geteuid() }
+                || parent_metadata.permissions().mode() & 0o022 != 0
+            {
+                return Err(format!(
+                    "XFS registry directory {} must be a real, service-owned, non-writable-by-group-or-world directory",
+                    parent.display()
+                ));
+            }
 
-        match std::fs::symlink_metadata(&private_path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink()
-                    || !metadata.is_file()
-                    || metadata.nlink() != 1
-                    || metadata.uid() != unsafe { libc::geteuid() }
-                    || metadata.permissions().mode() & 0o077 != 0
-                {
+            match std::fs::symlink_metadata(&private_path) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink()
+                        || !metadata.is_file()
+                        || metadata.nlink() != 1
+                        || metadata.uid() != unsafe { libc::geteuid() }
+                        || metadata.permissions().mode() & 0o077 != 0
+                    {
+                        return Err(format!(
+                            "private XFS registry {} must be a private, service-owned regular file",
+                            private_path.display()
+                        ));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    // Preserve existing host project mappings on first migration,
+                    // but all subsequent GitRun updates stay inside /var/lib/gitrun.
+                    let legacy_contents = if test_override {
+                        String::new()
+                    } else {
+                        match std::fs::symlink_metadata(legacy_path) {
+                            Ok(metadata) => {
+                                if metadata.file_type().is_symlink()
+                                    || !metadata.is_file()
+                                    || metadata.nlink() != 1
+                                {
+                                    return Err(format!(
+                                        "legacy XFS registry {} is not a regular, non-symlink file",
+                                        legacy_path.display()
+                                    ));
+                                }
+                                read_registry(legacy_path)?
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                String::new()
+                            }
+                            Err(error) => {
+                                return Err(format!(
+                                    "inspect legacy XFS registry {}: {error}",
+                                    legacy_path.display()
+                                ));
+                            }
+                        }
+                    };
+                    write_registry_atomically(&private_path, &legacy_contents)?;
+                }
+                Err(error) => {
                     return Err(format!(
-                        "private XFS registry {} must be a private, service-owned regular file",
+                        "inspect private XFS registry {}: {error}",
                         private_path.display()
                     ));
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // Preserve existing host project mappings on first migration,
-                // but all subsequent GitRun updates stay inside /var/lib/gitrun.
-                let legacy_contents = match std::fs::symlink_metadata(legacy_path) {
-                    Ok(metadata) => {
-                        if metadata.file_type().is_symlink()
-                            || !metadata.is_file()
-                            || metadata.nlink() != 1
-                        {
-                            return Err(format!(
-                                "legacy XFS registry {} is not a regular, non-symlink file",
-                                legacy_path.display()
-                            ));
-                        }
-                        read_registry(legacy_path)?
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-                    Err(error) => {
-                        return Err(format!("inspect legacy XFS registry {}: {error}", legacy_path.display()));
-                    }
-                };
-                write_registry_atomically(&private_path, &legacy_contents)?;
-            }
-            Err(error) => {
-                return Err(format!("inspect private XFS registry {}: {error}", private_path.display()));
-            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn registry_lock_path() -> PathBuf {

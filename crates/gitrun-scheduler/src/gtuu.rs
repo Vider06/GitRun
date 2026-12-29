@@ -510,9 +510,20 @@ fn load_pending_conversions(state_dir: &Path) -> Result<Vec<(PathBuf, String, St
 
 #[cfg(not(any(kani, verus)))]
 pub fn pending_conversion_count(state_dir: &Path, repo: &str) -> Result<u32> {
+    pending_conversion_count_excluding_live(state_dir, repo, &std::collections::HashSet::new())
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn pending_conversion_count_excluding_live(
+    state_dir: &Path,
+    repo: &str,
+    live_runner_names: &std::collections::HashSet<String>,
+) -> Result<u32> {
     let count = load_pending_conversions(state_dir)?
         .iter()
-        .filter(|(_, pending_repo, _)| pending_repo.eq_ignore_ascii_case(repo))
+        .filter(|(_, pending_repo, name)| {
+            pending_repo.eq_ignore_ascii_case(repo) && !live_runner_names.contains(name)
+        })
         .count();
     Ok(count.min(u32::MAX as usize) as u32)
 }
@@ -597,25 +608,27 @@ fn create_single_use_runner(
 }
 
 #[cfg(not(any(kani, verus)))]
-fn has_other_live_runner_capacity<'a>(
+fn other_live_runner_count<'a>(
     converting_name: &str,
     containers: impl IntoIterator<Item = (&'a str, &'a str)>,
-) -> bool {
-    containers.into_iter().any(|(name, status)| {
-        if name == converting_name {
-            return false;
-        }
-        // Treat ambiguous states as occupied. Only containers that Docker
-        // explicitly reports as terminal are safe to ignore; this is
-        // deliberately fail-closed to prevent a recovery from exceeding the
-        // repository runner cap during a reconciliation race.
-        let state = status
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        !matches!(state.as_str(), "exited" | "dead" | "removing")
-    })
+) -> u32 {
+    containers
+        .into_iter()
+        .filter(|(name, status)| {
+            if *name == converting_name {
+                return false;
+            }
+            // Treat ambiguous states as occupied. Only containers that Docker
+            // explicitly reports as terminal are safe to ignore.
+            let state = status
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            !matches!(state.as_str(), "exited" | "dead" | "removing")
+        })
+        .count()
+        .min(u32::MAX as usize) as u32
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -694,12 +707,13 @@ fn recover_pending_conversions(
                 // to reserve the conversion slot. Unknown Docker states count
                 // as occupied (fail closed).
                 let inventory = docker::managed_containers(&repo)?;
-                if has_other_live_runner_capacity(
+                let other_occupied = other_live_runner_count(
                     &name,
                     inventory
                         .iter()
                         .map(|container| (container.name.as_str(), container.status.as_str())),
-                ) {
+                );
+                if other_occupied >= config.max_runners {
                     continue;
                 }
 
@@ -1125,26 +1139,24 @@ mod tests {
             ("replacement-runner", "Up 12 seconds"),
             ("stopped-runner", "Exited (0) 2 minutes ago"),
         ];
-        assert!(has_other_live_runner_capacity(
-            "original-runner",
-            inventory.iter().copied(),
-        ));
-        assert!(!has_other_live_runner_capacity(
-            "replacement-runner",
-            inventory.iter().copied(),
-        ));
-        assert!(!has_other_live_runner_capacity(
-            "original-runner",
-            [("stopped-runner", "Exited (0) 2 minutes ago")],
-        ));
+        assert_eq!(other_live_runner_count("original-runner", inventory.iter().copied()), 1);
+        assert_eq!(other_live_runner_count("replacement-runner", inventory.iter().copied()), 0);
+        assert_eq!(other_live_runner_count("original-runner", inventory.iter().copied()), 1);
+        // A single surviving runner fills max=1 but leaves capacity at max=2.
+        assert!(other_live_runner_count("original-runner", [("replacement", "Up 12 seconds")]) >= 1);
+        assert!(other_live_runner_count("original-runner", [("replacement", "Up 12 seconds")]) < 2);
+        assert_eq!(
+            other_live_runner_count("original-runner", [("stopped-runner", "Exited (0) 2 minutes ago")]),
+            0
+        );
     }
 
     #[test]
     fn pending_conversion_recovery_fails_closed_on_unknown_container_status() {
-        assert!(has_other_live_runner_capacity(
-            "original-runner",
-            [("replacement-runner", "status unavailable")],
-        ));
+        assert_eq!(
+            other_live_runner_count("original-runner", [("replacement-runner", "status unavailable")]),
+            1
+        );
     }
 
     #[test]

@@ -1875,6 +1875,52 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
         ),
         _ => Some(name_or_id.trim_start_matches('/').to_owned()),
     };
+    // A GTUU replacement can keep a home provisioned under its temporary
+    // name after Docker renames the container to the canonical runner name.
+    // Resolve the bind source before removing the container so normal removal
+    // cleans the storage identity actually mounted by that container.
+    let runner_home_storage_name = match run_on(
+        host,
+        &[
+            "inspect",
+            "--format",
+            "{{range .Mounts}}{{if eq .Destination \"/home/runner/actions-runner\"}}{{println .Source}}{{end}}{{end}}",
+            name_or_id,
+        ],
+    ) {
+        Ok(output) if output.status.success() => {
+            let source = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if source.is_empty() {
+                None
+            } else {
+                let source_path = Path::new(&source);
+                let expected_root = Path::new("/var/lib/gitrun/runner-homes");
+                if source_path.parent() != Some(expected_root) {
+                    return Err(DockerError::Command(format!(
+                        "runner home bind source is outside the managed storage root: {source}"
+                    )));
+                }
+                source_path.file_name().and_then(|value| value.to_str()).map(str::to_owned)
+            }
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            if is_missing_container_error(&stderr) {
+                None
+            } else {
+                return Err(DockerError::Command(if stderr.is_empty() {
+                    format!("unable to resolve runner-home bind source for {name_or_id}")
+                } else {
+                    format!("unable to resolve runner-home bind source for {name_or_id}: {stderr}")
+                }));
+            }
+        }
+        Err(error) => {
+            return Err(DockerError::Command(format!(
+                "unable to resolve runner-home bind source for {name_or_id}: {error}"
+            )));
+        }
+    };
     // Resolve deterministic home/control volume names before removing the container.
     // Callers may pass an immutable container ID, so deriving volume names
     // from that ID would leak per-runner state.
@@ -1950,7 +1996,7 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
         {
             crate::runner_home_storage::cleanup_registered(
                 Path::new("/var/lib/gitrun/runner-homes"),
-                name,
+                runner_home_storage_name.as_deref().unwrap_or(name),
             )
             .map_err(|error| {
                 DockerError::Command(format!(

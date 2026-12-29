@@ -430,6 +430,52 @@ impl CommandPolicy {
         }
         Decision::Allowed
     }
+
+    /// Evaluate an execve call while retaining the tracee-controlled argv[0].
+    /// Multicall dispatchers can change behavior based on argv[0], so it is
+    /// included in blacklist inspection and must identify the same executable
+    /// basename before a whitelist can authorize the invocation.
+    pub fn evaluate_execve(
+        &self,
+        executable: &str,
+        argv0: Option<&str>,
+        arguments: &[String],
+    ) -> Decision {
+        let argv0 = argv0.unwrap_or_default();
+        let full_command = std::iter::once(executable)
+            .chain(std::iter::once(argv0))
+            .chain(arguments.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let normalized = normalize_command(&full_command);
+        if let Some(pattern) = self.baseline_blacklist.matches(&normalized) {
+            return Decision::Denied {
+                reason: format!("matched baseline blacklist pattern {pattern:?}"),
+            };
+        }
+        if let Some(pattern) = self.user_blacklist.matches(&normalized) {
+            return Decision::Denied {
+                reason: format!("matched user blacklist pattern {pattern:?}"),
+            };
+        }
+        let executable_name = executable.rsplit('/').next().unwrap_or(executable);
+        let argv0_name = argv0.rsplit('/').next().unwrap_or(argv0);
+        if argv0_name != executable_name {
+            return Decision::Denied {
+                reason: "argv[0] changes executable dispatch identity".into(),
+            };
+        }
+        if self.user_whitelist.enabled
+            && !self.user_whitelist.patterns.iter().any(|pattern| {
+                whitelist_invocation_matches(pattern, executable, arguments)
+            })
+        {
+            return Decision::Denied {
+                reason: "command not present in whitelist".into(),
+            };
+        }
+        Decision::Allowed
+    }
 }
 
 /// Match a pattern without accepting it as an arbitrary substring of a larger

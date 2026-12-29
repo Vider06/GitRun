@@ -203,6 +203,7 @@ pub fn resolve_or_spawn_with_timeout(
     }
 }
 
+#[cfg(not(any(kani, verus)))]
 pub fn resolve_or_spawn(
     registry: &VmResolutionRegistry,
     state_dir: &Path,

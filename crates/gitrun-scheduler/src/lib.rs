@@ -1599,7 +1599,20 @@ fn reconcile_repo(
     let routed_workload_capacity: Vec<(String, u32)> =
         routed_workload_capacity.into_iter().collect();
 
-    let pending_permanent_conversions = crate::gtuu::pending_conversion_count(state_dir, repo)?;
+    let live_conversion_names: std::collections::HashSet<String> = containers
+        .iter()
+        .filter(|container| {
+            !["exited", "dead", "removing"]
+                .iter()
+                .any(|state| container.status.to_ascii_lowercase().starts_with(state))
+        })
+        .map(|container| container.name.clone())
+        .collect();
+    let pending_permanent_conversions = crate::gtuu::pending_conversion_count_excluding_live(
+        state_dir,
+        repo,
+        &live_conversion_names,
+    )?;
     let input = ReconcileInput {
         min_runners: effective_min_runners,
         max_runners: config.max_runners,

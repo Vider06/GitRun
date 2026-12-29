@@ -583,6 +583,16 @@ fn recover_pending_conversions(
                 let registration_token = client.registration_token(&repo)?;
                 let secret_env = (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
                 let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
+                if let Some(runner) = client
+                    .list_runners(&repo)?
+                    .into_iter()
+                    .find(|runner| runner.name == name)
+                {
+                    if runner.busy {
+                        continue;
+                    }
+                    client.delete_runner(&repo, runner.id)?;
+                }
                 if create_single_use_runner(
                     client,
                     config,

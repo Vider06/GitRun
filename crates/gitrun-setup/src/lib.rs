@@ -2,7 +2,7 @@
 use vstd::prelude::*;
 
 #[cfg(not(any(kani, verus)))]
-use gitrun_core::{Config, GitRunSettings};
+use gitrun_core::{settings::SettingsPolicyLock, Config, GitRunSettings};
 #[cfg(not(any(kani, verus)))]
 use sha2::{Digest, Sha256};
 #[cfg(not(any(kani, verus)))]
@@ -3226,6 +3226,12 @@ pub fn secure_system_settings_file(
     desktop_uid: Option<u32>,
 ) -> Result<(), SetupError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    // Serialize the migration's read/validation/publication transaction with
+    // normal settings saves. Otherwise a concurrent save can be overwritten
+    // by this helper's previously observed snapshot.
+    let _policy_lock = SettingsPolicyLock::acquire(path)
+        .map_err(|error| SetupError::Command(error.to_string()))?;
 
     let parent = path.parent().ok_or_else(|| {
         SetupError::Command("GitRun settings path has no parent directory".into())

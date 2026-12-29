@@ -6466,7 +6466,7 @@ mod package_operation_dispatch_tests {
 
     #[test]
     fn package_dispatch_rejects_regex_like_or_non_literal_package_names() {
-        for package in ["curl.", "curl.*", "libcurl4|curl", "Curl", "curl?"] {
+        for package in ["curl.*", "libcurl4|curl", "curl?"] {
             let mut request = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
             request.arguments.insert("package".into(), package.into());
             assert!(
@@ -6475,6 +6475,11 @@ mod package_operation_dispatch_tests {
             );
         }
 
+        for package in ["ImageMagick", "NetworkManager", "SDL2-devel"] {
+            let mut valid = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
+            valid.arguments.insert("package".into(), package.into());
+            assert!(package_operation_arguments(&valid).is_ok(), "rejected RPM identifier {package}");
+        }
         let mut valid = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
         valid.arguments.insert("package".into(), "libcurl4".into());
         assert!(package_operation_arguments(&valid).is_ok());
@@ -6661,17 +6666,12 @@ fn ensure_safe_package_name(value: &str) -> Result<(), ExecutionError> {
     let bytes = value.as_bytes();
     if bytes.is_empty()
         || bytes.len() > 256
-        || !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit()
-        || (!bytes[bytes.len() - 1].is_ascii_lowercase()
-            && !bytes[bytes.len() - 1].is_ascii_digit()
-            && bytes[bytes.len() - 1] != b'+')
+        || !bytes[0].is_ascii_alphanumeric()
         || !bytes
             .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".+-".contains(byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(byte))
     {
-        return Err(failed(
-            "package name must be a literal package identifier, not an apt regular expression",
-        ));
+        return Err(failed("package name must be a literal package identifier"));
     }
     Ok(())
 }

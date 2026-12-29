@@ -707,7 +707,7 @@ fn ensure_private_xfs_registries(root: &Path) -> Result<(), String> {
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     // Preserve existing host project mappings on first migration,
-                    // but all subsequent GitRun updates stay inside /var/lib/gitrun.
+                    // but keep subsequent updates inside this private service-state registry.
                     let legacy_contents = if test_override {
                         String::new()
                     } else {
@@ -716,6 +716,8 @@ fn ensure_private_xfs_registries(root: &Path) -> Result<(), String> {
                                 if metadata.file_type().is_symlink()
                                     || !metadata.is_file()
                                     || metadata.nlink() != 1
+                                    || metadata.uid() != 0
+                                    || metadata.permissions().mode() & 0o022 != 0
                                 {
                                     return Err(format!(
                                         "legacy XFS registry {} is not a regular, non-symlink file",

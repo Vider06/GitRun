@@ -107,7 +107,11 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 \
     && tar xzf runner.tar.gz \
     && rm runner.tar.gz \
     && ./bin/installdependencies.sh \
-    && chown -R runner:runner /home/runner/actions-runner
+    && chown -R runner:runner /home/runner/actions-runner \
+    && install -d -o root -g root -m 0555 /opt/gitrun/runner-home-seed \
+    && cp -a /home/runner/actions-runner/. /opt/gitrun/runner-home-seed/ \
+    && chown -R root:root /opt/gitrun/runner-home-seed \
+    && chmod -R a-w /opt/gitrun/runner-home-seed
 
 COPY --from=gsr-builder /usr/src/gitrun/gitrun-gsr-agent /usr/local/bin/gitrun-gsr-agent
 COPY --from=gsr-builder /usr/src/gitrun/gitrun-api /usr/local/bin/gitrun-api

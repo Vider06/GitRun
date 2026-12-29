@@ -1277,7 +1277,11 @@ case "$1" in
     elif command -v dnf >/dev/null 2>&1; then
       dnf upgrade -y "$2"
     elif command -v pacman >/dev/null 2>&1; then
-      pacman -S --noconfirm "$2"
+      if ! pacman -Q -- "$2" >/dev/null 2>&1; then
+        echo "package is not installed; refusing to install it during update: $2" >&2
+        exit 1
+      fi
+      pacman -S --noconfirm -- "$2"
     else
       echo 'no supported package manager' >&2; exit 127
     fi

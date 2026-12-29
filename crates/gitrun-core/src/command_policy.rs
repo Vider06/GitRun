@@ -466,9 +466,11 @@ impl CommandPolicy {
             };
         }
         if self.user_whitelist.enabled
-            && !self.user_whitelist.patterns.iter().any(|pattern| {
-                whitelist_invocation_matches(pattern, executable, arguments)
-            })
+            && !self
+                .user_whitelist
+                .patterns
+                .iter()
+                .any(|pattern| whitelist_invocation_matches(pattern, executable, arguments))
         {
             return Decision::Denied {
                 reason: "command not present in whitelist".into(),

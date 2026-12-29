@@ -670,7 +670,9 @@ fn with_registry_lock<T>(operation: impl FnOnce() -> Result<T, String>) -> Resul
             .map_err(|error| error.to_string())?;
         let metadata = lock.metadata().map_err(|error| error.to_string())?;
         if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-            return Err("XFS registry lock sidecar must be a private regular file (mode 0600)".into());
+            return Err(
+                "XFS registry lock sidecar must be a private regular file (mode 0600)".into(),
+            );
         }
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

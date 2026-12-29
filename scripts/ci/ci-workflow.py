@@ -43,7 +43,9 @@ def bootstrap():
         try:
             free_bytes = shutil.disk_usage(path).free
         except OSError as error:
-            raise RuntimeError(f"cannot inspect free disk space for {label} at {path}: {error}") from error
+            raise RuntimeError(
+                f"cannot inspect free disk space for {label} at {path}: {error}"
+            ) from error
         if free_bytes < minimum_free_bytes:
             raise RuntimeError(
                 f"{label} at {path} has only {free_bytes} free bytes; at least 1 GiB is required before CI bootstrap"

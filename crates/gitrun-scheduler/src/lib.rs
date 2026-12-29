@@ -2357,7 +2357,9 @@ fn execute(
                 .or_else(|| {
                     registered_labels
                         .as_ref()
-                        .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                        .filter(|labels| {
+                            gitrun_smart_scheduler::has_dispatch_routing_marker(labels)
+                        })
                         .cloned()
                 });
             let prior_runner_labels = persisted_labels.or(registered_labels);

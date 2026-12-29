@@ -392,9 +392,12 @@ impl GitRunSettings {
 
         let raw = serde_json::to_vec_pretty(self).map_err(SettingsError::Encode)?;
         if raw.len() > MAX_SERIALIZED_SETTINGS_BYTES {
-            return Err(SettingsError::Invalid(format!(
-                "serialized GitRun settings exceed the {}-byte limit",
-                MAX_SERIALIZED_SETTINGS_BYTES
+            return Err(SettingsError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "serialized GitRun settings exceed the {}-byte limit",
+                    MAX_SERIALIZED_SETTINGS_BYTES
+                ),
             )));
         }
         let timestamp = SystemTime::now()

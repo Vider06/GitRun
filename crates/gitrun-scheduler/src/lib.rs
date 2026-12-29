@@ -3939,6 +3939,7 @@ pub fn run_gtuu_with_options(
     };
     let gsr_policy_env = gsr_policy_env(&config);
     let gtuu_config = GtuuConfig {
+        state_dir: std::path::Path::new(&config.state_dir),
         image: &config.runner_image,
         repositories: &config.repositories,
         runner_labels: &config.runner_labels,

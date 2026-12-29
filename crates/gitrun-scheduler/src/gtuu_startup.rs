@@ -181,6 +181,7 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
 
     let gsr_policy_env = super::gsr_policy_env(&config);
     let gtuu_config = GtuuConfig {
+        state_dir: std::path::Path::new(&config.state_dir),
         image: &runner_image,
         repositories: &config.repositories,
         runner_labels: &config.runner_labels,

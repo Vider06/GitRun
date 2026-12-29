@@ -1879,15 +1879,16 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
     // name after Docker renames the container to the canonical runner name.
     // Resolve the bind source before removing the container so normal removal
     // cleans the storage identity actually mounted by that container.
-    let runner_home_storage_name = match run_on(
-        host,
-        &[
-            "inspect",
-            "--format",
-            "{{range .Mounts}}{{if and (eq .Type \"bind\") (eq .Destination \"/home/runner/actions-runner\")}}{{println .Source}}{{end}}{{end}}",
-            name_or_id,
-        ],
-    ) {
+    let runner_home_storage_name = if matches!(host, DockerHost::Local) {
+        match run_on(
+            host,
+            &[
+                "inspect",
+                "--format",
+                "{{range .Mounts}}{{if and (eq .Type \"bind\") (eq .Destination \"/home/runner/actions-runner\")}}{{println .Source}}{{end}}{{end}}",
+                name_or_id,
+            ],
+        ) {
         Ok(output) if output.status.success() => {
             let source = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if source.is_empty() {
@@ -1920,6 +1921,8 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
                 "unable to resolve runner-home bind source for {name_or_id}: {error}"
             )));
         }
+    } else {
+        None
     };
     // Resolve deterministic home/control volume names before removing the container.
     // Callers may pass an immutable container ID, so deriving volume names

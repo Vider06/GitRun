@@ -1822,10 +1822,7 @@ pub fn pull_image(image: &str) -> Result<()> {
 
 #[cfg(not(any(kani, verus)))]
 fn is_immutable_image_id(reference: &str) -> bool {
-    reference
-        .strip_prefix("sha256:")
-        .unwrap_or(reference)
-        .len() == 64
+    reference.strip_prefix("sha256:").unwrap_or(reference).len() == 64
         && reference
             .strip_prefix("sha256:")
             .unwrap_or(reference)
@@ -4059,11 +4056,9 @@ mod tests {
         assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).is_ok());
         let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
             .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
-        assert!(
-            error
-                .to_string()
-                .contains("seccomp rule blocking Btrfs subvolume-create ioctls")
-        );
+        assert!(error
+            .to_string()
+            .contains("seccomp rule blocking Btrfs subvolume-create ioctls"));
 
         let mut args = Vec::new();
         append_runner_home_capability_args(&mut args, RunnerHomeBackend::Btrfs);

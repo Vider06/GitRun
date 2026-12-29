@@ -1293,7 +1293,10 @@ pub fn reinstall_linux_with_auth(
         let settings_path = GitRunSettings::path_for_state_dir(state_dir);
         let lock_name = format!(
             "{}.lock",
-            settings_path.file_name().and_then(|name| name.to_str()).unwrap_or("settings")
+            settings_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("settings")
         );
         let lock_path = settings_path.with_file_name(lock_name);
         for path in [state_dir, lock_path.as_path()] {

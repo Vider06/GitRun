@@ -758,7 +758,9 @@ def check_rust_comment_stripper(errors: list[str]) -> None:
     stripped = strip_rust_comments(probe)
     for retained in ("apt-get", "systemctl", "dnf"):
         if retained not in stripped:
-            errors.append(f"Rust comment scanner removed string literal content: {retained}")
+            errors.append(
+                f"Rust comment scanner removed string literal content: {retained}"
+            )
     for removed in ("dpkg", "systemd-run", "pacman"):
         if removed in stripped:
             errors.append(f"Rust comment scanner retained comment content: {removed}")

@@ -1288,7 +1288,7 @@ pub fn reinstall_linux_with_auth(
     // may invoke this path without forwarding the requester UID; in that case
     // accept only root-owned legacy state and reject ambiguous ownership now.
     {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let state_dir = Path::new("/var/lib/gitrun");
         let settings_path = GitRunSettings::path_for_state_dir(state_dir);
         let lock_name = format!(
@@ -1302,6 +1302,29 @@ pub fn reinstall_linux_with_auth(
         for path in [state_dir, lock_path.as_path()] {
             match fs::symlink_metadata(path) {
                 Ok(metadata) => {
+                    if path == state_dir {
+                        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                            return Err(SetupError::Command(
+                                "reinstall refused before teardown: /var/lib/gitrun must be a real directory".into(),
+                            ));
+                        }
+                        if metadata.permissions().mode() & 0o022 != 0 {
+                            return Err(SetupError::Command(
+                                "reinstall refused before teardown: /var/lib/gitrun is group/world-writable".into(),
+                            ));
+                        }
+                    } else {
+                        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 {
+                            return Err(SetupError::Command(
+                                "reinstall refused before teardown: settings lock must be a regular, non-symlink file without hard links".into(),
+                            ));
+                        }
+                        if metadata.permissions().mode() & 0o022 != 0 {
+                            return Err(SetupError::Command(
+                                "reinstall refused before teardown: settings lock is group/world-writable".into(),
+                            ));
+                        }
+                    }
                     let uid = metadata.uid();
                     if uid != 0 && owner_uid != Some(uid) {
                         return Err(SetupError::Command(format!(

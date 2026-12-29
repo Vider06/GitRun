@@ -389,8 +389,11 @@ pub fn provision(
             let root_mount = mountpoint(&root)?;
             let mount_string = root_mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
             let path_string = path.to_str().ok_or("non-UTF8 runner path")?;
+            ensure_private_xfs_registries()?;
             let projects = projects_registry_path();
             let project_ids = projid_registry_path();
+            let projects_arg = projects.to_string_lossy().into_owned();
+            let project_ids_arg = project_ids.to_string_lossy().into_owned();
             let project_line = format!("{id}:{path_string}");
             let project_id_line = format!("{project}:{id}");
 
@@ -432,6 +435,10 @@ pub fn provision(
                 output(
                     "xfs_quota",
                     &[
+                        "-D",
+                        &projects_arg,
+                        "-P",
+                        &project_ids_arg,
                         "-x",
                         "-c",
                         &format!("project -s {project}"),
@@ -441,7 +448,19 @@ pub fn provision(
                     ],
                 )?;
 
-                let report = output("xfs_quota", &["-x", "-c", "report -p -n -b", mount_string])?;
+                let report = output(
+                    "xfs_quota",
+                    &[
+                        "-D",
+                        &projects_arg,
+                        "-P",
+                        &project_ids_arg,
+                        "-x",
+                        "-c",
+                        "report -p -n -b",
+                        mount_string,
+                    ],
+                )?;
                 let id_string = id.to_string();
                 let row = report
                     .lines()
@@ -563,6 +582,7 @@ fn cleanup_missing_xfs_projects(
     live_names: &HashSet<String>,
     only_name: Option<&str>,
 ) -> Result<usize, String> {
+    ensure_private_xfs_registries()?;
     let projects = projects_registry_path();
     let project_ids = projid_registry_path();
     let contents = read_registry(&projects)?;
@@ -634,15 +654,83 @@ fn projects_registry_path() -> PathBuf {
     if let Some(path) = std::env::var_os("GITRUN_XFS_PROJECTS_FILE") {
         return PathBuf::from(path);
     }
-    PathBuf::from("/etc/projects")
+    PathBuf::from("/var/lib/gitrun/xfs-projects")
 }
 fn projid_registry_path() -> PathBuf {
     #[cfg(test)]
     if let Some(path) = std::env::var_os("GITRUN_XFS_PROJID_FILE") {
         return PathBuf::from(path);
     }
-    PathBuf::from("/etc/projid")
+    PathBuf::from("/var/lib/gitrun/xfs-projid")
 }
+fn ensure_private_xfs_registries() -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    for (private_path, legacy_path) in [
+        (projects_registry_path(), Path::new("/etc/projects")),
+        (projid_registry_path(), Path::new("/etc/projid")),
+    ] {
+        let parent = private_path
+            .parent()
+            .ok_or_else(|| format!("XFS registry path has no parent: {}", private_path.display()))?;
+        let parent_metadata = std::fs::symlink_metadata(parent)
+            .map_err(|error| format!("inspect XFS registry directory {}: {error}", parent.display()))?;
+        if parent_metadata.file_type().is_symlink()
+            || !parent_metadata.is_dir()
+            || parent_metadata.uid() != unsafe { libc::geteuid() }
+            || parent_metadata.permissions().mode() & 0o022 != 0
+        {
+            return Err(format!(
+                "XFS registry directory {} must be a real, service-owned, non-writable-by-group-or-world directory",
+                parent.display()
+            ));
+        }
+
+        match std::fs::symlink_metadata(&private_path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink()
+                    || !metadata.is_file()
+                    || metadata.nlink() != 1
+                    || metadata.uid() != unsafe { libc::geteuid() }
+                    || metadata.permissions().mode() & 0o077 != 0
+                {
+                    return Err(format!(
+                        "private XFS registry {} must be a private, service-owned regular file",
+                        private_path.display()
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Preserve existing host project mappings on first migration,
+                // but all subsequent GitRun updates stay inside /var/lib/gitrun.
+                let legacy_contents = match std::fs::symlink_metadata(legacy_path) {
+                    Ok(metadata) => {
+                        if metadata.file_type().is_symlink()
+                            || !metadata.is_file()
+                            || metadata.nlink() != 1
+                        {
+                            return Err(format!(
+                                "legacy XFS registry {} is not a regular, non-symlink file",
+                                legacy_path.display()
+                            ));
+                        }
+                        read_registry(legacy_path)?
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(error) => {
+                        return Err(format!("inspect legacy XFS registry {}: {error}", legacy_path.display()));
+                    }
+                };
+                write_registry_atomically(&private_path, &legacy_contents)?;
+            }
+            Err(error) => {
+                return Err(format!("inspect private XFS registry {}: {error}", private_path.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn registry_lock_path() -> PathBuf {
     #[cfg(test)]
     if let Some(path) = std::env::var_os("GITRUN_XFS_REGISTRY_LOCK") {
@@ -734,7 +822,7 @@ fn write_registry_atomically(path: &Path, contents: &str) -> Result<(), String> 
     let mode = existing
         .as_ref()
         .map(|metadata| metadata.permissions().mode() & 0o777)
-        .unwrap_or(0o644);
+        .unwrap_or(0o600);
     let uid = existing
         .as_ref()
         .map(|metadata| metadata.uid())
@@ -911,8 +999,11 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             let project = format!("gitrun-{id}");
             let mount = mountpoint(&root)?;
             let mount_string = mount.to_str().ok_or("non-UTF8 XFS mountpoint")?;
+            ensure_private_xfs_registries()?;
             let projects = projects_registry_path();
             let project_ids = projid_registry_path();
+            let projects_arg = projects.to_string_lossy().into_owned();
+            let project_ids_arg = project_ids.to_string_lossy().into_owned();
             let projects_contents = read_registry(&projects)?;
             let project_ids_contents = read_registry(&project_ids)?;
             let id_string = id.to_string();
@@ -938,7 +1029,16 @@ pub fn cleanup(backend: Backend, path: &Path) -> Result<(), String> {
             if project_registered && project_id_registered {
                 output(
                     "xfs_quota",
-                    &["-x", "-c", &format!("project -C {project}"), mount_string],
+                    &[
+                        "-D",
+                        &projects_arg,
+                        "-P",
+                        &project_ids_arg,
+                        "-x",
+                        "-c",
+                        &format!("project -C {project}"),
+                        mount_string,
+                    ],
                 )?;
             }
             remove_registry_entry(&project_ids, &format!("{project}:"))?;
@@ -975,6 +1075,7 @@ pub fn cleanup_orphans(root: &Path, live_names: &HashSet<String>) -> Result<usiz
     let has_runner_directories = entries
         .iter()
         .any(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    ensure_private_xfs_registries()?;
     let btrfs_registry = read_registry(&btrfs_qgroup_registry_path(&root))?;
     let xfs_projects = read_registry(&projects_registry_path())?;
     let has_xfs_pending = xfs_projects.lines().any(|line| {
@@ -1060,6 +1161,7 @@ pub fn cleanup_registered(root: &Path, runner_name: &str) -> Result<(), String> 
     if std::fs::symlink_metadata(&path)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     {
+        ensure_private_xfs_registries()?;
         let btrfs_registry = read_registry(&btrfs_qgroup_registry_path(&root))?;
         let xfs_projects = read_registry(&projects_registry_path())?;
         let xfs_project_ids = read_registry(&projid_registry_path())?;
@@ -1526,6 +1628,9 @@ esac
         std::env::remove_var("GITRUN_TEST_FAIL");
         let xfs_home = provision(Backend::Xfs, &xfs_root, "runner-1", "1m").unwrap();
         assert!(xfs_home.is_dir());
+        let command_log = std::fs::read_to_string(harness_root.join("commands.log")).unwrap();
+        assert!(command_log.contains("-D"));
+        assert!(command_log.contains("-P"));
         let projects_path = std::env::var_os("GITRUN_XFS_PROJECTS_FILE").unwrap();
         let projid_path = std::env::var_os("GITRUN_XFS_PROJID_FILE").unwrap();
         assert!(std::fs::read_to_string(&projects_path)

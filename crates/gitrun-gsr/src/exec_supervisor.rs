@@ -709,7 +709,7 @@ mod linux {
             }
 
             if event == PTRACE_EVENT_VFORK_DONE as i32 {
-                vfork_blocked_parents.remove(&pid);
+                complete_vfork_parent(pid, &mut vfork_blocked_parents);
                 continue_tracee(pid)?;
                 continue;
             }
@@ -794,6 +794,31 @@ mod linux {
         }
     }
 
+    fn complete_vfork_parent(
+        parent: libc::pid_t,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
+    ) {
+        vfork_blocked_parents.remove(&parent);
+    }
+
+    fn pending_tracees_to_freeze(
+        target: libc::pid_t,
+        tracees: &HashSet<libc::pid_t>,
+        frozen: &FrozenTracees,
+        vfork_blocked_parents: &HashSet<libc::pid_t>,
+    ) -> Vec<libc::pid_t> {
+        let covered: HashSet<_> = frozen.resume.iter().map(|(pid, _)| *pid).collect();
+        tracees
+            .iter()
+            .copied()
+            .filter(|pid| {
+                *pid != target
+                    && !covered.contains(pid)
+                    && !vfork_blocked_parents.contains(pid)
+            })
+            .collect()
+    }
+
     fn freeze_tracees(
         target: libc::pid_t,
         tracees: &mut HashSet<libc::pid_t>,
@@ -804,14 +829,12 @@ mod linux {
         let mut frozen = FrozenTracees::default();
 
         loop {
-            let covered: HashSet<_> = frozen.resume.iter().map(|(pid, _)| *pid).collect();
-            let pending: Vec<_> = tracees
-                .iter()
-                .copied()
-                .filter(|pid| {
-                    *pid != target && !covered.contains(pid) && !vfork_blocked_parents.contains(pid)
-                })
-                .collect();
+            let pending = pending_tracees_to_freeze(
+                target,
+                tracees,
+                &frozen,
+                vfork_blocked_parents,
+            );
             if pending.is_empty() {
                 return Ok(frozen);
             }
@@ -1438,6 +1461,54 @@ mod linux {
 
         fn test_pid() -> libc::pid_t {
             123
+        }
+
+        #[test]
+        fn nested_vfork_parents_remain_excluded_from_exec_freeze_until_vfork_done() {
+            let outer_parent = 100;
+            let inner_parent = 200;
+            let grandchild = 300;
+            let target = 999;
+            let mut tracees = HashSet::from([outer_parent]);
+            let mut blocked = HashSet::new();
+            let mut frozen = FrozenTracees::default();
+
+            // Model two nested PTRACE_EVENT_VFORK notifications. Each parent
+            // remains blocked in the kernel until its own child execs/exits.
+            register_ptrace_child_event(
+                outer_parent,
+                PTRACE_EVENT_VFORK as i32,
+                inner_parent,
+                &mut tracees,
+                &mut blocked,
+            );
+            register_ptrace_child_event(
+                inner_parent,
+                PTRACE_EVENT_VFORK as i32,
+                grandchild,
+                &mut tracees,
+                &mut blocked,
+            );
+            assert!(blocked.contains(&outer_parent));
+            assert!(blocked.contains(&inner_parent));
+
+            // A previously stopped grandchild is already covered. Neither
+            // blocked parent may be interrupted while its vfork child runs.
+            frozen.resume.push((grandchild, 0));
+            assert!(pending_tracees_to_freeze(target, &tracees, &frozen, &blocked).is_empty());
+
+            // The inner VFORK_DONE releases only its own parent. The outer
+            // parent remains excluded until its separate completion event.
+            complete_vfork_parent(inner_parent, &mut blocked);
+            let pending = pending_tracees_to_freeze(target, &tracees, &frozen, &blocked);
+            assert_eq!(pending, vec![inner_parent]);
+            assert!(blocked.contains(&outer_parent));
+
+            complete_vfork_parent(outer_parent, &mut blocked);
+            let pending = pending_tracees_to_freeze(target, &tracees, &frozen, &blocked);
+            assert_eq!(pending.len(), 2);
+            assert!(pending.contains(&outer_parent));
+            assert!(pending.contains(&inner_parent));
         }
 
         #[test]

@@ -658,8 +658,31 @@ fn managed_disk_directory_at(home: &Path) -> Result<PathBuf> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let mut builder = fs::DirBuilder::new();
                 builder.recursive(false).mode(0o700);
-                builder.create(&current)?;
-                fs::set_permissions(&current, fs::Permissions::from_mode(0o700))?;
+                match builder.create(&current) {
+                    Ok(()) => {
+                        fs::set_permissions(&current, fs::Permissions::from_mode(0o700))?;
+                    }
+                    Err(create_error)
+                        if create_error.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        // Another VM worker may have created this component
+                        // after our initial metadata probe. Re-validate the
+                        // resulting inode exactly as on the normal path.
+                        let metadata = fs::symlink_metadata(&current)?;
+                        if !metadata.is_dir()
+                            || metadata.file_type().is_symlink()
+                            || metadata.uid() != owner
+                            || metadata.mode() & 0o022 != 0
+                            || (index >= 2 && metadata.mode() & 0o077 != 0)
+                        {
+                            return Err(VmError::InvalidConfig(format!(
+                                "VM disk storage directory is not private and service-owned: {}",
+                                current.display()
+                            )));
+                        }
+                    }
+                    Err(create_error) => return Err(create_error.into()),
+                }
             }
             Err(error) => return Err(error.into()),
         }
@@ -912,6 +935,11 @@ fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
     use std::io::Write;
     let manifest = managed_disk_manifest_path(disk);
     let bytes = serde_json::to_vec(&(config.name.as_str(), config.base_disk_image.as_str()))?;
+    if bytes.len() > 4096 {
+        return Err(VmError::InvalidConfig(
+            "managed VM disk identity record exceeds the size limit".into(),
+        ));
+    }
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

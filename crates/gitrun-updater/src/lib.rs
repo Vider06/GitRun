@@ -4829,6 +4829,13 @@ mod main_json_library_tests {
             std::process::id()
         ));
         fs::create_dir_all(&root).unwrap();
+        // The fixture must be untrusted even when the test process runs as
+        // root and TMPDIR itself has a trusted, non-writable ancestry.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        }
         fs::write(root.join("settings.json"), br#"{"schema_version":1}"#).unwrap();
 
         assert!(refresh_json_backups_protected(std::slice::from_ref(&root)).is_err());

@@ -2350,7 +2350,7 @@ fn execute(
                             .collect::<Vec<_>>()
                     })
                     .filter(|labels| !labels.is_empty());
-            let prior_runner_labels = registered_labels.or(persisted_labels);
+            let prior_runner_labels = persisted_labels.or(registered_labels);
             let job_labels = if let Some(family_labels) = route_labels {
                 let recovered = prior_runner_labels
                     .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))

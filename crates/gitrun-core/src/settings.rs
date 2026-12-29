@@ -161,11 +161,15 @@ impl SettingsPolicyLock {
                 )));
             }
             let path = path.as_ref();
-            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
-                .ok_or_else(|| SettingsError::Io(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "GitRun settings path must have a parent directory",
-                )))?;
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .ok_or_else(|| {
+                    SettingsError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "GitRun settings path must have a parent directory",
+                    ))
+                })?;
             let parent_metadata = fs::symlink_metadata(parent)?;
             if !parent_metadata.is_dir()
                 || parent_metadata.uid() != 0
@@ -176,13 +180,19 @@ impl SettingsPolicyLock {
                     "GitRun settings directory must be root-owned and not group/world writable",
                 )));
             }
-            let file_name = path.file_name().ok_or_else(|| SettingsError::Io(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "GitRun settings path must name a file",
-            )))?;
+            let file_name = path.file_name().ok_or_else(|| {
+                SettingsError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "GitRun settings path must name a file",
+                ))
+            })?;
             let lock_path = path.with_file_name(format!("{}.lock", file_name.to_string_lossy()));
             let mut options = fs::OpenOptions::new();
-            options.read(true).write(true).create(true).mode(0o600)
+            options
+                .read(true)
+                .write(true)
+                .create(true)
+                .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
             let file = options.open(&lock_path)?;
             let before = file.metadata()?;
@@ -209,10 +219,8 @@ impl SettingsPolicyLock {
                     "legacy GitRun settings lock changed identity while waiting",
                 )));
             }
-            if locked.uid() == expected_uid {
-                if unsafe { libc::fchown(fd, 0, 0) } != 0 {
-                    return Err(SettingsError::Io(io::Error::last_os_error()));
-                }
+            if unsafe { libc::fchown(fd, 0, 0) } != 0 {
+                return Err(SettingsError::Io(io::Error::last_os_error()));
             }
             if unsafe { libc::fchmod(fd, 0o600) } != 0 {
                 return Err(SettingsError::Io(io::Error::last_os_error()));

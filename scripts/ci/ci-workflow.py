@@ -323,6 +323,26 @@ def tracked_hash(pathspecs):
     return digest.hexdigest() if count else ""
 
 
+def cargo_console_output(output):
+    """Render Cargo's human progress and diagnostics without JSON build events."""
+    for line in output.splitlines(keepends=True):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            print(line, end="")
+            continue
+        if item.get("reason") == "compiler-message":
+            rendered = (item.get("message") or {}).get("rendered") or ""
+            if rendered:
+                print(rendered, end="" if rendered.endswith("\\n") else "\\n")
+        elif item.get("reason") not in (
+            "compiler-artifact",
+            "build-script-executed",
+            "build-finished",
+        ):
+            print(line, end="")
+
+
 def run_cargo_group(commands):
     failed = False
     for label, args in commands:
@@ -348,13 +368,15 @@ def run_cargo_group(commands):
         output = []
         assert process.stdout
         for line in process.stdout:
-            print(line, end="")
             output.append(line)
         return_code = process.wait()
         data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
         if any("message-format=json" in arg for arg in args):
-            cargo_json_annotations(data)
+            cargo_console_output(data)
+            cargo_json_annotations(data, render=False)
+        else:
+            print(data, end="")
         elapsed = int(time.monotonic() - started)
         succeeded = return_code == 0
         if not succeeded:
@@ -3446,7 +3468,7 @@ def rust_cache_save_report():
             f.write("\n")
 
 
-def cargo_json_annotations(output):
+def cargo_json_annotations(output, render=True):
     seen = set()
     count = 0
     limit = int(os.getenv("CI_MAX_ANNOT", "40"))

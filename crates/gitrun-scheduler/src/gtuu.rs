@@ -368,6 +368,10 @@ fn persist_pending_conversion(state_dir: &Path, repo: &str, name: &str) -> Resul
     // Never chmod through a pre-existing symlink: validate the directory
     // entry before using it as the durable marker namespace.
     validate_pending_conversion_directory(&directory)?;
+    // The marker directory's own fsync persists its contents, but not the
+    // directory entry that first linked it into state_dir. Persist that parent
+    // entry before the old runner can be removed.
+    fs::File::open(state_dir)?.sync_all()?;
 
     let destination = pending_conversion_path(state_dir, repo, name);
     match fs::symlink_metadata(&destination) {
@@ -605,6 +609,40 @@ fn recover_pending_conversions(
                 if wait_for_online(client, &repo, &name, config.online_wait_timeout)? {
                     remove_pending_conversion(&marker)?;
                     recovered = recovered.saturating_add(1);
+                } else if matches!(
+                    docker::container_status(&name)?.as_deref(),
+                    Some("exited" | "dead")
+                ) {
+                    // A replacement that exited before registration can never
+                    // become online. Keep a still-booting container untouched,
+                    // but safely recreate a confirmed failed replacement.
+                    let runners = client.list_runners(&repo)?;
+                    let runner = runners.iter().find(|runner| runner.name == name);
+                    if runner.is_some_and(|runner| runner.busy) {
+                        continue;
+                    }
+                    let registration_token = client.registration_token(&repo)?;
+                    let secret_env = (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
+                    let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
+                    if let Some(runner) = runner {
+                        client.delete_runner(&repo, runner.id)?;
+                    }
+                    docker::remove_container(&name)?;
+                    if create_single_use_runner(
+                        client,
+                        config,
+                        SingleUseRunnerSpec {
+                            repo: &repo,
+                            name: &name,
+                            image: new_image_id,
+                            registration_token: &registration_token,
+                            secret_env: &secret_env,
+                            docker_socket_enabled,
+                        },
+                    )? {
+                        remove_pending_conversion(&marker)?;
+                        recovered = recovered.saturating_add(1);
+                    }
                 }
             }
             Some(_) => {
@@ -615,6 +653,14 @@ fn recover_pending_conversions(
                 }
             }
             None => {
+                // Docker may have removed the old container successfully while
+                // quota cleanup failed. Retry registered storage cleanup before
+                // provisioning a replacement; never reuse an unverified home.
+                crate::runner_home_storage::cleanup_registered(
+                    Path::new("/var/lib/gitrun/runner-homes"),
+                    &name,
+                )
+                .map_err(GtuuError::Docker)?;
                 let registration_token = client.registration_token(&repo)?;
                 let secret_env = (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
                 let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);

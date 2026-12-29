@@ -1132,7 +1132,8 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     ensure_base_disk(config)?;
     let clone = managed_disk_path(config, "vdi")?;
     ensure_clone_path_safe(config, &clone)?;
-    let _clone_lock = lock_managed_disk_clone(&clone)?;
+    // The caller (ensure_vm_virtualbox) holds the per-disk lock across
+    // cloning, VM registration, and rollback. Reacquiring it here deadlocks.
     if !clone.exists() {
         reject_unmigrated_legacy_disk(config, "vdi", &clone)?;
     }

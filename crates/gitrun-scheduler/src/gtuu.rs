@@ -285,6 +285,8 @@ type SecretEnvForRepo<'a> = dyn Fn(&str) -> std::result::Result<Vec<(String, Str
 pub struct GtuuConfig<'a> {
     /// Protected service state directory used for durable conversion intents.
     pub state_dir: &'a Path,
+    /// Per-repository runner ceiling used when recovering pending conversions.
+    pub max_runners: u32,
     pub image: &'a str,
     pub repositories: &'a [String],
     pub runner_labels: &'a str,

@@ -1599,6 +1599,8 @@ fn reconcile_repo(
     let routed_workload_capacity: Vec<(String, u32)> =
         routed_workload_capacity.into_iter().collect();
 
+    let pending_permanent_conversions =
+        crate::gtuu::pending_conversion_count(state_dir, repo)?;
     let input = ReconcileInput {
         min_runners: effective_min_runners,
         max_runners: config.max_runners,
@@ -1611,6 +1613,7 @@ fn reconcile_repo(
             })
             .count()
             .min(u32::MAX as usize) as u32,
+        pending_permanent_conversions,
         containers: plan_containers.iter().map(to_container_view).collect(),
         runners: planner_runners,
         queued_jobs,
@@ -3437,6 +3440,7 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
     let mut jobs = std::collections::HashSet::new();
     let mut jobs_indent = None;
     let mut job_entry_indent = None;
+    let mut current_job_indent = None;
     for raw_line in content.lines() {
         let indent = raw_line.chars().take_while(|ch| *ch == ' ').count();
         let line = raw_line.trim_start_matches(' ');
@@ -3447,6 +3451,7 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
             if jobs_indent.is_some_and(|base| indent <= base) {
                 jobs_indent = None;
                 job_entry_indent = None;
+                current_job_indent = None;
             }
             continue;
         };
@@ -3462,11 +3467,30 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
         if indent <= base {
             jobs_indent = None;
             job_entry_indent = None;
+            current_job_indent = None;
             continue;
         }
         let entry_indent = *job_entry_indent.get_or_insert(indent);
         if indent == entry_indent && !key.is_empty() {
             jobs.insert(key);
+            current_job_indent = Some(indent);
+        } else if key == "name"
+            && current_job_indent.is_some_and(|job_indent| indent == job_indent + 2)
+        {
+            let raw_name = value.trim();
+            let display_name = if raw_name.starts_with('\'')
+                && raw_name.ends_with('\'')
+                && raw_name.len() >= 2
+            {
+                raw_name[1..raw_name.len() - 1].replace("''", "'")
+            } else if raw_name.starts_with('"') && raw_name.ends_with('"') && raw_name.len() >= 2 {
+                serde_json::from_str::<String>(raw_name).unwrap_or_default()
+            } else {
+                raw_name.to_owned()
+            };
+            if !display_name.is_empty() {
+                jobs.insert(display_name);
+            }
         }
     }
     jobs
@@ -5200,6 +5224,25 @@ jobs: # workflow job mapping
         assert!(jobs.contains("cache:runner"));
         assert!(jobs.contains("quoted'job"));
         assert_eq!(jobs.len(), 3);
+    }
+
+    #[test]
+    fn accepts_github_display_name_as_an_additional_job_identity() {
+        let workflow = r#"
+jobs:
+  build:
+    name: cache-display
+    runs-on: ubuntu-latest
+  deploy:
+    name: 'release display'
+    steps: []
+"#;
+        let jobs = workflow_job_ids(workflow);
+        assert!(jobs.contains("build"));
+        assert!(jobs.contains("cache-display"));
+        assert!(jobs.contains("deploy"));
+        assert!(jobs.contains("release display"));
+        assert_eq!(jobs.len(), 4);
     }
 
     #[test]

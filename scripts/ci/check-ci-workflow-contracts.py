@@ -88,7 +88,7 @@ for command in ("actionlint", "zizmor-audit"):
     if f"ci-workflow.py {command}" not in workflow_job:
         errors.append(f"workflow preflight is missing validator: {command}")
 
-run_lines = [line.strip() for line in lines if re.match(r"^\\s+run:", line)]
+run_lines = [line.strip() for line in lines if re.match(r"^\s+run:", line)]
 if any(line in ("run: |", "run: >") for line in run_lines):
     errors.append("CI workflow run blocks must not contain inline shell logic")
 if any(not line.startswith("run: python3 ") for line in run_lines):

@@ -2795,6 +2795,7 @@ pub fn ensure_control_manager_service_with_binary(
     }
     let config_path = Path::new("/etc/gitrun/gitrun.env");
     if config_path.is_file() {
+        let _config_lock = lock_system_config_updates(config_path)?;
         secure_system_config_file(config_path, None)?;
     }
 
@@ -3358,6 +3359,48 @@ fn secure_system_settings_file_permissions(
     }
     Ok(())
 }
+/// Serialize every privileged system-config writer and repair operation on
+/// the same cross-process lock. The lock lives beside the config so the
+/// Control Manager, installer, and CLI helper coordinate on one inode.
+#[cfg(not(any(kani, verus)))]
+pub fn lock_system_config_updates(path: &Path) -> Result<std::fs::File, SetupError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| SetupError::Command("system config path has no parent directory".into()))?;
+    validate_root_owned_directory_chain(parent)?;
+    let lock_path = parent.join(".gitrun.env.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&lock_path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != 0
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(SetupError::Command(
+            "system config update lock is not a private root-owned regular file".into(),
+        ));
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(file);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(SetupError::Io(error));
+        }
+    }
+}
+
 /// Keep the credential-bearing system configuration readable only by root.
 /// Desktop and terminal UIs access it through the persistent Control Manager.
 #[cfg(not(any(kani, verus)))]

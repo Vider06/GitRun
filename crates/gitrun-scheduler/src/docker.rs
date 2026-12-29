@@ -2907,6 +2907,26 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(any(kani, verus)))]
+fn add_mounted_runner_home_names(
+    root: &Path,
+    mount_sources: &str,
+    live_names: &mut HashSet<String>,
+) {
+    for source in mount_sources
+        .lines()
+        .map(str::trim)
+        .filter(|source| !source.is_empty())
+    {
+        let path = Path::new(source);
+        if path.parent() == Some(root) {
+            if let Some(home_name) = path.file_name().and_then(|value| value.to_str()) {
+                live_names.insert(home_name.to_owned());
+            }
+        }
+    }
+}
+
 /// Remove quota-backed runner-home directories whose managed containers no longer exist.
 /// This runs once at scheduler startup, before reconciliation can create new runners.
 #[cfg(not(any(kani, verus)))]
@@ -2959,14 +2979,7 @@ pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
                 id,
             ],
         )?;
-        for source in sources.lines().map(str::trim).filter(|source| !source.is_empty()) {
-            let path = Path::new(source);
-            if path.parent() == Some(root) {
-                if let Some(home_name) = path.file_name().and_then(|value| value.to_str()) {
-                    live_names.insert(home_name.to_owned());
-                }
-            }
-        }
+        add_mounted_runner_home_names(root, &sources, &mut live_names);
     }
 
     crate::runner_home_storage::cleanup_orphans(root, &live_names)
@@ -3928,6 +3941,22 @@ fn ensure_label(labels: &str, extra: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renamed_runner_keeps_its_original_quota_home_live() {
+        let root = Path::new("/var/lib/gitrun/runner-homes");
+        let mut live_names = HashSet::from(["old".to_owned()]);
+        add_mounted_runner_home_names(
+            root,
+            "/var/lib/gitrun/runner-homes/old-gtuu-123\n/var/lib/gitrun/runner-homes/nested/home\n/var/lib/gitrun/runner-homes-backup/other\n",
+            &mut live_names,
+        );
+
+        assert!(live_names.contains("old"));
+        assert!(live_names.contains("old-gtuu-123"));
+        assert!(!live_names.contains("home"));
+        assert!(!live_names.contains("other"));
+    }
 
     #[test]
     fn supervisor_protocol_requires_the_exact_supported_image_label() {

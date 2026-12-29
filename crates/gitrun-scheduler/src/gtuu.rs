@@ -370,6 +370,30 @@ fn persist_pending_conversion(state_dir: &Path, repo: &str, name: &str) -> Resul
     validate_pending_conversion_directory(&directory)?;
 
     let destination = pending_conversion_path(state_dir, repo, name);
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) => {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.nlink() != 1
+                || metadata.uid() != unsafe { libc::geteuid() }
+            {
+                return Err(GtuuError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "existing GTUU conversion intent is not a private regular file",
+                )));
+            }
+            if fs::read_to_string(&destination)? != format!("{repo}\\n{name}\\n") {
+                return Err(GtuuError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "GTUU conversion intent key collision",
+                )));
+            }
+            return Ok(destination);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

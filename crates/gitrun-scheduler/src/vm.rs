@@ -985,11 +985,15 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     let clone_str = clone.to_string_lossy().into_owned();
     let base_image = canonical_base_disk_image(config)?;
     let base_image_str = base_image.to_string_lossy().into_owned();
-    run_tool_checked_with_timeout(
+    if let Err(error) = run_tool_checked_with_timeout(
         "qemu-img",
         &["create", "-f", "qcow2", "-b", &base_image_str, &clone_str],
         IMAGE_CLONE_TIMEOUT,
-    )?;
+    ) {
+        let _ = fs::remove_file(&clone);
+        let _ = fs::remove_file(managed_disk_manifest_path(&clone));
+        return Err(error);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1026,7 +1030,7 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     let clone_str = clone.to_string_lossy().into_owned();
     let base_image = canonical_base_disk_image(config)?;
     let base_image_str = base_image.to_string_lossy().into_owned();
-    run_tool_checked_with_timeout(
+    if let Err(error) = run_tool_checked_with_timeout(
         "VBoxManage",
         &[
             "clonemedium",
@@ -1036,7 +1040,11 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
             "VDI",
         ],
         IMAGE_CLONE_TIMEOUT,
-    )?;
+    ) {
+        let _ = fs::remove_file(&clone);
+        let _ = fs::remove_file(managed_disk_manifest_path(&clone));
+        return Err(error);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

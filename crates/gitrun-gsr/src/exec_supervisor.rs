@@ -812,9 +812,7 @@ mod linux {
             .iter()
             .copied()
             .filter(|pid| {
-                *pid != target
-                    && !covered.contains(pid)
-                    && !vfork_blocked_parents.contains(pid)
+                *pid != target && !covered.contains(pid) && !vfork_blocked_parents.contains(pid)
             })
             .collect()
     }
@@ -829,12 +827,8 @@ mod linux {
         let mut frozen = FrozenTracees::default();
 
         loop {
-            let pending = pending_tracees_to_freeze(
-                target,
-                tracees,
-                &frozen,
-                vfork_blocked_parents,
-            );
+            let pending =
+                pending_tracees_to_freeze(target, tracees, &frozen, vfork_blocked_parents);
             if pending.is_empty() {
                 return Ok(frozen);
             }

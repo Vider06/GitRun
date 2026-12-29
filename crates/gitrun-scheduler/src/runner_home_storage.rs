@@ -675,10 +675,16 @@ fn ensure_private_xfs_registries(root: &Path) -> Result<(), String> {
             (projid_registry_path(root), Path::new("/etc/projid")),
         ] {
             let parent = private_path.parent().ok_or_else(|| {
-                format!("XFS registry path has no parent: {}", private_path.display())
+                format!(
+                    "XFS registry path has no parent: {}",
+                    private_path.display()
+                )
             })?;
             let parent_metadata = std::fs::symlink_metadata(parent).map_err(|error| {
-                format!("inspect XFS registry directory {}: {error}", parent.display())
+                format!(
+                    "inspect XFS registry directory {}: {error}",
+                    parent.display()
+                )
             })?;
             if parent_metadata.file_type().is_symlink()
                 || !parent_metadata.is_dir()

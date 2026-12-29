@@ -1599,8 +1599,7 @@ fn reconcile_repo(
     let routed_workload_capacity: Vec<(String, u32)> =
         routed_workload_capacity.into_iter().collect();
 
-    let pending_permanent_conversions =
-        crate::gtuu::pending_conversion_count(state_dir, repo)?;
+    let pending_permanent_conversions = crate::gtuu::pending_conversion_count(state_dir, repo)?;
     let input = ReconcileInput {
         min_runners: effective_min_runners,
         max_runners: config.max_runners,

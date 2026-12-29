@@ -558,7 +558,9 @@ mod tests {
 
         let actions = plan(&input);
         assert!(
-            !actions.iter().any(|action| matches!(action, Action::CreateRunner { .. })),
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
             "a pending GTUU conversion must reserve the only permanent slot"
         );
     }

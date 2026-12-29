@@ -1059,10 +1059,8 @@ mod tests {
 
     #[test]
     fn pending_conversion_count_is_scoped_to_repository() {
-        let dir = std::env::temp_dir().join(format!(
-            "gitrun-gtuu-pending-count-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("gitrun-gtuu-pending-count-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let first = persist_pending_conversion(&dir, "owner/one", "runner-one").unwrap();

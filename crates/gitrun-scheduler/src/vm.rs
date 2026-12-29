@@ -1018,7 +1018,9 @@ fn lock_managed_disk_clone(path: &Path) -> Result<ManagedDiskCloneLock> {
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| VmError::InvalidConfig("managed VM disk filename is not valid UTF-8".into()))?;
+            .ok_or_else(|| {
+                VmError::InvalidConfig("managed VM disk filename is not valid UTF-8".into())
+            })?;
         let lock_path = path.with_file_name(format!(".{file_name}.lock"));
         let mut options = fs::OpenOptions::new();
         options
@@ -1990,7 +1992,9 @@ mod tests {
         });
 
         assert!(
-            receiver.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            receiver
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_err(),
             "a second worker acquired the same destination lock concurrently"
         );
         drop(first);

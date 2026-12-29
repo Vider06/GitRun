@@ -720,7 +720,11 @@ mod linux {
             ) {
                 let new_pid = ptrace_event_pid(pid)?;
                 register_ptrace_child_event(
-                    pid, event, new_pid, &mut tracees, &mut vfork_blocked_parents,
+                    pid,
+                    event,
+                    new_pid,
+                    &mut tracees,
+                    &mut vfork_blocked_parents,
                 );
                 // The child has its own initial PTRACE_EVENT_STOP. We only
                 // resume it after that stop is collected and registered.
@@ -902,9 +906,7 @@ mod linux {
                 PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE
             ) {
                 let new_pid = ptrace_event_pid(pid)?;
-                register_ptrace_child_event(
-                    pid, event, new_pid, tracees, vfork_blocked_parents,
-                );
+                register_ptrace_child_event(pid, event, new_pid, tracees, vfork_blocked_parents);
             }
 
             // PTRACE_EVENT_STOP/SIGTRAP is the expected interrupt stop.
@@ -1008,7 +1010,11 @@ mod linux {
                 ) {
                     let child = ptrace_event_pid(waited)?;
                     register_ptrace_child_event(
-                        waited, event, child, tracees, vfork_blocked_parents,
+                        waited,
+                        event,
+                        child,
+                        tracees,
+                        vfork_blocked_parents,
                     );
                 }
                 let deliver = if event == 0

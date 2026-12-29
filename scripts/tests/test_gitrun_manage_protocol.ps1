@@ -26,8 +26,8 @@ function New-ConnectedStreams {
         $connect.GetAwaiter().GetResult()
         $server = $listener.AcceptTcpClient()
         return @{
-            Client = $client
-            Server = $server
+            Client       = $client
+            Server       = $server
             ClientStream = $client.GetStream()
             ServerStream = $server.GetStream()
         }

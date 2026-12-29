@@ -1314,7 +1314,10 @@ pub fn reinstall_linux_with_auth(
                             ));
                         }
                     } else {
-                        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 {
+                        if metadata.file_type().is_symlink()
+                            || !metadata.is_file()
+                            || metadata.nlink() != 1
+                        {
                             return Err(SetupError::Command(
                                 "reinstall refused before teardown: settings lock must be a regular, non-symlink file without hard links".into(),
                             ));

@@ -3269,10 +3269,26 @@ pub fn secure_system_settings_file(
 }
 
 #[cfg(not(any(kani, verus)))]
+pub fn secure_staged_system_settings_file(
+    path: &Path,
+    desktop_uid: Option<u32>,
+) -> Result<(), SetupError> {
+    secure_system_settings_file_permissions(path, desktop_uid)
+}
+
+#[cfg(not(any(kani, verus)))]
 fn secure_system_settings_file_locked(
     path: &Path,
     desktop_uid: Option<u32>,
     _policy_lock: SettingsPolicyLock,
+) -> Result<(), SetupError> {
+    secure_system_settings_file_permissions(path, desktop_uid)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn secure_system_settings_file_permissions(
+    path: &Path,
+    desktop_uid: Option<u32>,
 ) -> Result<(), SetupError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -3298,7 +3314,7 @@ fn secure_system_settings_file_locked(
         0,
         expected_gid,
         mode,
-        1024 * 1024,
+        16 * 1024 * 1024,
         None,
     )?;
 

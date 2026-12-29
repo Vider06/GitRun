@@ -1601,11 +1601,9 @@ fn reconcile_repo(
 
     let live_conversion_names: std::collections::HashSet<String> = containers
         .iter()
-        .filter(|container| {
-            !["exited", "dead", "removing"]
-                .iter()
-                .any(|state| container.status.to_ascii_lowercase().starts_with(state))
-        })
+        // Keep this identical to the planner's occupied-container rule:
+        // only an exact exited state releases a pending conversion slot.
+        .filter(|container| !container.status.trim().eq_ignore_ascii_case("exited"))
         .map(|container| container.name.clone())
         .collect();
     let pending_permanent_conversions = crate::gtuu::pending_conversion_count_excluding_live(

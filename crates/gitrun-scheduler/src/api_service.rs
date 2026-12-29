@@ -6670,6 +6670,7 @@ fn ensure_safe_package_name(value: &str) -> Result<(), ExecutionError> {
     if bytes.is_empty()
         || bytes.len() > 256
         || !bytes[0].is_ascii_alphanumeric()
+        || value.ends_with('.')
         || !bytes
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(byte))

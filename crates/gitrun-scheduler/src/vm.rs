@@ -1765,10 +1765,8 @@ mod tests {
         let config = sample_vm(&name, "/vms/base.qcow2");
         let disk = managed_disk_path_at(&config, "qcow2", &home).unwrap();
         let disk_name = disk.file_name().unwrap().to_string_lossy();
-        let manifest_name = managed_disk_manifest_path(&disk)
-            .file_name()
-            .unwrap()
-            .to_string_lossy();
+        let manifest = managed_disk_manifest_path(&disk);
+        let manifest_name = manifest.file_name().unwrap().to_string_lossy();
         assert!(disk_name.len() <= 255);
         assert!(manifest_name.len() <= 255);
         assert!(manifest_name.ends_with(".gitrun.json"));

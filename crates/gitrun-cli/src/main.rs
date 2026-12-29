@@ -5873,7 +5873,7 @@ fn save_kitty_settings_root_command(input_path: &str) -> Result<(), Box<dyn std:
 
         // This performs the existing root:desktop-primary-group chown + 0640
         // update and validates the postconditions before the active file moves.
-        gitrun_setup::secure_system_settings_file(&staged, Some(requester_uid))?;
+        gitrun_setup::secure_staged_system_settings_file(&staged, Some(requester_uid))?;
         promote_staged_kitty_settings(&staged, &destination, 0)?;
         Ok(())
     })();

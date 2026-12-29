@@ -460,7 +460,7 @@ impl CommandPolicy {
         }
         let executable_name = executable.rsplit('/').next().unwrap_or(executable);
         let argv0_name = argv0.rsplit('/').next().unwrap_or(argv0);
-        if argv0_name != executable_name {
+        if self.user_whitelist.enabled && argv0_name != executable_name {
             return Decision::Denied {
                 reason: "argv[0] changes executable dispatch identity".into(),
             };

@@ -188,6 +188,7 @@ pub fn load_vm_configs(state_dir: &Path) -> Result<Vec<VmConfig>> {
 #[cfg(not(any(kani, verus)))]
 fn validate_vm_configs(configs: &[VmConfig]) -> Result<()> {
     let mut names = HashSet::with_capacity(configs.len());
+    let mut managed_disk_keys = HashSet::with_capacity(configs.len());
     let mut virtualbox_ports = HashSet::new();
 
     for config in configs {
@@ -214,6 +215,32 @@ fn validate_vm_configs(configs: &[VmConfig]) -> Result<()> {
         if image.is_empty() || image.chars().any(char::is_control) {
             return Err(VmError::InvalidConfig(format!(
                 "VM '{}' has an invalid base disk image path",
+                config.name
+            )));
+        }
+        let safe_name = config
+            .name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let extension = match config.hypervisor {
+            HypervisorKind::Kvm => "qcow2",
+            HypervisorKind::VirtualBox => "vdi",
+        };
+        let disk_key = format!(
+            "{}-{:016x}.{extension}",
+            safe_name.to_ascii_lowercase(),
+            stable_hash(&config.base_disk_image)
+        );
+        if !managed_disk_keys.insert(disk_key) {
+            return Err(VmError::InvalidConfig(format!(
+                "VM '{}' collides with another VM's sanitized managed disk path; rename the VM or use a distinct base disk image",
                 config.name
             )));
         }
@@ -1832,6 +1859,16 @@ mod tests {
         let mut exact = config;
         exact.docker_tls_cert_dir = exact_path;
         assert!(validate_vm_configs(&[exact]).is_ok());
+    }
+
+    #[test]
+    fn vm_configs_reject_names_that_sanitize_to_the_same_managed_disk_path() {
+        let first = sample_vm("build vm", "/vms/base.qcow2");
+        let second = sample_vm("build_vm", "/vms/base.qcow2");
+        assert!(matches!(
+            validate_vm_configs(&[first, second]),
+            Err(VmError::InvalidConfig(message)) if message.contains("sanitized managed disk path")
+        ));
     }
 
     #[test]

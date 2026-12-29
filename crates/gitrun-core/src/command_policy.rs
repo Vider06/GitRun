@@ -1083,6 +1083,15 @@ mod tests {
     }
 
     #[test]
+    fn blacklist_only_policy_allows_a_different_argv0_basename() {
+        let policy = baseline_only();
+        assert_eq!(
+            policy.evaluate_execve("/usr/bin/true", Some("build-worker"), &[]),
+            Decision::Allowed
+        );
+    }
+
+    #[test]
     fn execve_authorization_preserves_argv0_dispatch_identity() {
         let policy = CommandPolicy {
             baseline_blacklist: PatternList::new(true, vec!["nsenter".into()]),

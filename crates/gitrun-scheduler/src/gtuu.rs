@@ -1122,6 +1122,16 @@ mod tests {
 
         assert_eq!(pending_conversion_count(&dir, "owner/one").unwrap(), 1);
         assert_eq!(pending_conversion_count(&dir, "OWNER/TWO").unwrap(), 1);
+        assert_eq!(
+            pending_conversion_count_excluding_live(
+                &dir,
+                "owner/one",
+                &std::collections::HashSet::from(["runner-one".to_owned()]),
+            )
+            .unwrap(),
+            0,
+            "a replacement already present in live inventory must not reserve a second slot"
+        );
         assert_eq!(pending_conversion_count(&dir, "owner/three").unwrap(), 0);
 
         remove_pending_conversion(&first).unwrap();

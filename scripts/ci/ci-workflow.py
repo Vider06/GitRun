@@ -334,7 +334,7 @@ def cargo_console_output(output):
         if item.get("reason") == "compiler-message":
             rendered = (item.get("message") or {}).get("rendered") or ""
             if rendered:
-                print(rendered, end="" if rendered.endswith("\\n") else "\\n")
+                print(rendered, end="" if rendered.endswith("\n") else "\n")
         elif item.get("reason") not in (
             "compiler-artifact",
             "build-script-executed",

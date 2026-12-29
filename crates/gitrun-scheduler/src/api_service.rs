@@ -6662,7 +6662,9 @@ fn ensure_safe_package_name(value: &str) -> Result<(), ExecutionError> {
     if bytes.is_empty()
         || bytes.len() > 256
         || !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit()
-        || !bytes[bytes.len() - 1].is_ascii_lowercase() && !bytes[bytes.len() - 1].is_ascii_digit()
+        || (!bytes[bytes.len() - 1].is_ascii_lowercase()
+            && !bytes[bytes.len() - 1].is_ascii_digit()
+            && bytes[bytes.len() - 1] != b'+')
         || !bytes
             .iter()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".+-".contains(byte))

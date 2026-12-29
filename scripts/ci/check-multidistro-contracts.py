@@ -751,9 +751,9 @@ def strip_rust_comments(source: str) -> str:
 
 def check_rust_comment_stripper(errors: list[str]) -> None:
     probe = (
-        'let line = "// apt-get"; // dpkg\\n'
-        'let raw = r#"// systemctl"#; /* systemd-run */\\n'
-        'let nested = r###"/* dnf */"###; // pacman\\n'
+        'let line = "// apt-get"; // dpkg\n'
+        'let raw = r#"// systemctl"#; /* systemd-run */\n'
+        'let nested = r###"/* dnf */"###; // pacman\n'
     )
     stripped = strip_rust_comments(probe)
     for retained in ("apt-get", "systemctl", "dnf"):

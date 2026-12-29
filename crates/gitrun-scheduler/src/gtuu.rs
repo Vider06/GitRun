@@ -622,7 +622,8 @@ fn recover_pending_conversions(
                         continue;
                     }
                     let registration_token = client.registration_token(&repo)?;
-                    let secret_env = (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
+                    let secret_env =
+                        (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
                     let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
                     if let Some(runner) = runner {
                         client.delete_runner(&repo, runner.id)?;
@@ -660,9 +661,7 @@ fn recover_pending_conversions(
                     Path::new("/var/lib/gitrun/runner-homes"),
                     &name,
                 )
-                .map_err(|error| {
-                    GtuuError::Docker(crate::docker::DockerError::Command(error))
-                })?;
+                .map_err(|error| GtuuError::Docker(crate::docker::DockerError::Command(error)))?;
                 let registration_token = client.registration_token(&repo)?;
                 let secret_env = (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
                 let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);

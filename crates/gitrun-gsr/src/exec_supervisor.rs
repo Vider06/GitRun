@@ -1165,16 +1165,16 @@ mod linux {
             return Ok(ExecDecision::Deny);
         }
 
-        // execve's pathname identifies the executable. argv[0] is supplied
-        // by the tracee and is not an operational argument; never let it
-        // influence whitelist prefix authorization.
+        // argv[0] can select a different operation for multicall binaries.
+        // Keep it in blacklist inspection and require it to match the
+        // executable basename before whitelist authorization.
         let operational_args = argv.get(1..).unwrap_or_default();
         let command_line = std::iter::once(path.as_str())
-            .chain(operational_args.iter().map(String::as_str))
+            .chain(argv.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ");
 
-        match policy.evaluate_invocation(&path, operational_args) {
+        match policy.evaluate_execve(&path, argv.first().map(String::as_str), operational_args) {
             Decision::Allowed => Ok(ExecDecision::Allow),
             Decision::Denied { reason } => {
                 let event = crate::SecurityEvent::new(

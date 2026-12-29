@@ -1121,7 +1121,7 @@ mod tests {
         // failed conversion, then reconciliation restored capacity under a
         // fresh name. Recovery must not recreate the original name alongside
         // that replacement, even if the replacement is currently busy.
-        let inventory = vec![
+        let inventory = [
             ("replacement-runner", "Up 12 seconds"),
             ("stopped-runner", "Exited (0) 2 minutes ago"),
         ];

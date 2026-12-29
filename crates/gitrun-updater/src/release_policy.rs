@@ -266,10 +266,14 @@ pub fn select_release(
 #[cfg(not(any(kani, verus)))]
 pub fn resolve_policy_runner_image_for_target(
     repository: &str,
+    installed_version: &str,
     policy: UpdatePolicy,
     target: &str,
 ) -> Result<Option<super::RunnerImage>, UpdateError> {
     for release in select_policy_releases(repository, policy)? {
+        if compare_versions(&release.version, installed_version)? == Ordering::Less {
+            continue;
+        }
         let manifest = fetch_manifest(&release.manifest_url)?;
         if manifest
             .version

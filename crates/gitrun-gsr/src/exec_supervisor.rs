@@ -625,6 +625,7 @@ mod linux {
 
             if is_signaled(status) {
                 tracees.remove(&pid);
+                vfork_blocked_parents.remove(&pid);
                 if pid == root_pid {
                     root_exit = Some(128 + (status & 0x7f));
                     kill_process_group(root_pid);

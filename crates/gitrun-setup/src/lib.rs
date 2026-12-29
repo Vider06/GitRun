@@ -3230,7 +3230,7 @@ pub fn secure_system_settings_file(
     path: &Path,
     desktop_uid: Option<u32>,
 ) -> Result<(), SetupError> {
-    let policy_lock = SettingsPolicyLock::acquire(path)
+    let policy_lock = SettingsPolicyLock::acquire_for_migration(path, desktop_uid)
         .map_err(|error| SetupError::Command(error.to_string()))?;
     secure_system_settings_file_locked(path, desktop_uid, policy_lock)
 }

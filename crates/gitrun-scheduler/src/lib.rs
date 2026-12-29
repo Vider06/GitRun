@@ -2342,20 +2342,17 @@ fn execute(
                 // label is written at container creation and survives that
                 // registration loss, so it remains the authoritative
                 // selection snapshot for this exact container ID.
-                let persisted_labels = docker::container_label_on(
-                    backend,
-                    expected_id,
-                    "gitrun.runner_labels",
-                )?
-                .map(|labels| {
-                    labels
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|label| !label.is_empty())
-                        .map(str::to_owned)
-                        .collect::<Vec<_>>()
-                })
-                .filter(|labels| !labels.is_empty());
+                let persisted_labels =
+                    docker::container_label_on(backend, expected_id, "gitrun.runner_labels")?
+                        .map(|labels| {
+                            labels
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|label| !label.is_empty())
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|labels| !labels.is_empty());
                 registered_labels.or(persisted_labels).ok_or_else(|| {
                     std::io::Error::other(format!(
                         "cannot recover selection labels for orphaned runner {name}; refusing to replace its specialized backend/image with a generic runner"

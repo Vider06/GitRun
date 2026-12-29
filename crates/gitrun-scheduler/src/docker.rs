@@ -2380,11 +2380,17 @@ fn append_seccomp_profile_args(args: &mut Vec<String>, profile: &str) {
 #[cfg(not(any(kani, verus)))]
 fn validate_seeded_runner_home(root: &Path, current: &Path) -> Result<()> {
     let metadata = std::fs::symlink_metadata(current).map_err(|error| {
-        DockerError::Command(format!("inspect seeded runner-home entry {}: {error}", current.display()))
+        DockerError::Command(format!(
+            "inspect seeded runner-home entry {}: {error}",
+            current.display()
+        ))
     })?;
     if metadata.file_type().is_symlink() {
         let target = current.canonicalize().map_err(|error| {
-            DockerError::Command(format!("resolve seeded runner-home symlink {}: {error}", current.display()))
+            DockerError::Command(format!(
+                "resolve seeded runner-home symlink {}: {error}",
+                current.display()
+            ))
         })?;
         if !target.starts_with(root) {
             return Err(DockerError::Command(
@@ -2393,7 +2399,10 @@ fn validate_seeded_runner_home(root: &Path, current: &Path) -> Result<()> {
         }
     } else if metadata.is_dir() {
         for entry in std::fs::read_dir(current).map_err(|error| {
-            DockerError::Command(format!("read seeded runner-home directory {}: {error}", current.display()))
+            DockerError::Command(format!(
+                "read seeded runner-home directory {}: {error}",
+                current.display()
+            ))
         })? {
             let entry = entry.map_err(|error| DockerError::Command(error.to_string()))?;
             validate_seeded_runner_home(root, &entry.path())?;

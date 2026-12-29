@@ -474,7 +474,9 @@ fn load_pending_conversions(state_dir: &Path) -> Result<Vec<(PathBuf, String, St
             )));
         }
         let mut options = fs::OpenOptions::new();
-        options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
         let mut file = options.open(&path)?;
         let mut contents = String::new();
         file.take(4097).read_to_string(&mut contents)?;
@@ -511,9 +513,8 @@ fn valid_pending_repository(repo: &str) -> bool {
         && !name.is_empty()
         && !name.contains('/')
         && [owner, name].iter().all(|part| {
-            part.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-            })
+            part.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         })
 }
 
@@ -586,7 +587,10 @@ fn recover_pending_conversions(
 ) -> Result<u32> {
     let mut recovered = 0u32;
     for (marker, repo, name) in load_pending_conversions(config.state_dir)? {
-        if !config.repositories.iter().any(|entry| entry.eq_ignore_ascii_case(&repo))
+        if !config
+            .repositories
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(&repo))
             || repository_filter.is_some_and(|filter| !repo.eq_ignore_ascii_case(filter))
         {
             continue;
@@ -670,13 +674,8 @@ pub fn update_permanent_containers_with_options(
     // Resume conversions whose old container was already removed by a prior
     // GTUU attempt. The durable marker preserves the repo/name inventory even
     // when GitHub registration or the Docker container is temporarily absent.
-    let mut updated = recover_pending_conversions(
-        client,
-        config,
-        repository_filter,
-        &new_image_id,
-    )?;
-
+    let mut updated =
+        recover_pending_conversions(client, config, repository_filter, &new_image_id)?;
 
     for repo in config
         .repositories

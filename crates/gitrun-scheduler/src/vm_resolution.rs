@@ -162,7 +162,9 @@ pub fn resolve_or_spawn_with_timeout(
     }
 
     let fingerprint = config_fingerprint(vm_config);
-    let deadline = Instant::now().checked_add(timeout).unwrap_or_else(Instant::now);
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .unwrap_or_else(Instant::now);
     loop {
         let completed = {
             let guard = lock_registry(registry);
@@ -180,9 +182,11 @@ pub fn resolve_or_spawn_with_timeout(
                 }) if *config_fingerprint == fingerprint => {
                     Some(VmResolutionResult::Failed(error.clone()))
                 }
-                Some(VmResolution::Resolving {
-                    config_fingerprint,
-                }) if *config_fingerprint == fingerprint => None,
+                Some(VmResolution::Resolving { config_fingerprint })
+                    if *config_fingerprint == fingerprint =>
+                {
+                    None
+                }
                 _ => Some(VmResolutionResult::Failed(
                     "VM resolution state changed while inventory was waiting".into(),
                 )),

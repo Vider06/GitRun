@@ -732,7 +732,9 @@ fn write_registry_atomically(path: &Path, contents: &str) -> Result<(), String> 
         .as_nanos();
     let temporary = parent.join(format!(
         ".{}.{}-{nonce}.tmp",
-        path.file_name().and_then(|name| name.to_str()).unwrap_or("registry"),
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("registry"),
         std::process::id()
     ));
 

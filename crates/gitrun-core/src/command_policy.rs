@@ -1081,6 +1081,27 @@ mod tests {
     }
 
     #[test]
+    fn execve_authorization_preserves_argv0_dispatch_identity() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::new(true, vec!["nsenter".into()]),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::new(true, vec!["git status".into()]),
+        };
+        assert!(matches!(
+            policy.evaluate_execve("/usr/bin/busybox", Some("nsenter"), &[]),
+            Decision::Denied { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate_execve("/usr/bin/git", Some("git-clean"), &["status".into()]),
+            Decision::Denied { .. }
+        ));
+        assert_eq!(
+            policy.evaluate_execve("/usr/bin/git", Some("git"), &["status".into()]),
+            Decision::Allowed
+        );
+    }
+
+    #[test]
     fn violation_action_round_trips_config_strings() {
         assert_eq!(
             ViolationAction::from_config_str("log_only"),

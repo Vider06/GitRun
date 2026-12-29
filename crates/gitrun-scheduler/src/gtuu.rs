@@ -611,7 +611,7 @@ fn recover_pending_conversions(
                     recovered = recovered.saturating_add(1);
                 } else if matches!(
                     docker::container_status(&name)?.as_deref(),
-                    Some("exited" | "dead")
+                    Some("created" | "exited" | "dead")
                 ) {
                     // A replacement that exited before registration can never
                     // become online. Keep a still-booting container untouched,

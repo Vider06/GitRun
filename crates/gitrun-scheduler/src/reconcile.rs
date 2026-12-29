@@ -69,6 +69,10 @@ pub struct ReconcileInput {
     /// GitRun-managed runner containers reserved by active GitDockRun bindings.
     /// They are excluded from ordinary planning but still consume the repository's global capacity.
     pub reserved_runners: u32,
+    /// Permanent runner slots with durable GTUU conversion intents. These
+    /// count toward both the global cap and the permanent warm-pool floor
+    /// until GTUU recreates the canonical runner and clears each intent.
+    pub pending_permanent_conversions: u32,
     pub containers: Vec<ContainerView>,
     pub runners: Vec<RunnerView>,
     pub queued_jobs: u32,
@@ -285,8 +289,11 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
     // Recreating an orphan replaces its existing container; it does not
     // consume an additional slot. Count permanent containers by their actual
     // role rather than treating every orphan as permanent.
-    let mut current = (live_containers.len() as u32).saturating_add(input.reserved_runners);
-    let mut permanent_count = live_containers.iter().filter(|c| c.permanent).count() as u32;
+    let mut current = (live_containers.len() as u32)
+        .saturating_add(input.reserved_runners)
+        .saturating_add(input.pending_permanent_conversions);
+    let mut permanent_count = (live_containers.iter().filter(|c| c.permanent).count() as u32)
+        .saturating_add(input.pending_permanent_conversions);
 
     // The permanent warm pool is a separate invariant from total demand:
     // dynamic/orphaned runners must not satisfy the configured permanent
@@ -435,6 +442,7 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
     let minimum_total = input
         .min_runners
         .saturating_add(input.reserved_runners)
+        .saturating_add(input.pending_permanent_conversions)
         .saturating_add(scheduled_prewarm_count);
     if !input.ephemeral && current > minimum_total {
         let removable = current - minimum_total;
@@ -490,6 +498,7 @@ mod tests {
             min_runners: 3,
             max_runners: 8,
             reserved_runners: 0,
+            pending_permanent_conversions: 0,
             containers: Vec::new(),
             runners: Vec::new(),
             queued_jobs: 0,
@@ -536,6 +545,21 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, Action::CreateRunner { .. })),
             "the remote runner must consume the only repository-wide slot"
+        );
+    }
+
+    #[test]
+    fn pending_conversion_reserves_the_missing_permanent_slot() {
+        let mut input = base_input();
+        input.min_runners = 1;
+        input.max_runners = 1;
+        input.ephemeral = true;
+        input.pending_permanent_conversions = 1;
+
+        let actions = plan(&input);
+        assert!(
+            !actions.iter().any(|action| matches!(action, Action::CreateRunner { .. })),
+            "a pending GTUU conversion must reserve the only permanent slot"
         );
     }
 

@@ -1218,6 +1218,10 @@ pub fn ensure_vm(config: &VmConfig) -> Result<()> {
 #[cfg(not(any(kani, verus)))]
 fn ensure_vm_kvm(config: &VmConfig) -> Result<()> {
     validate_vm_configs(std::slice::from_ref(config))?;
+    if vm_exists(HypervisorKind::Kvm, &config.name)? {
+        return Ok(());
+    }
+
     let disk_path = managed_disk_path(config, "qcow2")?;
     let _clone_lock = lock_managed_disk_clone(&disk_path)?;
     // Another worker may have completed VM creation while this worker waited
@@ -1308,6 +1312,10 @@ fn ensure_vm_kvm(config: &VmConfig) -> Result<()> {
 #[cfg(not(any(kani, verus)))]
 fn ensure_vm_virtualbox(config: &VmConfig) -> Result<()> {
     validate_vm_configs(std::slice::from_ref(config))?;
+    if vm_exists(HypervisorKind::VirtualBox, &config.name)? {
+        return Ok(());
+    }
+
     let disk_path = managed_disk_path(config, "vdi")?;
     let _clone_lock = lock_managed_disk_clone(&disk_path)?;
     // Another worker may have completed VM creation while this worker waited

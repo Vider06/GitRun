@@ -566,6 +566,43 @@ mod tests {
     }
 
     #[test]
+    fn restored_runner_capacity_and_pending_conversion_never_exceed_single_slot_maximum() {
+        let mut input = base_input();
+        input.min_runners = 1;
+        input.max_runners = 1;
+        input.ephemeral = true;
+        input.pending_permanent_conversions = 1;
+        // The old runner is gone, but reconciliation has already restored
+        // capacity under a different name. The durable conversion intent
+        // reserves the missing permanent slot; the restored runner consumes
+        // the only physical slot. The planner must not create another runner.
+        input.containers = vec![ContainerView {
+            name: "replacement-runner".into(),
+            health: ContainerHealth::Running,
+            permanent: false,
+        }];
+        input.runners = vec![RunnerView {
+            name: "replacement-runner".into(),
+            online: true,
+            busy: true,
+        }];
+
+        let actions = plan(&input);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
+            "pending conversion plus restored capacity must not exceed max_runners=1"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::RemoveIdle { .. })),
+            "ephemeral mode must not scale down the restored capacity to force conversion"
+        );
+    }
+
+    #[test]
     fn desired_count_respects_minimum_when_idle() {
         let input = base_input();
         assert_eq!(desired_count(&input), 3);

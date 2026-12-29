@@ -602,6 +602,9 @@ def docker_supervised_execute_e2e():
         try:
             run(["docker", "build", "--pull", "-t", image, str(context)])
             image_built = True
+            # docker run can create the container and still return a failure;
+            # always attempt removal of this unique name in the finally block.
+            container_created = True
             run(
                 [
                     "docker",
@@ -616,7 +619,6 @@ def docker_supervised_execute_e2e():
                     image,
                 ]
             )
-            container_created = True
             result = run(
                 [
                     "cargo",

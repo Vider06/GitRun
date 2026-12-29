@@ -3505,7 +3505,145 @@ fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
             }
         }
     }
+    jobs.extend(workflow_matrix_display_names(content));
     jobs
+}
+
+/// Expand display names for statically declared matrix dimensions. Dynamic
+/// GitHub contexts remain unresolved and therefore cannot authorize a target.
+fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<String> {
+    fn unquote(value: &str) -> String {
+        let value = value.trim();
+        if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+            value[1..value.len() - 1].replace("''", "'")
+        } else if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+            serde_json::from_str::<String>(value).unwrap_or_default()
+        } else {
+            value.to_owned()
+        }
+    }
+
+    fn expand(
+        template: &str,
+        values: &std::collections::HashMap<String, Vec<String>>,
+    ) -> Vec<String> {
+        let mut expanded = vec![template.to_owned()];
+        let mut cursor = 0;
+        while let Some(start_rel) = template[cursor..].find("${{") {
+            let start = cursor + start_rel;
+            let Some(end_rel) = template[start + 3..].find("}}") else {
+                break;
+            };
+            let end = start + 3 + end_rel;
+            let expression = template[start + 3..end].trim();
+            let Some(variable) = expression.strip_prefix("matrix.") else {
+                cursor = end + 2;
+                continue;
+            };
+            let Some(options) = values.get(variable.trim()) else {
+                cursor = end + 2;
+                continue;
+            };
+            let placeholder = &template[start..end + 2];
+            expanded = expanded
+                .into_iter()
+                .flat_map(|prefix| {
+                    options.iter().map(move |option| prefix.replacen(placeholder, option, 1))
+                })
+                .collect();
+            cursor = start + 1;
+        }
+        expanded
+    }
+
+    let lines: Vec<_> = content.lines().collect();
+    let Some(jobs_indent) = lines.iter().find_map(|line| {
+        let trimmed = line.trim();
+        (trimmed == "jobs:" || trimmed.starts_with("jobs: #"))
+            .then(|| line.chars().take_while(|ch| *ch == ' ').count())
+    }) else {
+        return std::collections::HashSet::new();
+    };
+    let entry_indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(|line| line.chars().take_while(|ch| *ch == ' ').count())
+        .find(|indent| *indent > jobs_indent)
+        .unwrap_or(jobs_indent + 2);
+
+    let mut result = std::collections::HashSet::new();
+    let mut block: Vec<(usize, &str)> = Vec::new();
+    let mut current_job_indent = None;
+
+    let mut finish_block = |block: &[(usize, &str)], job_indent: usize| {
+        let mut display_name = None;
+        let mut matrix_indent = None;
+        let mut matrix_values = std::collections::HashMap::<String, Vec<String>>::new();
+        for (indent, raw) in block {
+            let line = raw.trim();
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let key = key.trim().trim_matches(['\'', '"']);
+            let value = value.trim();
+            if *indent == job_indent + 2 && key == "name" {
+                display_name = Some(unquote(value));
+            }
+            if value.is_empty() && key == "matrix" {
+                matrix_indent = Some(*indent);
+                continue;
+            }
+            if let Some(base) = matrix_indent {
+                if *indent == base + 2 {
+                    if let Some(list) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                        let options: Vec<_> = list
+                            .split(',')
+                            .map(unquote)
+                            .filter(|item| !item.is_empty())
+                            .collect();
+                        if !options.is_empty() {
+                            matrix_values.insert(key.to_owned(), options);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(template) = display_name {
+            if template.contains("${{ matrix.") {
+                result.extend(expand(&template, &matrix_values));
+            }
+        }
+    };
+
+    for line in &lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.chars().take_while(|ch| *ch == ' ').count();
+        if indent <= jobs_indent {
+            if let Some(job_indent) = current_job_indent.take() {
+                finish_block(&block, job_indent);
+                block.clear();
+            }
+            continue;
+        }
+        if indent == entry_indent && trimmed.contains(':') {
+            if let Some(job_indent) = current_job_indent.replace(indent) {
+                finish_block(&block, job_indent);
+                block.clear();
+            }
+        }
+        if let Some(job_indent) = current_job_indent {
+            if indent > job_indent {
+                block.push((indent, line));
+            }
+        }
+    }
+    if let Some(job_indent) = current_job_indent {
+        finish_block(&block, job_indent);
+    }
+    result
 }
 
 #[cfg(not(any(kani, verus)))]

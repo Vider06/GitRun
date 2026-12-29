@@ -4,6 +4,8 @@
 import re
 from pathlib import Path
 
+from workflow_contracts import ci_execution_contract_errors
+
 workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
 lines = workflow.splitlines()
 jobs_marker = next((i for i, line in enumerate(lines) if line == "jobs:"), None)
@@ -88,11 +90,7 @@ for command in ("actionlint", "zizmor-audit"):
     if f"ci-workflow.py {command}" not in workflow_job:
         errors.append(f"workflow preflight is missing validator: {command}")
 
-run_lines = [line.strip() for line in lines if re.match(r"^        run:", line)]
-if any(line in ("run: |", "run: >") for line in run_lines):
-    errors.append("CI workflow run blocks must not contain inline shell logic")
-if any(not line.startswith("run: python3 ") for line in run_lines):
-    errors.append("every CI workflow run step must invoke a Python entry point")
+errors.extend(ci_execution_contract_errors(workflow))
 
 if errors:
     for error in errors:

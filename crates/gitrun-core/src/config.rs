@@ -81,7 +81,7 @@ pub struct Config {
     /// Critical filesystem utilization percentage at which new runner creation pauses.
     pub resource_pressure_disk_percent: u8,
     /// Size of the runner's home directory (registration state, diagnostics,
-    /// job checkouts), enforced by the selected backend (tmpfs, XFS or Btrfs).
+    /// job checkouts), enforced by the selected backend (tmpfs or XFS).
     /// Needs headroom for a real checkout + build, not just scratch space.
     pub runner_home_size: String,
     /// Runner-home backend: bounded `tmpfs` or XFS project quota.

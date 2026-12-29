@@ -1305,6 +1305,9 @@ fn package_operation_arguments(
 
     let package = arg(request, "package")?;
     ensure_safe_package(package)?;
+    if package.starts_with('-') {
+        return Err(failed("package name must not begin with '-'"));
+    }
     let spec = match (request.operation, request.arguments.get("version")) {
         (GitRunOperation::Install, Some(version)) => {
             ensure_safe_package(version)?;

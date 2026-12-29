@@ -477,7 +477,7 @@ fn load_pending_conversions(state_dir: &Path) -> Result<Vec<(PathBuf, String, St
         options
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-        let mut file = options.open(&path)?;
+        let file = options.open(&path)?;
         let mut contents = String::new();
         file.take(4097).read_to_string(&mut contents)?;
         if contents.len() > 4096 {

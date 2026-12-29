@@ -2468,7 +2468,7 @@ fn seed_quota_runner_home(host: &DockerHost, image_id: &str, destination: &Path)
     let remove_result = run_checked_on(host, &["rm", &seed_container]);
     if let Err(copy_error) = copy_result {
         return match remove_result {
-            Ok(()) => Err(copy_error),
+            Ok(_) => Err(copy_error),
             Err(cleanup_error) => Err(DockerError::Command(format!(
                 "seed runner home from image failed: {copy_error}; remove temporary seed container failed: {cleanup_error}"
             ))),

@@ -360,8 +360,13 @@ fn persist_pending_conversion(state_dir: &Path, repo: &str, name: &str) -> Resul
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let directory = pending_conversion_directory(state_dir);
-    fs::create_dir_all(&directory)?;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    match fs::create_dir(&directory) {
+        Ok(()) => fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    // Never chmod through a pre-existing symlink: validate the directory
+    // entry before using it as the durable marker namespace.
     validate_pending_conversion_directory(&directory)?;
 
     let destination = pending_conversion_path(state_dir, repo, name);

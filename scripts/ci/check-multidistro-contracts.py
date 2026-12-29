@@ -41,7 +41,7 @@ RUNTIME_BASELINE = {
     "crates/gitrun-updater/src/state.rs": {"dpkg": 2, "systemd-path": 6},
     "crates/gitrun-cli/src/main.rs": {
         "apt-get": 2,
-        "dpkg": 5,
+        "dpkg": 4,
         "systemctl": 6,
         "systemd-path": 12,
     },
@@ -669,6 +669,86 @@ def check_recovery_service_manager_contract(errors: list[str]) -> None:
         )
 
 
+def strip_rust_comments(source: str) -> str:
+    """Remove Rust comments without deleting text inside normal/raw strings."""
+    chars = list(source)
+    index = 0
+    length = len(chars)
+
+    def starts(value: str, at: int) -> bool:
+        return "".join(chars[at : at + len(value)]) == value
+
+    def blank(start: int, end: int) -> None:
+        for position in range(start, end):
+            if chars[position] not in "\r\n":
+                chars[position] = " "
+
+    while index < length:
+        raw_start = index + 1 if starts("br", index) else index
+        if raw_start < length and chars[raw_start] == "r":
+            cursor = raw_start + 1
+            while cursor < length and chars[cursor] == "#":
+                cursor += 1
+            if cursor < length and chars[cursor] == '"':
+                hashes = cursor - raw_start - 1
+                closing = '"' + "#" * hashes
+                end = cursor + 1
+                while end < length and not starts(closing, end):
+                    end += 1
+                index = min(length, end + len(closing))
+                continue
+
+        if chars[index] == '"':
+            index += 1
+            while index < length:
+                if chars[index] == "\\":
+                    index += 2
+                elif chars[index] == '"':
+                    index += 1
+                    break
+                else:
+                    index += 1
+            continue
+
+        if chars[index] == "'":
+            cursor = index + 1
+            if cursor < length and chars[cursor] == "\\":
+                cursor += 2
+            else:
+                cursor += 1
+            if cursor < length and chars[cursor] == "'":
+                index = cursor + 1
+                continue
+
+        if starts("//", index):
+            end = index + 2
+            while end < length and chars[end] not in "\r\n":
+                end += 1
+            blank(index, end)
+            index = end
+            continue
+
+        if starts("/*", index):
+            start = index
+            index += 2
+            depth = 1
+            while index < length and depth:
+                if starts("/*", index):
+                    depth += 1
+                    index += 2
+                elif starts("*/", index):
+                    depth -= 1
+                    index += 2
+                else:
+                    index += 1
+            blank(start, index)
+            continue
+
+        index += 1
+
+    return "".join(chars)
+
+
 def main() -> int:
     errors: list[str] = []
     known: list[str] = []
@@ -687,7 +767,11 @@ def main() -> int:
 
         # A platform command mentioned only in a source comment is not an
         # executable runtime dependency. Keep the scanner focused on code.
-        executable_content = re.sub(r"(?m)^[ \t]*//.*$", "", content)
+        # Strip comments only from Rust with a lexer that preserves string
+        # literals. Other scanned formats may execute lines beginning with //.
+        executable_content = (
+            strip_rust_comments(content) if path.suffix == ".rs" else content
+        )
         counts = {
             name: len(pattern.findall(executable_content))
             for name, pattern in PATTERNS.items()

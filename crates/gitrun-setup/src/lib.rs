@@ -3011,7 +3011,12 @@ pub fn repair_installed_runtime_permissions(config_path: &Path) -> Result<(), Se
     // so an unsafe settings path cannot cause a partially applied migration.
     repair_system_runtime_directory(&state_dir, desktop_uid)?;
     if settings_metadata.is_some() {
-        secure_system_settings_file(&settings_path, desktop_uid)?;
+        // Acquire and migrate the existing sidecar inode while holding its
+        // flock. Do not replace the inode: desktop writers may already have
+        // it open and must observe the ownership change after they wake.
+        let policy_lock = SettingsPolicyLock::acquire_for_migration(&settings_path, desktop_uid)
+            .map_err(|error| SetupError::Command(error.to_string()))?;
+        secure_system_settings_file_locked(&settings_path, desktop_uid, policy_lock)?;
     }
 
     // Promote the configuration only after the selected state directory and
@@ -3225,13 +3230,18 @@ pub fn secure_system_settings_file(
     path: &Path,
     desktop_uid: Option<u32>,
 ) -> Result<(), SetupError> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    // Serialize the migration's read/validation/publication transaction with
-    // normal settings saves. Otherwise a concurrent save can be overwritten
-    // by this helper's previously observed snapshot.
-    let _policy_lock = SettingsPolicyLock::acquire(path)
+    let policy_lock = SettingsPolicyLock::acquire(path)
         .map_err(|error| SetupError::Command(error.to_string()))?;
+    secure_system_settings_file_locked(path, desktop_uid, policy_lock)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn secure_system_settings_file_locked(
+    path: &Path,
+    desktop_uid: Option<u32>,
+    _policy_lock: SettingsPolicyLock,
+) -> Result<(), SetupError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let parent = path.parent().ok_or_else(|| {
         SetupError::Command("GitRun settings path has no parent directory".into())
@@ -3273,7 +3283,6 @@ pub fn secure_system_settings_file(
     }
     Ok(())
 }
-
 /// Keep the credential-bearing system configuration readable only by root.
 /// Desktop and terminal UIs access it through the persistent Control Manager.
 #[cfg(not(any(kani, verus)))]
@@ -4395,10 +4404,10 @@ mod tests {
             .find("repair_system_runtime_directory(&state_dir, desktop_uid)")
             .unwrap();
         let settings_migration = repair
-            .find("secure_system_settings_file(&settings_path, desktop_uid)")
+            .find("secure_system_settings_file_locked(&settings_path, desktop_uid, policy_lock)")
             .unwrap();
         let config_promotion = repair
-            .find("secure_system_config_file(config_path, desktop_uid)")
+            .find("secure_system_config_file_snapshot(config_path, desktop_uid, config_snapshot.as_bytes())")
             .unwrap();
 
         assert!(snapshot < parse);

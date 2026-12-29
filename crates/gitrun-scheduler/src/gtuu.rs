@@ -597,6 +597,26 @@ fn create_single_use_runner(
 }
 
 #[cfg(not(any(kani, verus)))]
+fn has_other_live_runner_capacity<'a>(
+    converting_name: &str,
+    containers: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> bool {
+    containers.into_iter().any(|(name, status)| {
+        if name == converting_name {
+            return false;
+        }
+        // Treat ambiguous states as occupied. Only containers that Docker
+        // explicitly reports as terminal are safe to ignore; this is
+        // deliberately fail-closed to prevent a recovery from exceeding the
+        // repository runner cap during a reconciliation race.
+        let status = status.trim().to_ascii_lowercase();
+        !["exited", "dead", "removing"].iter().any(|terminal| {
+            status == *terminal || status.starts_with(&format!("{terminal} "))
+        })
+    })
+}
+
+#[cfg(not(any(kani, verus)))]
 fn recover_pending_conversions(
     client: &GitHubClient,
     config: &GtuuConfig,
@@ -663,6 +683,24 @@ fn recover_pending_conversions(
                 }
             }
             None => {
+                // Reconciliation may already have restored this repository's
+                // capacity under a fresh runner name while the durable intent
+                // still refers to the removed name. Do not recreate the old
+                // name on top of that capacity: with max_runners=1 this would
+                // produce two runners. Defer recovery until the other managed
+                // container is gone; the intent remains durable and continues
+                // to reserve the conversion slot. Unknown Docker states count
+                // as occupied (fail closed).
+                let inventory = docker::managed_containers(&repo)?;
+                if has_other_live_runner_capacity(
+                    &name,
+                    inventory
+                        .iter()
+                        .map(|container| (container.name.as_str(), container.status.as_str())),
+                ) {
+                    continue;
+                }
+
                 // Docker may have removed the old container successfully while
                 // quota cleanup failed. Retry registered storage cleanup before
                 // provisioning a replacement; never reuse an unverified home.
@@ -1073,6 +1111,38 @@ mod tests {
         remove_pending_conversion(&first).unwrap();
         remove_pending_conversion(&second).unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_conversion_recovery_defers_when_reconciliation_restored_capacity() {
+        // Simulate max_runners=1: the original runner was removed during a
+        // failed conversion, then reconciliation restored capacity under a
+        // fresh name. Recovery must not recreate the original name alongside
+        // that replacement, even if the replacement is currently busy.
+        let inventory = vec![
+            ("replacement-runner", "Up 12 seconds"),
+            ("stopped-runner", "Exited (0) 2 minutes ago"),
+        ];
+        assert!(has_other_live_runner_capacity(
+            "original-runner",
+            inventory.iter().copied(),
+        ));
+        assert!(!has_other_live_runner_capacity(
+            "replacement-runner",
+            inventory.iter().copied(),
+        ));
+        assert!(!has_other_live_runner_capacity(
+            "original-runner",
+            [("stopped-runner", "Exited (0) 2 minutes ago")],
+        ));
+    }
+
+    #[test]
+    fn pending_conversion_recovery_fails_closed_on_unknown_container_status() {
+        assert!(has_other_live_runner_capacity(
+            "original-runner",
+            [("replacement-runner", "status unavailable")],
+        ));
     }
 
     #[test]

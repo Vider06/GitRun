@@ -143,9 +143,62 @@ fn config_fingerprint(config: &VmConfig) -> u64 {
     hash
 }
 
-/// Called from resolve_backend_and_image on every reconcile cycle that
-/// needs a VM-backed runner. Never blocks the caller.
+/// Starts or reuses VM resolution without blocking the ordinary reconcile caller.
 #[cfg(not(any(kani, verus)))]
+/// Resolve a VM for mandatory inventory, waiting briefly for an in-flight
+/// health check instead of returning an expired cache entry as perpetually
+/// unavailable when the scheduler poll interval exceeds the cache interval.
+/// The wait is bounded; an unfinished check remains fail-closed as Resolving.
+#[cfg(not(any(kani, verus)))]
+pub fn resolve_or_spawn_with_timeout(
+    registry: &VmResolutionRegistry,
+    state_dir: &Path,
+    vm_config: &VmConfig,
+    timeout: Duration,
+) -> VmResolutionResult {
+    let initial = resolve_or_spawn(registry, state_dir, vm_config);
+    if !matches!(initial, VmResolutionResult::Resolving) {
+        return initial;
+    }
+
+    let fingerprint = config_fingerprint(vm_config);
+    let deadline = Instant::now().checked_add(timeout).unwrap_or_else(Instant::now);
+    loop {
+        let completed = {
+            let guard = lock_registry(registry);
+            match guard.get(&vm_config.name) {
+                Some(VmResolution::Resolved {
+                    host,
+                    config_fingerprint,
+                    ..
+                }) if *config_fingerprint == fingerprint => {
+                    Some(VmResolutionResult::Ready(host.clone()))
+                }
+                Some(VmResolution::Failed {
+                    config_fingerprint,
+                    error,
+                }) if *config_fingerprint == fingerprint => {
+                    Some(VmResolutionResult::Failed(error.clone()))
+                }
+                Some(VmResolution::Resolving {
+                    config_fingerprint,
+                }) if *config_fingerprint == fingerprint => None,
+                _ => Some(VmResolutionResult::Failed(
+                    "VM resolution state changed while inventory was waiting".into(),
+                )),
+            }
+        };
+        if let Some(result) = completed {
+            return result;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return VmResolutionResult::Resolving;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
 pub fn resolve_or_spawn(
     registry: &VmResolutionRegistry,
     state_dir: &Path,

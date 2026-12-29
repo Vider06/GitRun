@@ -1149,14 +1149,28 @@ mod tests {
             ("replacement-runner", "Up 12 seconds"),
             ("stopped-runner", "Exited (0) 2 minutes ago"),
         ];
-        assert_eq!(other_live_runner_count("original-runner", inventory.iter().copied()), 1);
-        assert_eq!(other_live_runner_count("replacement-runner", inventory.iter().copied()), 0);
-        assert_eq!(other_live_runner_count("original-runner", inventory.iter().copied()), 1);
+        assert_eq!(
+            other_live_runner_count("original-runner", inventory.iter().copied()),
+            1
+        );
+        assert_eq!(
+            other_live_runner_count("replacement-runner", inventory.iter().copied()),
+            0
+        );
+        assert_eq!(
+            other_live_runner_count("original-runner", inventory.iter().copied()),
+            1
+        );
         // A single surviving runner fills max=1 but leaves capacity at max=2.
-        assert!(other_live_runner_count("original-runner", [("replacement", "Up 12 seconds")]) >= 1);
+        assert!(
+            other_live_runner_count("original-runner", [("replacement", "Up 12 seconds")]) >= 1
+        );
         assert!(other_live_runner_count("original-runner", [("replacement", "Up 12 seconds")]) < 2);
         assert_eq!(
-            other_live_runner_count("original-runner", [("stopped-runner", "Exited (0) 2 minutes ago")]),
+            other_live_runner_count(
+                "original-runner",
+                [("stopped-runner", "Exited (0) 2 minutes ago")]
+            ),
             0
         );
     }
@@ -1164,7 +1178,10 @@ mod tests {
     #[test]
     fn pending_conversion_recovery_fails_closed_on_unknown_container_status() {
         assert_eq!(
-            other_live_runner_count("original-runner", [("replacement-runner", "status unavailable")]),
+            other_live_runner_count(
+                "original-runner",
+                [("replacement-runner", "status unavailable")]
+            ),
             1
         );
     }

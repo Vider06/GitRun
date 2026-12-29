@@ -176,8 +176,8 @@ fn persist_config_as_root(config: &Config) -> Result<(), String> {
     // which correctly requires a PKEXEC_UID/SUDO_UID for interactive callers.
     if control_manager_enabled() && current_process_is_root() {
         let path = config_path_for_write()?;
-        let _config_lock = gitrun_setup::lock_system_config_updates(&path)
-            .map_err(|error| error.to_string())?;
+        let _config_lock =
+            gitrun_setup::lock_system_config_updates(&path).map_err(|error| error.to_string())?;
         gitrun_setup::update_env_file(&path, config).map_err(|error| error.to_string())?;
         gitrun_setup::secure_system_config_file(&path, None).map_err(|error| error.to_string())?;
         if let Some(parent) = path.parent() {

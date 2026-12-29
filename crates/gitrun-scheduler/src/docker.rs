@@ -2914,7 +2914,8 @@ pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
     if !matches!(host, DockerHost::Local) {
         return Ok(0);
     }
-    let output = run_checked_on(
+    const RUNNER_HOME_ROOT: &str = "/var/lib/gitrun/runner-homes";
+    let names = run_checked_on(
         host,
         &[
             "ps",
@@ -2925,17 +2926,51 @@ pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
             "{{.Names}}",
         ],
     )?;
-    let live_names: HashSet<String> = output
+    let mut live_names: HashSet<String> = names
         .lines()
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_owned)
         .collect();
-    crate::runner_home_storage::cleanup_orphans(
-        Path::new("/var/lib/gitrun/runner-homes"),
-        &live_names,
-    )
-    .map_err(DockerError::Command)
+
+    // GTUU may rename a replacement container after provisioning its quota
+    // home. The home directory keeps the original name, so container names
+    // alone are not a stable storage identity. Preserve every managed home
+    // referenced by a live container's actual bind mounts.
+    let ids = run_checked_on(
+        host,
+        &[
+            "ps",
+            "-a",
+            "--filter",
+            "label=gitrun.runner=true",
+            "--format",
+            "{{.ID}}",
+        ],
+    )?;
+    let root = Path::new(RUNNER_HOME_ROOT);
+    for id in ids.lines().map(str::trim).filter(|id| !id.is_empty()) {
+        let sources = run_checked_on(
+            host,
+            &[
+                "inspect",
+                "--format",
+                "{{range .Mounts}}{{println .Source}}{{end}}",
+                id,
+            ],
+        )?;
+        for source in sources.lines().map(str::trim).filter(|source| !source.is_empty()) {
+            let path = Path::new(source);
+            if path.parent() == Some(root) {
+                if let Some(home_name) = path.file_name().and_then(|value| value.to_str()) {
+                    live_names.insert(home_name.to_owned());
+                }
+            }
+        }
+    }
+
+    crate::runner_home_storage::cleanup_orphans(root, &live_names)
+        .map_err(DockerError::Command)
 }
 
 /// Verifies that a Docker daemon is reachable and reports a minimal

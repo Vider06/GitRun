@@ -2527,7 +2527,7 @@ fn seed_quota_runner_home(host: &DockerHost, image_id: &str, destination: &Path)
         .to_str()
         .ok_or_else(|| DockerError::Command("runner-home path is not valid UTF-8".into()))?;
     let source = format!("{seed_container}:/home/runner/actions-runner/.");
-    let copy_result = run_checked_on(host, &["cp", &source, destination_text]);
+    let copy_result = run_checked_on(host, &["cp", "-a", &source, destination_text]);
     let remove_result = run_checked_on(host, &["rm", &seed_container]);
     if let Err(copy_error) = copy_result {
         return match remove_result {

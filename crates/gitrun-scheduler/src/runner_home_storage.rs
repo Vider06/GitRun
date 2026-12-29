@@ -693,10 +693,82 @@ fn read_registry(path: &Path) -> Result<String, String> {
     }
 }
 
+fn write_registry_atomically(path: &Path, contents: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("registry path has no parent: {}", path.display()))?;
+    let existing = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.nlink() != 1 {
+                return Err(format!(
+                    "registry {} must be a regular, single-link, non-symlink file",
+                    path.display()
+                ));
+            }
+            Some(metadata)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("inspect {}: {error}", path.display())),
+    };
+    let mode = existing
+        .as_ref()
+        .map(|metadata| metadata.permissions().mode() & 0o777)
+        .unwrap_or(0o644);
+    let uid = existing
+        .as_ref()
+        .map(|metadata| metadata.uid())
+        .unwrap_or_else(|| unsafe { libc::geteuid() });
+    let gid = existing
+        .as_ref()
+        .map(|metadata| metadata.gid())
+        .unwrap_or_else(|| unsafe { libc::getegid() });
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = parent.join(format!(
+        ".{}.{}-{nonce}.tmp",
+        path.file_name().and_then(|name| name.to_str()).unwrap_or("registry"),
+        std::process::id()
+    ));
+
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(mode);
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| format!("create registry temporary file: {error}"))?;
+        if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
+            return Err(format!(
+                "preserve registry ownership: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(|error| format!("set registry permissions: {error}"))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|error| format!("write registry temporary file: {error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("sync registry temporary file: {error}"))?;
+        std::fs::rename(&temporary, path)
+            .map_err(|error| format!("publish registry {}: {error}", path.display()))?;
+        std::fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| format!("sync registry directory: {error}"))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 fn append_registry(path: &Path, line: &str) -> Result<(), String> {
     with_registry_lock(|| {
-        use std::io::Write;
-
         let contents = read_registry(path)?;
         let key = line.split_once(':').map(|(key, _)| key).unwrap_or(line);
         if let Some(existing) = contents
@@ -719,13 +791,12 @@ fn append_registry(path: &Path, line: &str) -> Result<(), String> {
             return Err(format!("XFS project registry value collision for {value}"));
         }
 
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|error| format!("open {}: {error}", path.display()))?;
-        writeln!(file, "{line}").map_err(|error| format!("update {}: {error}", path.display()))?;
-        file.sync_all().map_err(|error| error.to_string())
+        let updated = if contents.is_empty() {
+            format!("{line}\n")
+        } else {
+            format!("{}\n{line}\n", contents.trim_end_matches('\n'))
+        };
+        write_registry_atomically(path, &updated)
     })
 }
 
@@ -740,15 +811,12 @@ fn remove_registry_entry(path: &Path, prefix: &str) -> Result<(), String> {
             .filter(|line| !line.starts_with(prefix))
             .collect::<Vec<_>>()
             .join("\n");
-        std::fs::write(
-            path,
-            if filtered.is_empty() {
-                String::new()
-            } else {
-                format!("{filtered}\n")
-            },
-        )
-        .map_err(|error| format!("update {}: {error}", path.display()))
+        let updated = if filtered.is_empty() {
+            String::new()
+        } else {
+            format!("{filtered}\n")
+        };
+        write_registry_atomically(path, &updated)
     })
 }
 

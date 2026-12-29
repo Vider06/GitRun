@@ -609,10 +609,12 @@ fn has_other_live_runner_capacity<'a>(
         // explicitly reports as terminal are safe to ignore; this is
         // deliberately fail-closed to prevent a recovery from exceeding the
         // repository runner cap during a reconciliation race.
-        let status = status.trim().to_ascii_lowercase();
-        !["exited", "dead", "removing"].iter().any(|terminal| {
-            status == *terminal || status.starts_with(&format!("{terminal} "))
-        })
+        let state = status
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        !matches!(state.as_str(), "exited" | "dead" | "removing")
     })
 }
 

@@ -655,6 +655,7 @@ fn with_registry_lock<T>(operation: impl FnOnce() -> Result<T, String>) -> Resul
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         if let Some(parent) = registry_lock_path().parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -664,13 +665,27 @@ fn with_registry_lock<T>(operation: impl FnOnce() -> Result<T, String>) -> Resul
             .truncate(false)
             .read(true)
             .write(true)
+            .mode(0o600)
             .open(registry_lock_path())
             .map_err(|error| error.to_string())?;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(format!(
-                "lock XFS registry: {}",
-                std::io::Error::last_os_error()
-            ));
+        let metadata = lock.metadata().map_err(|error| error.to_string())?;
+        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err("XFS registry lock sidecar must be a private regular file (mode 0600)".into());
+        }
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let result = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if result == 0 {
+                break;
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::WouldBlock
+                || std::time::Instant::now() >= deadline
+            {
+                return Err(format!("lock XFS registry within 10 seconds: {error}"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
         }
 
         let result = operation();

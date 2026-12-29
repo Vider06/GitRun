@@ -3585,9 +3585,9 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
             // both budgets before allocating the next result vector.
             let next_count = expanded.len().checked_mul(options.len());
             let removed_bytes = placeholders.iter().map(String::len).sum::<usize>();
-            let option_bytes = options.iter().try_fold(0usize, |total, option| {
-                total.checked_add(option.len())
-            });
+            let option_bytes = options
+                .iter()
+                .try_fold(0usize, |total, option| total.checked_add(option.len()));
             let Some(next_count) = next_count.filter(|count| *count <= MAX_MATRIX_EXPANSIONS)
             else {
                 return Vec::new();
@@ -4168,7 +4168,13 @@ pub fn run_gtuu_with_options(
     force_replace: bool,
     check_only: bool,
 ) -> Result<u32, Box<dyn std::error::Error>> {
-    run_gtuu_with_options_mode(repository_filter, force_rebuild, force_replace, check_only, false)
+    run_gtuu_with_options_mode(
+        repository_filter,
+        force_rebuild,
+        force_replace,
+        check_only,
+        false,
+    )
 }
 
 #[cfg(not(any(kani, verus)))]

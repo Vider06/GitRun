@@ -741,19 +741,24 @@ fn managed_disk_file_stem(config: &VmConfig) -> String {
     // Leave ample room for the base-image digest, extension, and the
     // ".gitrun.json" identity-record suffix on 255-byte component filesystems.
     let bounded_name = if safe_name.len() > 80 {
-        format!("{}-{:016x}", safe_name.chars().take(48).collect::<String>(), stable_hash(&config.name))
+        format!(
+            "{}-{:016x}",
+            safe_name.chars().take(48).collect::<String>(),
+            stable_hash(&config.name)
+        )
     } else {
         safe_name
     };
-    format!("{bounded_name}-{:016x}", stable_hash(&config.base_disk_image))
+    format!(
+        "{bounded_name}-{:016x}",
+        stable_hash(&config.base_disk_image)
+    )
 }
 
 #[cfg(all(test, not(any(kani, verus)), unix))]
 fn managed_disk_path_at(config: &VmConfig, extension: &str, home: &Path) -> Result<PathBuf> {
-    Ok(managed_disk_directory_at(home)?.join(format!(
-        "{}.{extension}",
-        managed_disk_file_stem(config)
-    )))
+    Ok(managed_disk_directory_at(home)?
+        .join(format!("{}.{extension}", managed_disk_file_stem(config))))
 }
 
 #[cfg(all(not(any(kani, verus)), not(unix)))]
@@ -765,10 +770,7 @@ fn managed_disk_directory() -> Result<PathBuf> {
 
 #[cfg(not(any(kani, verus)))]
 fn managed_disk_path(config: &VmConfig, extension: &str) -> Result<PathBuf> {
-    Ok(managed_disk_directory()?.join(format!(
-        "{}.{extension}",
-        managed_disk_file_stem(config)
-    )))
+    Ok(managed_disk_directory()?.join(format!("{}.{extension}", managed_disk_file_stem(config))))
 }
 
 #[cfg(not(any(kani, verus)))]

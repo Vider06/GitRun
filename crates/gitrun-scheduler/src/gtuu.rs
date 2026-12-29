@@ -726,10 +726,13 @@ pub fn recover_pending_conversions(
                     .filter(|runner| {
                         runner.name != name
                             && (runner.is_online() || runner.busy)
-                            && !inventory.iter().any(|container| container.name == runner.name)
-                            && runner.labels.iter().any(|label| {
-                                label.name == "gitrun" || label.name == "gitrun-ci"
-                            })
+                            && !inventory
+                                .iter()
+                                .any(|container| container.name == runner.name)
+                            && runner
+                                .labels
+                                .iter()
+                                .any(|label| label.name == "gitrun" || label.name == "gitrun-ci")
                     })
                     .count()
                     .min(u32::MAX as usize) as u32;
@@ -1184,17 +1187,20 @@ mod tests {
         );
         assert!(other_live_runner_count("original-runner", [("replacement", "Up 12 seconds")]) < 2);
         assert_eq!(
-            other_live_runner_count(
-                "original-runner",
-                [("stopped-runner", "exited")]
-            ),
+            other_live_runner_count("original-runner", [("stopped-runner", "exited")]),
             0
         );
     }
 
     #[test]
     fn pending_conversion_occupancy_matches_planner_for_non_exited_states() {
-        for status in ["dead", "removing", "paused", "created", "status unavailable"] {
+        for status in [
+            "dead",
+            "removing",
+            "paused",
+            "created",
+            "status unavailable",
+        ] {
             assert_eq!(
                 other_live_runner_count("old-runner", [("other-runner", status)]),
                 1,

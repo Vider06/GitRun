@@ -6478,7 +6478,10 @@ mod package_operation_dispatch_tests {
         for package in ["ImageMagick", "NetworkManager", "SDL2-devel"] {
             let mut valid = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
             valid.arguments.insert("package".into(), package.into());
-            assert!(package_operation_arguments(&valid).is_ok(), "rejected RPM identifier {package}");
+            assert!(
+                package_operation_arguments(&valid).is_ok(),
+                "rejected RPM identifier {package}"
+            );
         }
         let mut valid = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
         valid.arguments.insert("package".into(), "libcurl4".into());

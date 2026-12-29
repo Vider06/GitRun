@@ -582,9 +582,9 @@ fn cleanup_missing_xfs_projects(
     live_names: &HashSet<String>,
     only_name: Option<&str>,
 ) -> Result<usize, String> {
-    ensure_private_xfs_registries(&root)?;
-    let projects = projects_registry_path(&root);
-    let project_ids = projid_registry_path(&root);
+    ensure_private_xfs_registries(root)?;
+    let projects = projects_registry_path(root);
+    let project_ids = projid_registry_path(root);
     let contents = read_registry(&projects)?;
     let project_ids_contents = read_registry(&project_ids)?;
     let mut cleaned = 0usize;

@@ -72,6 +72,7 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
     let target = target_triple_for_gitrun()?;
     let image_update = match gitrun_updater::resolve_policy_runner_image_for_target(
         &repository,
+        &current_version,
         update_policy_from_choice(image_policy.policy),
         &target,
     ) {

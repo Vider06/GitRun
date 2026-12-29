@@ -3584,7 +3584,7 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
             let Some((key, value)) = line.split_once(':') else {
                 continue;
             };
-            let key = key.trim().trim_matches(['\'', '"']);
+            let key = key.trim().trim_matches(|ch| ch == '\'' || ch == '"');
             let value = value.trim();
             if *indent == job_indent + 2 && key == "name" {
                 display_name = Some(unquote(value));

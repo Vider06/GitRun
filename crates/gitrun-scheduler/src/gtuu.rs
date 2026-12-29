@@ -509,6 +509,15 @@ fn load_pending_conversions(state_dir: &Path) -> Result<Vec<(PathBuf, String, St
 }
 
 #[cfg(not(any(kani, verus)))]
+pub fn pending_conversion_count(state_dir: &Path, repo: &str) -> Result<u32> {
+    let count = load_pending_conversions(state_dir)?
+        .iter()
+        .filter(|(_, pending_repo, _)| pending_repo.eq_ignore_ascii_case(repo))
+        .count();
+    Ok(count.min(u32::MAX as usize) as u32)
+}
+
+#[cfg(not(any(kani, verus)))]
 fn valid_pending_repository(repo: &str) -> bool {
     let Some((owner, name)) = repo.split_once('/') else {
         return false;
@@ -1047,6 +1056,26 @@ fn wait_for_online(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_conversion_count_is_scoped_to_repository() {
+        let dir = std::env::temp_dir().join(format!(
+            "gitrun-gtuu-pending-count-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let first = persist_pending_conversion(&dir, "owner/one", "runner-one").unwrap();
+        let second = persist_pending_conversion(&dir, "owner/two", "runner-two").unwrap();
+
+        assert_eq!(pending_conversion_count(&dir, "owner/one").unwrap(), 1);
+        assert_eq!(pending_conversion_count(&dir, "OWNER/TWO").unwrap(), 1);
+        assert_eq!(pending_conversion_count(&dir, "owner/three").unwrap(), 0);
+
+        remove_pending_conversion(&first).unwrap();
+        remove_pending_conversion(&second).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn lock_prevents_concurrent_acquire() {

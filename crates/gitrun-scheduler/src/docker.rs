@@ -2097,7 +2097,8 @@ pub struct RunnerSpec<'a> {
     /// Size string (e.g. "8g") enforced by the runner-home tmpfs mount.
     pub runner_home_size: &'a str,
     /// Runner-home storage backend. `Tmpfs` uses the container memory limit;
-    /// XFS uses a project hard quota and Btrfs uses a per-runner qgroup limit.
+    /// XFS uses a project hard quota. Btrfs qgroup-backed runner homes are
+    /// currently rejected until Btrfs subvolume-create ioctls are confined.
     /// Unbounded Docker named volumes are rejected.
     pub home_backend: RunnerHomeBackend,
     /// Whether the Linux container root filesystem is mounted read-only.
@@ -4057,7 +4058,6 @@ mod tests {
         let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
             .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
         assert!(error.to_string().contains("seccomp rule blocking Btrfs subvolume-create ioctls"));
-
 
         let mut args = Vec::new();
         append_runner_home_capability_args(&mut args, RunnerHomeBackend::Btrfs);

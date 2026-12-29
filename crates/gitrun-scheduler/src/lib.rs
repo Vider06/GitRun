@@ -2350,11 +2350,19 @@ fn execute(
                             .collect::<Vec<_>>()
                     })
                     .filter(|labels| !labels.is_empty());
+            let prior_dispatch_labels = persisted_labels
+                .as_ref()
+                .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                .cloned()
+                .or_else(|| {
+                    registered_labels
+                        .as_ref()
+                        .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                        .cloned()
+                });
             let prior_runner_labels = persisted_labels.or(registered_labels);
             let job_labels = if let Some(family_labels) = route_labels {
-                let recovered = prior_runner_labels
-                    .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
-                    .unwrap_or(family_labels);
+                let recovered = prior_dispatch_labels.unwrap_or(family_labels);
                 let recovered_family = explicit_workload_routing_id(&recovered)?;
                 if recovered_family.as_deref()
                     != prior.and_then(|container| container.workload_routing_id.as_deref())

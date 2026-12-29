@@ -330,7 +330,7 @@ impl Config {
         {
             use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
             options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
-            let mut file = options.open(path)?;
+            let file = options.open(path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() || metadata.nlink() != 1 {
                 return Err(ConfigError::Invalid(
@@ -350,7 +350,7 @@ impl Config {
         }
         #[cfg(not(unix))]
         {
-            let mut file = options.open(path)?;
+            let file = options.open(path)?;
             if !file.metadata()?.is_file() {
                 return Err(ConfigError::Invalid(
                     "configuration path must be a regular file".into(),

@@ -111,13 +111,132 @@ impl SettingsPolicyLock {
             if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) } != 0 {
                 return Err(SettingsError::Io(io::Error::last_os_error()));
             }
+            // A process may have opened the legacy inode and passed the
+            // pre-lock owner check before a root migration changed its owner.
+            // Revalidate after acquiring flock so queued legacy writers fail
+            // closed instead of writing through a retired desktop-owned lock.
+            let locked_metadata = file.metadata()?;
+            if !locked_metadata.is_file()
+                || locked_metadata.nlink() != 1
+                || locked_metadata.uid() != unsafe { libc::geteuid() }
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "GitRun settings lock ownership changed while waiting for the lock",
+                )));
+            }
             Ok(Self { file: Some(file) })
         }
 
         #[cfg(not(unix))]
         {
-            let _ = path;
-            Ok(Self { file: None })
+            let _ = expected_legacy_uid;
+            Self::acquire(path)
+        }
+    }
+
+    /// Acquire the settings sidecar during privileged runtime migration.
+    ///
+    /// The legacy lock inode is locked before its ownership is changed in
+    /// place. Keeping the inode stable preserves flock exclusion for processes
+    /// that already opened it; the post-flock owner check in acquire() makes
+    /// any queued desktop writer reject the now root-owned inode.
+    pub fn acquire_for_migration(
+        path: impl AsRef<Path>,
+        expected_legacy_uid: Option<u32>,
+    ) -> Result<Self, SettingsError> {
+        let Some(expected_uid) = expected_legacy_uid else {
+            return Self::acquire(path);
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+            if unsafe { libc::geteuid() } != 0 {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "legacy settings lock migration requires root",
+                )));
+            }
+            let path = path.as_ref();
+            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+                .ok_or_else(|| SettingsError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "GitRun settings path must have a parent directory",
+                )))?;
+            let parent_metadata = fs::symlink_metadata(parent)?;
+            if !parent_metadata.is_dir()
+                || parent_metadata.uid() != 0
+                || parent_metadata.permissions().mode() & 0o022 != 0
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "GitRun settings directory must be root-owned and not group/world writable",
+                )));
+            }
+            let file_name = path.file_name().ok_or_else(|| SettingsError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "GitRun settings path must name a file",
+            )))?;
+            let lock_path = path.with_file_name(format!("{}.lock", file_name.to_string_lossy()));
+            let mut options = fs::OpenOptions::new();
+            options.read(true).write(true).create(true).mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+            let file = options.open(&lock_path)?;
+            let before = file.metadata()?;
+            if !before.is_file()
+                || before.nlink() != 1
+                || (before.uid() != 0 && before.uid() != expected_uid)
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "legacy GitRun settings lock is not a trusted single-link regular file",
+                )));
+            }
+            let fd = file.as_raw_fd();
+            if unsafe { libc::flock(fd, libc::LOCK_EX) } != 0 {
+                return Err(SettingsError::Io(io::Error::last_os_error()));
+            }
+            let locked = file.metadata()?;
+            if !locked.is_file()
+                || locked.nlink() != 1
+                || (locked.uid() != 0 && locked.uid() != expected_uid)
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "legacy GitRun settings lock changed identity while waiting",
+                )));
+            }
+            if locked.uid() == expected_uid {
+                if unsafe { libc::fchown(fd, 0, 0) } != 0 {
+                    return Err(SettingsError::Io(io::Error::last_os_error()));
+                }
+            }
+            if unsafe { libc::fchmod(fd, 0o600) } != 0 {
+                return Err(SettingsError::Io(io::Error::last_os_error()));
+            }
+            file.sync_all()?;
+            let after = file.metadata()?;
+            if !after.is_file()
+                || after.nlink() != 1
+                || after.uid() != 0
+                || after.gid() != 0
+                || after.permissions().mode() & 0o777 != 0o600
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "migrated GitRun settings lock failed ownership/permission verification",
+                )));
+            }
+            Ok(Self { file: Some(file) })
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = expected_uid;
+            Self::acquire(path)
         }
     }
 }

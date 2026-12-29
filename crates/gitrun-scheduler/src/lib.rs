@@ -4165,6 +4165,22 @@ pub fn run_gtuu_with_options(
     force_replace: bool,
     check_only: bool,
 ) -> Result<u32, Box<dyn std::error::Error>> {
+    run_gtuu_with_options_mode(repository_filter, force_rebuild, force_replace, check_only, false)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn run_gtuu_recovery_once() -> Result<u32, Box<dyn std::error::Error>> {
+    run_gtuu_with_options_mode(None, false, false, false, true)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn run_gtuu_with_options_mode(
+    repository_filter: Option<&str>,
+    force_rebuild: bool,
+    force_replace: bool,
+    check_only: bool,
+    recovery_only: bool,
+) -> Result<u32, Box<dyn std::error::Error>> {
     let config = load_config()?;
     if let Some(repo) = repository_filter {
         if !config
@@ -4235,6 +4251,16 @@ pub fn run_gtuu_with_options(
         docker_socket_enabled_for_repo: &socket_enabled_for_repo,
         single_use_for_mounts_for_repo: &single_use_for_mounts_for_repo,
     };
+    if recovery_only {
+        let image_id = docker::image_id(&config.runner_image)?;
+        let client = build_github_client(&config)?;
+        return Ok(gtuu::recover_pending_conversions(
+            &client,
+            &gtuu_config,
+            repository_filter,
+            &image_id,
+        )?);
+    }
     if check_only {
         let report = gtuu::check_permanent_containers(&gtuu_config, repository_filter)?;
         let mut issues = 0u32;
@@ -4285,6 +4311,30 @@ fn spawn_gtuu_thread(_config: &Config, stopping: &Arc<AtomicBool>) -> std::io::R
                         continue;
                     }
                 };
+                // Durable conversion intents outlive a failed GTUU run.
+                // Retry them on the scheduler's regular poll cadence instead
+                // of waiting for the next daily image-update window.
+                match gtuu::has_pending_conversions(Path::new(&config.state_dir)) {
+                    Ok(true) => match GtuuLock::acquire(&PathBuf::from(&config.state_dir)) {
+                        Ok(_lock) => match run_gtuu_recovery_once() {
+                            Ok(count) if count > 0 => println!(
+                                "gitrun-autoscaler: recovered {count} pending permanent runner conversion(s)"
+                            ),
+                            Ok(_) => {}
+                            Err(error) => eprintln!(
+                                "gitrun-autoscaler: pending GTUU conversion recovery deferred: {error}"
+                            ),
+                        },
+                        Err(error) => eprintln!(
+                            "gitrun-autoscaler: pending GTUU conversion recovery skipped: {error}"
+                        ),
+                    },
+                    Ok(false) => {}
+                    Err(error) => eprintln!(
+                        "gitrun-autoscaler: pending GTUU conversion inventory unavailable: {error}"
+                    ),
+                }
+
                 let now = chrono_like_now(config.gtuu_schedule_timezone == "local");
                 let scheduled_time = config.container_update_time.clone();
                 if config.auto_container_update

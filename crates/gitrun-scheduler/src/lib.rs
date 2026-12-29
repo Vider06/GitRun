@@ -3527,7 +3527,32 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
         template: &str,
         values: &std::collections::HashMap<String, Vec<String>>,
     ) -> Vec<String> {
+        const MAX_MATRIX_EXPANSIONS: usize = 256;
+        const MAX_MATRIX_EXPANSION_BYTES: usize = 64 * 1024;
+
+        fn placeholders_for(template: &str, variable: &str) -> Vec<String> {
+            let mut placeholders = Vec::new();
+            let mut cursor = 0;
+            while let Some(relative) = template[cursor..].find("${{") {
+                let start = cursor + relative;
+                let Some(end_relative) = template[start + 3..].find("}}") else {
+                    break;
+                };
+                let end = start + 3 + end_relative + 2;
+                let expression = template[start + 3..end - 2].trim();
+                if expression
+                    .strip_prefix("matrix.")
+                    .is_some_and(|name| name.trim() == variable)
+                {
+                    placeholders.push(template[start..end].to_owned());
+                }
+                cursor = end;
+            }
+            placeholders
+        }
+
         let mut expanded = vec![template.to_owned()];
+        let mut processed = std::collections::HashSet::new();
         let mut cursor = 0;
         while let Some(start_rel) = template[cursor..].find("${{") {
             let start = cursor + start_rel;
@@ -3536,24 +3561,74 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
             };
             let end = start + 3 + end_rel;
             let expression = template[start + 3..end].trim();
-            let Some(variable) = expression.strip_prefix("matrix.") else {
+            let Some(variable) = expression.strip_prefix("matrix.").map(str::trim) else {
                 cursor = end + 2;
                 continue;
             };
-            let Some(options) = values.get(variable.trim()) else {
+            if !processed.insert(variable.to_owned()) {
+                cursor = end + 2;
+                continue;
+            }
+            let Some(options) = values.get(variable) else {
                 cursor = end + 2;
                 continue;
             };
-            let placeholder = &template[start..end + 2];
-            expanded = expanded
-                .into_iter()
-                .flat_map(|prefix| {
-                    options
-                        .iter()
-                        .map(move |option| prefix.replacen(placeholder, option, 1))
-                })
-                .collect();
-            cursor = start + 1;
+            let placeholders = placeholders_for(template, variable);
+            if placeholders.is_empty() || options.is_empty() {
+                cursor = end + 2;
+                continue;
+            }
+
+            // Repeated references to one matrix dimension share one value;
+            // only distinct dimensions multiply the expansion count. Check
+            // both budgets before allocating the next result vector.
+            let next_count = expanded.len().checked_mul(options.len());
+            let removed_bytes = placeholders.iter().map(String::len).sum::<usize>();
+            let option_bytes = options.iter().try_fold(0usize, |total, option| {
+                total.checked_add(option.len())
+            });
+            let Some(next_count) = next_count.filter(|count| *count <= MAX_MATRIX_EXPANSIONS)
+            else {
+                return Vec::new();
+            };
+            let Some(option_bytes) = option_bytes else {
+                return Vec::new();
+            };
+            let mut next_bytes = 0usize;
+            for prefix in &expanded {
+                let Some(base_len) = prefix.len().checked_sub(removed_bytes) else {
+                    return Vec::new();
+                };
+                let Some(replacement_bytes) = placeholders.len().checked_mul(option_bytes) else {
+                    return Vec::new();
+                };
+                let Some(per_prefix) = base_len
+                    .checked_mul(options.len())
+                    .and_then(|base| base.checked_add(replacement_bytes))
+                else {
+                    return Vec::new();
+                };
+                let Some(total) = next_bytes.checked_add(per_prefix) else {
+                    return Vec::new();
+                };
+                next_bytes = total;
+            }
+            if next_bytes > MAX_MATRIX_EXPANSION_BYTES {
+                return Vec::new();
+            }
+
+            let mut next = Vec::with_capacity(next_count);
+            for prefix in &expanded {
+                for option in options {
+                    let mut candidate = prefix.clone();
+                    for placeholder in &placeholders {
+                        candidate = candidate.replace(placeholder, option);
+                    }
+                    next.push(candidate);
+                }
+            }
+            expanded = next;
+            cursor = end + 2;
         }
         expanded
     }

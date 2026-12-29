@@ -2324,44 +2324,53 @@ fn execute(
             // selectors used by Logic Containers, so recreation resolves the
             // same specialized backend/image instead of silently using the
             // generic local default.
-            let prior_runner_labels = if route_labels.is_none() {
-                let registered_labels = client
-                    .list_runners(repo)?
-                    .into_iter()
-                    .find(|runner| runner.name == *name)
-                    .map(|runner| {
-                        runner
-                            .labels
-                            .into_iter()
-                            .map(|label| label.name)
+            let registered_labels = client
+                .list_runners(repo)?
+                .into_iter()
+                .find(|runner| runner.name == *name)
+                .map(|runner| {
+                    runner
+                        .labels
+                        .into_iter()
+                        .map(|label| label.name)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|labels| !labels.is_empty());
+            // The immutable runner_labels Docker label preserves the full
+            // dispatch identity, including its one-use route label, after a
+            // GitHub registration disappears.
+            let persisted_labels =
+                docker::container_label_on(backend, expected_id, "gitrun.runner_labels")?
+                    .map(|labels| {
+                        labels
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|label| !label.is_empty())
+                            .map(str::to_owned)
                             .collect::<Vec<_>>()
                     })
                     .filter(|labels| !labels.is_empty());
-                // GitHub may have already lost the registration that caused
-                // this orphan-recovery action. The immutable Docker config
-                // label is written at container creation and survives that
-                // registration loss, so it remains the authoritative
-                // selection snapshot for this exact container ID.
-                let persisted_labels =
-                    docker::container_label_on(backend, expected_id, "gitrun.runner_labels")?
-                        .map(|labels| {
-                            labels
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|label| !label.is_empty())
-                                .map(str::to_owned)
-                                .collect::<Vec<_>>()
-                        })
-                        .filter(|labels| !labels.is_empty());
-                registered_labels.or(persisted_labels).ok_or_else(|| {
+            let prior_runner_labels = registered_labels.or(persisted_labels);
+            let job_labels = if let Some(family_labels) = route_labels {
+                let recovered = prior_runner_labels
+                    .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                    .unwrap_or(family_labels);
+                let recovered_family = explicit_workload_routing_id(&recovered)?;
+                if recovered_family.as_deref()
+                    != prior.and_then(|container| container.workload_routing_id.as_deref())
+                {
+                    return Err(std::io::Error::other(
+                        "orphaned dispatch runner labels do not match its persisted workload identity",
+                    ).into());
+                }
+                recovered
+            } else {
+                prior_runner_labels.ok_or_else(|| {
                     std::io::Error::other(format!(
                         "cannot recover selection labels for orphaned runner {name}; refusing to replace its specialized backend/image with a generic runner"
                     ))
                 })?
-            } else {
-                Vec::new()
             };
-            let job_labels = route_labels.unwrap_or(prior_runner_labels);
             let prior_container = prior.ok_or_else(|| {
                 std::io::Error::other("orphaned runner disappeared from the inventory snapshot")
             })?;

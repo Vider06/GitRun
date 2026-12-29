@@ -485,14 +485,18 @@ fn update_one(
         if runner.is_some_and(|runner| runner.busy) {
             return Ok(UpdateOutcome::Busy);
         }
+        // Complete every fallible credential/policy lookup before removing
+        // the only inventory entry GTUU can use to retry this conversion.
+        // A temporary GitHub outage or Vault error must leave the reusable
+        // runner intact for the next reconciliation.
+        let registration_token = client.registration_token(repo)?;
+        let secret_env = (config.secret_env_for_repo)(repo).map_err(GtuuError::Vault)?;
+        let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(repo);
+
         if let Some(runner) = runner {
             client.delete_runner(repo, runner.id)?;
         }
         docker::remove_container(name)?;
-
-        let registration_token = client.registration_token(repo)?;
-        let secret_env = (config.secret_env_for_repo)(repo).map_err(GtuuError::Vault)?;
-        let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(repo);
         docker::create_runner(&crate::docker::RunnerSpec {
             name,
             repo,

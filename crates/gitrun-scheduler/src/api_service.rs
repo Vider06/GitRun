@@ -6458,6 +6458,8 @@ mod package_operation_dispatch_tests {
         assert!(PACKAGE_MANAGER_SCRIPT.contains("--only-upgrade"));
         assert!(PACKAGE_MANAGER_SCRIPT.contains("dnf upgrade -y"));
         assert!(PACKAGE_MANAGER_SCRIPT.contains("pacman -R --noconfirm"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("pacman -Q -- \"$2\""));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("refusing to install it during update"));
         assert!(PACKAGE_MANAGER_SCRIPT.contains("unsupported package operation"));
     }
 }

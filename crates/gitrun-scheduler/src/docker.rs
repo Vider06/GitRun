@@ -1372,7 +1372,7 @@ pub fn container_image_on(host: &DockerHost, container_id: &str) -> Result<Strin
 }
 
 #[cfg(not(any(kani, verus)))]
-fn container_label_on(host: &DockerHost, name: &str, label: &str) -> Result<Option<String>> {
+pub fn container_label_on(host: &DockerHost, name: &str, label: &str) -> Result<Option<String>> {
     let format = container_label_format(label);
     let output = run_on(host, &["inspect", "-f", &format, name])?;
     if !output.status.success() {
@@ -2495,6 +2495,8 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         "gitrun.runner=true".into(),
         "--label".into(),
         format!("gitrun.repo={}", spec.repo),
+        "--label".into(),
+        format!("gitrun.runner_labels={labels}"),
         "--label".into(),
         "gitrun.managed=true".into(),
         "--label".into(),

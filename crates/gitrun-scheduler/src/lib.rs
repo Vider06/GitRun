@@ -2325,27 +2325,42 @@ fn execute(
             // same specialized backend/image instead of silently using the
             // generic local default.
             let prior_runner_labels = if route_labels.is_none() {
-                let runner = client
+                let registered_labels = client
                     .list_runners(repo)?
                     .into_iter()
                     .find(|runner| runner.name == *name)
-                    .ok_or_else(|| {
-                        std::io::Error::other(format!(
-                            "cannot recover the registered labels for orphaned runner {name}; refusing to replace its specialized backend/image with a generic runner"
-                        ))
-                    })?;
-                let labels = runner
-                    .labels
-                    .into_iter()
-                    .map(|label| label.name)
-                    .collect::<Vec<_>>();
-                if labels.is_empty() {
-                    return Err(std::io::Error::other(format!(
-                        "orphaned runner {name} has no registered selection labels; refusing unsafe generic recreation"
+                    .map(|runner| {
+                        runner
+                            .labels
+                            .into_iter()
+                            .map(|label| label.name)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|labels| !labels.is_empty());
+                // GitHub may have already lost the registration that caused
+                // this orphan-recovery action. The immutable Docker config
+                // label is written at container creation and survives that
+                // registration loss, so it remains the authoritative
+                // selection snapshot for this exact container ID.
+                let persisted_labels = docker::container_label_on(
+                    backend,
+                    expected_id,
+                    "gitrun.runner_labels",
+                )?
+                .map(|labels| {
+                    labels
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|labels| !labels.is_empty());
+                registered_labels.or(persisted_labels).ok_or_else(|| {
+                    std::io::Error::other(format!(
+                        "cannot recover selection labels for orphaned runner {name}; refusing to replace its specialized backend/image with a generic runner"
                     ))
-                    .into());
-                }
-                labels
+                })?
             } else {
                 Vec::new()
             };

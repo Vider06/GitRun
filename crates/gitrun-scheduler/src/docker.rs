@@ -2982,8 +2982,7 @@ pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
         add_mounted_runner_home_names(root, &sources, &mut live_names);
     }
 
-    crate::runner_home_storage::cleanup_orphans(root, &live_names)
-        .map_err(DockerError::Command)
+    crate::runner_home_storage::cleanup_orphans(root, &live_names).map_err(DockerError::Command)
 }
 
 /// Verifies that a Docker daemon is reachable and reports a minimal

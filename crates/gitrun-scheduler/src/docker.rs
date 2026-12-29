@@ -1884,7 +1884,7 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
         &[
             "inspect",
             "--format",
-            "{{range .Mounts}}{{if eq .Destination \"/home/runner/actions-runner\"}}{{println .Source}}{{end}}{{end}}",
+            "{{range .Mounts}}{{if and (eq .Type \"bind\") (eq .Destination \"/home/runner/actions-runner\")}}{{println .Source}}{{end}}{{end}}",
             name_or_id,
         ],
     ) {

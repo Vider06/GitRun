@@ -136,12 +136,12 @@ jobs:
           fi
           install_dir="$RUNNER_TEMP/taplo-bin"
           mkdir -p "$install_dir"
-          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \\
-            "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz" \\
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz" \
             | gzip --decompress --stdout > "$install_dir/taplo"
           chmod 0755 "$install_dir/taplo"
           version="$("$install_dir/taplo" --version)"
-          printf '%s\\n' "$version"
+          printf '%s\n' "$version"
           if [[ "$version" != *"0.10.0"* ]]; then
             echo "Expected Taplo 0.10.0, got: $version" >&2
             exit 1

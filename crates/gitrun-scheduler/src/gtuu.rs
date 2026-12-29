@@ -630,6 +630,20 @@ fn other_live_runner_count<'a>(
 }
 
 #[cfg(not(any(kani, verus)))]
+fn nonlocal_managed_runner_count<'a>(
+    converting_name: &str,
+    runners: impl IntoIterator<Item = (&'a str, bool, bool, bool)>,
+) -> u32 {
+    runners
+        .into_iter()
+        .filter(|(name, active, represented_by_local_container, managed)| {
+            *name != converting_name && *active && !*represented_by_local_container && *managed
+        })
+        .count()
+        .min(u32::MAX as usize) as u32
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn has_pending_conversions(state_dir: &Path) -> Result<bool> {
     Ok(!load_pending_conversions(state_dir)?.is_empty())
 }
@@ -721,21 +735,22 @@ pub fn recover_pending_conversions(
                 // local daemon inventory. Count their live GitHub registrations
                 // when they carry GitRun's managed runner labels, avoiding
                 // double-counting registrations already represented by Docker.
-                let nonlocal_occupied = runners
-                    .iter()
-                    .filter(|runner| {
-                        runner.name != name
-                            && (runner.is_online() || runner.busy)
-                            && !inventory
+                let nonlocal_occupied = nonlocal_managed_runner_count(
+                    &name,
+                    runners.iter().map(|runner| {
+                        (
+                            runner.name.as_str(),
+                            runner.is_online() || runner.busy,
+                            inventory
                                 .iter()
-                                .any(|container| container.name == runner.name)
-                            && runner
+                                .any(|container| container.name == runner.name),
+                            runner
                                 .labels
                                 .iter()
-                                .any(|label| label.name == "gitrun" || label.name == "gitrun-ci")
-                    })
-                    .count()
-                    .min(u32::MAX as usize) as u32;
+                                .any(|label| label.name == "gitrun" || label.name == "gitrun-ci"),
+                        )
+                    }),
+                );
                 let other_occupied = docker_occupied.saturating_add(nonlocal_occupied);
                 if other_occupied >= config.max_runners {
                     continue;
@@ -1189,6 +1204,23 @@ mod tests {
         assert_eq!(
             other_live_runner_count("original-runner", [("stopped-runner", "exited")]),
             0
+        );
+    }
+
+    #[test]
+    fn pending_conversion_counts_live_vm_runners_without_double_counting_local_ones() {
+        let runners = [
+            ("vm-runner", true, false, true),
+            ("remote-docker-runner", true, false, true),
+            ("local-runner", true, true, true),
+            ("offline-vm-runner", false, false, true),
+            ("unmanaged-runner", true, false, false),
+            ("original-runner", true, false, true),
+        ];
+        assert_eq!(
+            nonlocal_managed_runner_count("original-runner", runners),
+            2,
+            "live VM/remote runners count, while local, offline, unmanaged and converting runners do not"
         );
     }
 

@@ -9,6 +9,22 @@ export PATH
 
 cd /home/runner/actions-runner
 
+# A tmpfs mount hides the runner installation baked into the image. Restore
+# its immutable seed before registration; quota-backed homes are seeded by the
+# host and already contain config.sh/bin, so they are left untouched.
+if [[ ! -x ./config.sh || ! -d ./bin ]]; then
+  if [[ -n "$(find . -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    echo "gitrun-runner: runner home is partially populated; refusing to overlay the image seed" >&2
+    exit 1
+  fi
+  if [[ ! -d /opt/gitrun/runner-home-seed || ! -x /opt/gitrun/runner-home-seed/config.sh ]]; then
+    echo "gitrun-runner: immutable runner-home seed is missing or incomplete" >&2
+    exit 1
+  fi
+  cp -a /opt/gitrun/runner-home-seed/. .
+  chown -R runner:runner .
+fi
+
 # This volume is mounted separately from the read-only rootfs and from the
 # runner-owned home/cache volumes. Only root may inspect or change lifecycle
 # state here; never fall back to a writable workspace/home marker.

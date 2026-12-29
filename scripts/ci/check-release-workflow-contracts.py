@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from workflow_contracts import ci_execution_contract_errors
+
 release = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
 ci = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
 ci_workflow = Path("scripts/ci/ci-workflow.py").read_text(encoding="utf-8")
@@ -111,24 +113,7 @@ checks = {
     and "ci-formal.py verus" in ci
     and "KANI_REQUIRED" in ci_formal
     and "VERUS_SOURCES" in ci_formal,
-    "CI workflow keeps execution in Python except the initial bootstrap": all(
-        line.startswith("run: python3 ")
-        for line in [
-            item.strip() for item in ci.splitlines() if item.startswith("        run:")
-        ]
-    )
-    and sum(
-        item.strip() == "run: python3 scripts/ci/ci-workflow.py bootstrap"
-        for item in ci.splitlines()
-        if item.startswith("        run:")
-    )
-    == 1
-    and [
-        item.strip()[:-1]
-        for item in ci.splitlines()
-        if item.startswith("  ") and not item.startswith("   ") and item.endswith(":")
-    ][-1]
-    == "summary",
+    "CI workflow execution contract is enforced by the shared strict checker": not ci_execution_contract_errors(ci),
     "CI inventories every tracked Rust source file in Python": "rust-source-inventory"
     in ci
     and '"ls-files"' in ci_workflow

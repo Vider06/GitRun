@@ -1047,9 +1047,10 @@ pub fn cleanup_registered(root: &Path, runner_name: &str) -> Result<(), String> 
         let has_btrfs_state = btrfs_registry
             .lines()
             .any(|line| line.starts_with(&format!("{}:", qgroup_id(&name))));
+        let path_text = path.to_string_lossy();
         let has_xfs_state = xfs_projects.lines().any(|line| {
             line.split_once(':')
-                .is_some_and(|(_, registered)| registered == path.to_string_lossy())
+                .is_some_and(|(_, registered)| registered == path_text.as_ref())
         }) || xfs_project_ids
             .lines()
             .any(|line| line.starts_with(&format!("gitrun-{}:", qgroup_id(&name))));

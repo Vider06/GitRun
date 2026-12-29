@@ -36,6 +36,8 @@ use thiserror::Error;
 #[cfg(not(any(kani, verus)))]
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 #[cfg(not(any(kani, verus)))]
+pub const MAX_SERIALIZED_SETTINGS_BYTES: usize = 1024 * 1024;
+#[cfg(not(any(kani, verus)))]
 const SETTINGS_FILE_NAME: &str = "gitrun-settings.json";
 
 /// Cross-process exclusion for security-policy readers performing a privileged
@@ -389,6 +391,12 @@ impl GitRunSettings {
         let _policy_lock = SettingsPolicyLock::acquire(path)?;
 
         let raw = serde_json::to_vec_pretty(self).map_err(SettingsError::Encode)?;
+        if raw.len() > MAX_SERIALIZED_SETTINGS_BYTES {
+            return Err(SettingsError::Invalid(format!(
+                "serialized GitRun settings exceed the {}-byte limit",
+                MAX_SERIALIZED_SETTINGS_BYTES
+            )));
+        }
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())

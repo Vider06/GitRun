@@ -580,7 +580,7 @@ fn create_single_use_runner(
         docker_socket_hardening: config.docker_socket_hardening,
         windows_hyperv_isolation: config.runner_windows_hyperv_isolation,
     })?;
-    wait_for_online(client, repo, name, config.online_wait_timeout)
+    wait_for_online(client, runner.repo, runner.name, config.online_wait_timeout)
 }
 
 #[cfg(not(any(kani, verus)))]

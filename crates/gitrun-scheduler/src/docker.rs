@@ -1821,6 +1821,19 @@ pub fn pull_image(image: &str) -> Result<()> {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn is_immutable_image_id(reference: &str) -> bool {
+    reference
+        .strip_prefix("sha256:")
+        .unwrap_or(reference)
+        .len() == 64
+        && reference
+            .strip_prefix("sha256:")
+            .unwrap_or(reference)
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn image_id(image_or_container: &str) -> Result<String> {
     let output = run_checked(&["inspect", "-f", "{{.Id}}", image_or_container])?;
     let id = output.trim();
@@ -2653,11 +2666,26 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
             )
             .map_err(DockerError::Command)?;
             let seed_result = (|| {
-                // Pin the exact image used for both seeding and the eventual
-                // runner container; a mutable tag must not change between the
-                // two Docker operations.
-                pull_image(spec.image)?;
-                let immutable_image = image_id(spec.image)?;
+                // Resolve local images first. GTUU may pass an immutable
+                // image ID, and setup builds gitrun-runner:latest locally; neither
+                // is a pullable registry reference. Pull only a missing mutable
+                // reference, then pin the exact ID for both seeding and creation.
+                let immutable_image = match image_id(spec.image) {
+                    Ok(id) => id,
+                    Err(local_error)
+                        if !is_immutable_image_id(spec.image)
+                            && spec.image != "gitrun-runner:latest" =>
+                    {
+                        pull_image(spec.image).map_err(|pull_error| {
+                            DockerError::Command(format!(
+                                "image {:?} is not available locally ({local_error}); pull failed: {pull_error}",
+                                spec.image
+                            ))
+                        })?;
+                        image_id(spec.image)?
+                    }
+                    Err(error) => return Err(error),
+                };
                 seed_quota_runner_home(host, &immutable_image, &home)?;
                 Ok::<String, DockerError>(immutable_image)
             })();
@@ -4005,6 +4033,14 @@ mod tests {
         assert!(live_names.contains("old-gtuu-123"));
         assert!(!live_names.contains("home"));
         assert!(!live_names.contains("other"));
+    }
+
+    #[test]
+    fn immutable_image_ids_are_never_treated_as_pullable_references() {
+        assert!(is_immutable_image_id(&format!("sha256:{}", "a".repeat(64))));
+        assert!(is_immutable_image_id(&"b".repeat(64)));
+        assert!(!is_immutable_image_id("gitrun-runner:latest"));
+        assert!(!is_immutable_image_id("ghcr.io/example/runner:latest"));
     }
 
     #[test]

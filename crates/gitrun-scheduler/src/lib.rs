@@ -3548,7 +3548,9 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
             expanded = expanded
                 .into_iter()
                 .flat_map(|prefix| {
-                    options.iter().map(move |option| prefix.replacen(placeholder, option, 1))
+                    options
+                        .iter()
+                        .map(move |option| prefix.replacen(placeholder, option, 1))
                 })
                 .collect();
             cursor = start + 1;

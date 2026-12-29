@@ -431,8 +431,8 @@ impl CommandPolicy {
         Decision::Allowed
     }
 
-    /// Evaluate an execve call while retaining the tracee-controlled argv[0].
-    /// Multicall dispatchers can change behavior based on argv[0], so it is
+    /// Evaluate an execve call while retaining the tracee-controlled `argv[0]`.
+    /// Multicall dispatchers can change behavior based on `argv[0]`, so it is
     /// included in blacklist inspection and must identify the same executable
     /// basename before a whitelist can authorize the invocation.
     pub fn evaluate_execve(

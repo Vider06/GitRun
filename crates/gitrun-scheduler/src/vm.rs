@@ -990,10 +990,96 @@ fn ensure_base_disk(config: &VmConfig) -> Result<()> {
 }
 
 #[cfg(not(any(kani, verus)))]
+struct ManagedDiskCloneLock {
+    #[cfg(unix)]
+    file: fs::File,
+}
+
+#[cfg(not(any(kani, verus)))]
+impl Drop for ManagedDiskCloneLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            unsafe {
+                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn lock_managed_disk_clone(path: &Path) -> Result<ManagedDiskCloneLock> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| VmError::InvalidConfig("managed VM disk filename is not valid UTF-8".into()))?;
+        let lock_path = path.with_file_name(format!(".{file_name}.lock"));
+        let mut options = fs::OpenOptions::new();
+        options
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let file = options.open(&lock_path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.permissions().mode() & 0o077 != 0
+        {
+            return Err(VmError::InvalidConfig(format!(
+                "managed VM disk lock {} must be a private, service-owned regular file",
+                lock_path.display()
+            )));
+        }
+
+        loop {
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error.into());
+        }
+        Ok(ManagedDiskCloneLock { file })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(VmError::InvalidConfig(
+            "managed VM disk cloning requires the supported Unix host runtime".into(),
+        ))
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn reject_orphaned_disk_manifest(path: &Path) -> Result<()> {
+    let manifest = managed_disk_manifest_path(path);
+    match fs::symlink_metadata(&manifest) {
+        Ok(_) => Err(VmError::InvalidConfig(format!(
+            "managed VM disk identity record exists without its disk: {}",
+            manifest.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
 fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     ensure_base_disk(config)?;
     let clone = managed_disk_path(config, "qcow2")?;
     ensure_clone_path_safe(config, &clone)?;
+    let _clone_lock = lock_managed_disk_clone(&clone)?;
     if !clone.exists() {
         reject_unmigrated_legacy_disk(config, "qcow2", &clone)?;
     }
@@ -1008,6 +1094,7 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         verify_managed_disk_identity(config, &clone)?;
         return Ok((clone, false));
     }
+    reject_orphaned_disk_manifest(&clone)?;
 
     let clone_str = clone.to_string_lossy().into_owned();
     let base_image = canonical_base_disk_image(config)?;
@@ -1017,18 +1104,23 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         &["create", "-f", "qcow2", "-b", &base_image_str, &clone_str],
         IMAGE_CLONE_TIMEOUT,
     ) {
-        let _ = fs::remove_file(&clone);
-        let _ = fs::remove_file(managed_disk_manifest_path(&clone));
+        cleanup_created_disk(&clone, true);
         return Err(error);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
+        if let Err(error) = fs::set_permissions(&clone, fs::Permissions::from_mode(0o600)) {
+            cleanup_created_disk(&clone, true);
+            return Err(error.into());
+        }
     }
-    ensure_clone_path_safe(config, &clone)?;
+    if let Err(error) = ensure_clone_path_safe(config, &clone) {
+        cleanup_created_disk(&clone, true);
+        return Err(error);
+    }
     if let Err(error) = write_managed_disk_identity(config, &clone) {
-        let _ = fs::remove_file(&clone);
+        cleanup_created_disk(&clone, true);
         return Err(error);
     }
     Ok((clone, true))
@@ -1039,6 +1131,7 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     ensure_base_disk(config)?;
     let clone = managed_disk_path(config, "vdi")?;
     ensure_clone_path_safe(config, &clone)?;
+    let _clone_lock = lock_managed_disk_clone(&clone)?;
     if !clone.exists() {
         reject_unmigrated_legacy_disk(config, "vdi", &clone)?;
     }
@@ -1053,6 +1146,7 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         verify_managed_disk_identity(config, &clone)?;
         return Ok((clone, false));
     }
+    reject_orphaned_disk_manifest(&clone)?;
 
     let clone_str = clone.to_string_lossy().into_owned();
     let base_image = canonical_base_disk_image(config)?;
@@ -1068,18 +1162,23 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         ],
         IMAGE_CLONE_TIMEOUT,
     ) {
-        let _ = fs::remove_file(&clone);
-        let _ = fs::remove_file(managed_disk_manifest_path(&clone));
+        cleanup_created_disk(&clone, true);
         return Err(error);
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&clone, fs::Permissions::from_mode(0o600))?;
+        if let Err(error) = fs::set_permissions(&clone, fs::Permissions::from_mode(0o600)) {
+            cleanup_created_disk(&clone, true);
+            return Err(error.into());
+        }
     }
-    ensure_clone_path_safe(config, &clone)?;
+    if let Err(error) = ensure_clone_path_safe(config, &clone) {
+        cleanup_created_disk(&clone, true);
+        return Err(error);
+    }
     if let Err(error) = write_managed_disk_identity(config, &clone) {
-        let _ = fs::remove_file(&clone);
+        cleanup_created_disk(&clone, true);
         return Err(error);
     }
     Ok((clone, true))
@@ -1859,6 +1958,32 @@ mod tests {
         let mut exact = config;
         exact.docker_tls_cert_dir = exact_path;
         assert!(validate_vm_configs(&[exact]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_disk_clone_lock_serializes_workers_for_the_same_destination() {
+        let directory = temp_state_dir("managed-disk-clone-lock");
+        std::fs::create_dir_all(&directory).unwrap();
+        let disk = directory.join("shared.vdi");
+        let first = lock_managed_disk_clone(&disk).unwrap();
+        let worker_disk = disk.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _second = lock_managed_disk_clone(&worker_disk).unwrap();
+            sender.send(()).unwrap();
+        });
+
+        assert!(
+            receiver.recv_timeout(std::time::Duration::from_millis(100)).is_err(),
+            "a second worker acquired the same destination lock concurrently"
+        );
+        drop(first);
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("second worker should proceed after the first releases the lock");
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

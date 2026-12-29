@@ -620,14 +620,10 @@ fn other_live_runner_count<'a>(
             if *name == converting_name {
                 return false;
             }
-            // Treat ambiguous states as occupied. Only containers that Docker
-            // explicitly reports as terminal are safe to ignore.
-            let state = status
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            !matches!(state.as_str(), "exited" | "dead" | "removing")
+            // Match the planner: only an explicitly exited container is
+            // unoccupied. Created, dead, removing, paused, and unknown states
+            // remain reserved until Docker reports the exact terminal state.
+            !status.trim().eq_ignore_ascii_case("exited")
         })
         .count()
         .min(u32::MAX as usize) as u32
@@ -1171,8 +1167,23 @@ mod tests {
         assert_eq!(
             other_live_runner_count(
                 "original-runner",
-                [("stopped-runner", "Exited (0) 2 minutes ago")]
+                [("stopped-runner", "exited")]
             ),
+            0
+        );
+    }
+
+    #[test]
+    fn pending_conversion_occupancy_matches_planner_for_non_exited_states() {
+        for status in ["dead", "removing", "paused", "created", "status unavailable"] {
+            assert_eq!(
+                other_live_runner_count("old-runner", [("other-runner", status)]),
+                1,
+                "{status} must remain occupied like the planner's Starting state"
+            );
+        }
+        assert_eq!(
+            other_live_runner_count("old-runner", [("other-runner", "exited")]),
             0
         );
     }

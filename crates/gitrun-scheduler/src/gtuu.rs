@@ -528,22 +528,27 @@ fn valid_pending_runner_name(name: &str) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
+struct SingleUseRunnerSpec<'a> {
+    repo: &'a str,
+    name: &'a str,
+    image: &'a str,
+    registration_token: &'a str,
+    secret_env: &'a [(String, String)],
+    docker_socket_enabled: bool,
+}
+
+#[cfg(not(any(kani, verus)))]
 fn create_single_use_runner(
     client: &GitHubClient,
     config: &GtuuConfig,
-    repo: &str,
-    name: &str,
-    image: &str,
-    registration_token: &str,
-    secret_env: &[(String, String)],
-    docker_socket_enabled: bool,
+    runner: SingleUseRunnerSpec<'_>,
 ) -> Result<bool> {
     docker::create_runner(&crate::docker::RunnerSpec {
-        name,
-        repo,
+        name: runner.name,
+        repo: runner.repo,
         permanent: true,
-        registration_token,
-        image,
+        registration_token: runner.registration_token,
+        image: runner.image,
         labels: config.runner_labels,
         no_default_labels: false,
         ephemeral: true,
@@ -560,7 +565,7 @@ fn create_single_use_runner(
         runner_home_size: config.runner_home_size,
         home_backend: config.runner_home_backend,
         rootfs_read_only: config.runner_rootfs_read_only,
-        secret_env,
+        secret_env: runner.secret_env,
         gsr_policy_env: config.gsr_policy_env,
         is_windows: false,
         workflow_job_name: None,
@@ -571,7 +576,7 @@ fn create_single_use_runner(
         prewarm_target_epoch: None,
         prewarm_hold_until_epoch: None,
         dock_target: false,
-        docker_socket_enabled,
+        docker_socket_enabled: runner.docker_socket_enabled,
         docker_socket_hardening: config.docker_socket_hardening,
         windows_hyperv_isolation: config.runner_windows_hyperv_isolation,
     })?;
@@ -626,12 +631,14 @@ fn recover_pending_conversions(
                 if create_single_use_runner(
                     client,
                     config,
-                    &repo,
-                    &name,
-                    new_image_id,
-                    &registration_token,
-                    &secret_env,
-                    docker_socket_enabled,
+                    SingleUseRunnerSpec {
+                        repo: &repo,
+                        name: &name,
+                        image: new_image_id,
+                        registration_token: &registration_token,
+                        secret_env: &secret_env,
+                        docker_socket_enabled,
+                    },
                 )? {
                     remove_pending_conversion(&marker)?;
                     recovered = recovered.saturating_add(1);
@@ -834,12 +841,14 @@ fn update_one(
         if !create_single_use_runner(
             client,
             config,
-            repo,
-            name,
-            new_image_id,
-            &registration_token,
-            &secret_env,
-            docker_socket_enabled,
+            SingleUseRunnerSpec {
+                repo,
+                name,
+                image: new_image_id,
+                registration_token: &registration_token,
+                secret_env: &secret_env,
+                docker_socket_enabled,
+            },
         )? {
             return Ok(UpdateOutcome::Offline);
         }

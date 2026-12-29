@@ -2177,8 +2177,8 @@ pub enum RunnerHomeBackend {
 #[cfg(not(any(kani, verus)))]
 impl RunnerHomeBackend {
     /// Parses `Config::runner_home_backend`. Falls back to `Tmpfs` for
-    /// unknown values; `Config::validate` rejects unsupported backends and
-    /// `create_runner_on` independently fails closed for unbounded `Volume`.
+    /// unknown values; `create_runner_on` rejects unsupported or unconfined
+    /// storage backends before creating any runner resources.
     pub fn from_config_str(value: &str) -> Self {
         match value {
             "xfs" => Self::Xfs,
@@ -4055,6 +4055,8 @@ mod tests {
 
     #[test]
     fn btrfs_runner_home_is_rejected_until_subvolume_creation_is_confined() {
+        assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Tmpfs).is_ok());
+        assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).is_ok());
         let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
             .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
         assert!(error.to_string().contains("seccomp rule blocking Btrfs subvolume-create ioctls"));

@@ -760,16 +760,17 @@ fn ensure_private_xfs_registries(root: &Path) -> Result<(), String> {
 fn registry_lock_path() -> PathBuf {
     #[cfg(test)]
     {
-        if let Some(path) = std::env::var_os("GITRUN_XFS_REGISTRY_LOCK") {
-            return PathBuf::from(path);
-        }
         // Ordinary unit tests run unprivileged and must not depend on the
         // service-owned /run/lock directory. A process-scoped lock serializes
         // parallel registry tests without changing production permissions.
-        return std::env::temp_dir().join(format!(
-            "gitrun-xfs-project-registry-test-{}.lock",
-            std::process::id()
-        ));
+        std::env::var_os("GITRUN_XFS_REGISTRY_LOCK")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!(
+                    "gitrun-xfs-project-registry-test-{}.lock",
+                    std::process::id()
+                ))
+            })
     }
     #[cfg(not(test))]
     PathBuf::from("/run/lock/gitrun-xfs-project-registry.lock")

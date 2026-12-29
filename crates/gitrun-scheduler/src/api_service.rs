@@ -3384,24 +3384,10 @@ fn execute_mount_namespace(
         if !is_dir && source_type != libc::S_IFREG {
             return Err("mount source descriptor is not a regular file or directory".into());
         }
-        // Runner root filesystems are read-only by default. Keep transient
-        // mount staging under the dedicated writable runtime directory, not
-        // /tmp, and validate the directory before creating any pathname there.
-        let staging_root = Path::new("/run/gitrun");
-        let staging_metadata = fs::symlink_metadata(staging_root)
-            .map_err(|error| format!("inspect mount staging directory: {error}"))?;
-        if staging_metadata.file_type().is_symlink()
-            || !staging_metadata.is_dir()
-            || staging_metadata.uid() != unsafe { libc::geteuid() }
-            || staging_metadata.permissions().mode() & 0o022 != 0
-        {
-            return Err(
-                "mount staging directory must be a service-owned, non-writable-by-others directory"
-                    .into(),
-            );
-        }
+        // This bind staging point lives in the service's host mount namespace;
+        // the target container's read-only rootfs does not constrain it.
         let id = new_mount_id()?;
-        let path = staging_root.join(format!(".gitrun-mount-stage-{id}"));
+        let path = PathBuf::from(format!("/tmp/.gitrun-mount-stage-{id}"));
         if is_dir {
             fs::create_dir(&path)
                 .map_err(|error| format!("create temporary mount staging directory: {error}"))?;
@@ -3672,12 +3658,12 @@ fn execute_mount_namespace(
                         }
 
                         // Relocate the pinned mount before pathname-based
-                        // umount. /run is opened without symlinks and must be
-                        // root-owned and non-writable by group/other.
+                        // umount. The runner's writable runtime staging directory
+                        // is opened relative to its pinned root without symlinks.
                         let run_fd = libc::syscall(
                             libc::SYS_openat2,
                             root_fd,
-                            c"run".as_ptr(),
+                            c"run/gitrun".as_ptr(),
                             &OpenHow {
                                 flags: (libc::O_PATH
                                     | libc::O_DIRECTORY
@@ -3785,7 +3771,7 @@ fn execute_mount_namespace(
                         }
 
                         let staging_path = match CString::new(format!(
-                            "/run/{}",
+                            "/run/gitrun/{}",
                             staging_name.to_string_lossy()
                         )) {
                             Ok(path) => path,

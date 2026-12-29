@@ -4059,7 +4059,11 @@ mod tests {
         assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).is_ok());
         let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
             .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
-        assert!(error.to_string().contains("seccomp rule blocking Btrfs subvolume-create ioctls"));
+        assert!(
+            error
+                .to_string()
+                .contains("seccomp rule blocking Btrfs subvolume-create ioctls")
+        );
 
         let mut args = Vec::new();
         append_runner_home_capability_args(&mut args, RunnerHomeBackend::Btrfs);

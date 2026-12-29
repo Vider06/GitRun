@@ -1283,6 +1283,36 @@ pub fn reinstall_linux_with_auth(
     // stopping services or removing any installed runtime resources.
     validate_bootstrap_auth(&auth, owner_uid)?;
 
+    // Reinstall must not tear down the working runtime before discovering that
+    // preserved desktop-owned state cannot be migrated. The Control Manager
+    // may invoke this path without forwarding the requester UID; in that case
+    // accept only root-owned legacy state and reject ambiguous ownership now.
+    {
+        use std::os::unix::fs::MetadataExt;
+        let state_dir = Path::new("/var/lib/gitrun");
+        let settings_path = GitRunSettings::path_for_state_dir(state_dir);
+        let lock_name = format!(
+            "{}.lock",
+            settings_path.file_name().and_then(|name| name.to_str()).unwrap_or("settings")
+        );
+        let lock_path = settings_path.with_file_name(lock_name);
+        for path in [state_dir, lock_path.as_path()] {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) => {
+                    let uid = metadata.uid();
+                    if uid != 0 && owner_uid != Some(uid) {
+                        return Err(SetupError::Command(format!(
+                            "reinstall refused before teardown: {} is owned by UID {uid}, but the trusted legacy desktop UID is unavailable or does not match; rerun through the installer with the correct desktop owner identity",
+                            path.display()
+                        )));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(SetupError::Io(error)),
+            }
+        }
+    }
+
     println!("[GitRun reinstall] Stopping the existing GitRun services");
     stop_gitrun_services()?;
 

@@ -113,7 +113,9 @@ checks = {
     and "ci-formal.py verus" in ci
     and "KANI_REQUIRED" in ci_formal
     and "VERUS_SOURCES" in ci_formal,
-    "CI workflow execution contract is enforced by the shared strict checker": not ci_execution_contract_errors(ci),
+    "CI workflow execution contract is enforced by the shared strict checker": not ci_execution_contract_errors(
+        ci
+    ),
     "CI inventories every tracked Rust source file in Python": "rust-source-inventory"
     in ci
     and '"ls-files"' in ci_workflow

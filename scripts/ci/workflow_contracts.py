@@ -10,11 +10,7 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
     workflow/job defaults are deliberately outside this scope.
     """
     lines = workflow.splitlines()
-    run_lines = [
-        line.strip()
-        for line in lines
-        if re.match(r"^        run:", line)
-    ]
+    run_lines = [line.strip() for line in lines if re.match(r"^        run:", line)]
     errors = []
 
     if not run_lines:

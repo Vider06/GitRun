@@ -130,8 +130,8 @@ impl SettingsPolicyLock {
 
         #[cfg(not(unix))]
         {
-            let _ = expected_legacy_uid;
-            Self::acquire(path)
+            let _ = path;
+            Ok(Self { file: None })
         }
     }
 
@@ -152,7 +152,7 @@ impl SettingsPolicyLock {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
             if unsafe { libc::geteuid() } != 0 {
                 return Err(SettingsError::Io(io::Error::new(

@@ -1219,8 +1219,9 @@ pub fn ensure_vm(config: &VmConfig) -> Result<()> {
 fn ensure_vm_kvm(config: &VmConfig) -> Result<()> {
     validate_vm_configs(std::slice::from_ref(config))?;
     let disk_path = managed_disk_path(config, "qcow2")?;
-    ensure_clone_path_safe(config, &disk_path)?;
     let _clone_lock = lock_managed_disk_clone(&disk_path)?;
+    // Another worker may have completed VM creation while this worker waited
+    // for the per-disk lock. Recheck before attempting registration.
     if vm_exists(HypervisorKind::Kvm, &config.name)? {
         return Ok(());
     }
@@ -1308,8 +1309,9 @@ fn ensure_vm_kvm(config: &VmConfig) -> Result<()> {
 fn ensure_vm_virtualbox(config: &VmConfig) -> Result<()> {
     validate_vm_configs(std::slice::from_ref(config))?;
     let disk_path = managed_disk_path(config, "vdi")?;
-    ensure_clone_path_safe(config, &disk_path)?;
     let _clone_lock = lock_managed_disk_clone(&disk_path)?;
+    // Another worker may have completed VM creation while this worker waited
+    // for the per-disk lock. Recheck before attempting registration.
     if vm_exists(HypervisorKind::VirtualBox, &config.name)? {
         return Ok(());
     }

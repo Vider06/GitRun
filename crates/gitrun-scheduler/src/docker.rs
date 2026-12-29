@@ -2191,10 +2191,12 @@ impl RunnerHomeBackend {
 #[cfg(not(any(kani, verus)))]
 fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()> {
     match backend {
-        RunnerHomeBackend::Tmpfs => Ok(()),
-        RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs => Ok(()),
+        RunnerHomeBackend::Tmpfs | RunnerHomeBackend::Xfs => Ok(()),
+        RunnerHomeBackend::Btrfs => Err(DockerError::Command(
+            "Btrfs quota-backed runner homes are temporarily disabled: runner containers need a seccomp rule blocking Btrfs subvolume-create ioctls before qgroup limits can be trusted; use tmpfs or XFS project quotas".into(),
+        )),
         RunnerHomeBackend::Volume => Err(DockerError::Command(
-            "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use bounded tmpfs, XFS project quota, or Btrfs qgroup quota".into(),
+            "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use bounded tmpfs or XFS project quota".into(),
         )),
     }
 }
@@ -3998,9 +4000,8 @@ fn gsr_supervisor_capability_args() -> Vec<String> {
 #[cfg(not(any(kani, verus)))]
 fn append_runner_home_capability_args(args: &mut Vec<String>, backend: RunnerHomeBackend) {
     if backend == RunnerHomeBackend::Btrfs {
-        // Btrfs nested subvolume creation requires CAP_SYS_ADMIN. Keep it
-        // absent even when the operator relaxes the broader runner posture,
-        // so child subvolumes cannot escape the runner's parent qgroup limit.
+        // Defense in depth only. This capability drop is not a substitute
+        // for ioctl filtering; Btrfs runner homes are rejected before launch.
         args.extend(["--cap-drop".into(), "SYS_ADMIN".into()]);
     }
 }
@@ -4052,7 +4053,12 @@ mod tests {
     }
 
     #[test]
-    fn btrfs_runner_home_always_drops_sys_admin() {
+    fn btrfs_runner_home_is_rejected_until_subvolume_creation_is_confined() {
+        let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
+            .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
+        assert!(error.to_string().contains("seccomp rule blocking Btrfs subvolume-create ioctls"));
+
+
         let mut args = Vec::new();
         append_runner_home_capability_args(&mut args, RunnerHomeBackend::Btrfs);
         assert_eq!(args, ["--cap-drop", "SYS_ADMIN"]);

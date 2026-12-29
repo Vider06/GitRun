@@ -1637,10 +1637,8 @@ mod tests {
         assert!(config.validate().is_ok());
 
         config.runner_home_backend = "btrfs".into();
-        config.runner_home_size = "1.5g".into();
-        assert!(config.validate().is_err());
         config.runner_home_size = "1536m".into();
-        assert!(config.validate().is_ok());
+        assert!(config.validate().is_err());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Linux platform compatibility and release boundaries
 
-This document describes the Linux capabilities in the 1.9.1 source line and distinguishes host detection, build/package production, and validated installation/runtime support. These are separate guarantees: recognizing a distribution or producing a package does not prove that every runner workload, updater path or desktop feature is supported there. GitRun Server host installation and runtime support are Linux-only; Windows is supported only as a client for remote management tooling, not as a Server host.
+This document describes the Linux capabilities in the 1.9.1 source line and distinguishes host detection, build/package production, and validated installation/runtime support. These are separate guarantees: recognizing a distribution or producing a package does not prove that every runner workload, updater path or desktop feature is supported there. GitRun Server host installation and runtime support are Linux-only. Windows is not supported as a Server host, but Windows runner workloads are supported through configured VM-backed Docker daemons; Windows clients can also use remote management tooling.
 
 ## Host detection
 

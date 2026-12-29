@@ -2539,6 +2539,21 @@ fn seed_quota_runner_home(host: &DockerHost, image_id: &str, destination: &Path)
     }
     remove_result?;
 
+    // docker cp must not be trusted to preserve the source runner UID/GID
+    // across daemon/filesystem combinations. The quota-backed home is a
+    // private directory created for UID 1000, so restore that ownership
+    // throughout the copied tree without following symlinks.
+    let ownership = std::process::Command::new("chown")
+        .args(["-R", "--no-dereference", "1000:1000", "--"])
+        .arg(destination)
+        .status()
+        .map_err(|error| DockerError::Command(format!("restore runner-home ownership: {error}")))?;
+    if !ownership.success() {
+        return Err(DockerError::Command(format!(
+            "restore runner-home ownership failed with status {ownership}"
+        )));
+    }
+
     let canonical_root = destination.canonicalize().map_err(|error| {
         DockerError::Command(format!("canonicalize seeded runner home: {error}"))
     })?;

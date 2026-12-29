@@ -5487,7 +5487,7 @@ mod verus_verification {
 
 #[cfg(all(test, not(any(kani, verus))))]
 mod workflow_job_ids_regression_tests {
-    use super::workflow_job_ids;
+    use super::{workflow_job_ids, workflow_matrix_display_names};
 
     #[test]
     fn accepts_deeper_indentation_quoted_keys_and_trailing_comments() {

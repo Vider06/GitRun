@@ -5492,6 +5492,29 @@ jobs:
     }
 
     #[test]
+    fn repeated_matrix_variable_reuses_one_assignment_and_expansion_is_bounded() {
+        let workflow = r#"
+jobs:
+  cache:
+    name: ${{ matrix.os }}-${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [linux, windows]
+"#;
+        let names = workflow_matrix_display_names(workflow);
+        assert!(names.contains("linux-linux"));
+        assert!(names.contains("windows-windows"));
+        assert!(!names.contains("linux-windows"));
+        assert!(!names.contains("windows-linux"));
+
+        let oversized = format!(
+            "jobs:\n  cache:\n    name: cache-${{{{ matrix.os }}}}\n    strategy:\n      matrix:\n        os: [{}]\n",
+            (0..257).map(|index| format!("v{index}")).collect::<Vec<_>>().join(", ")
+        );
+        assert!(workflow_matrix_display_names(&oversized).is_empty());
+    }
+
+    #[test]
     fn does_not_treat_nested_job_mapping_keys_as_jobs() {
         let workflow = r#"
 jobs:

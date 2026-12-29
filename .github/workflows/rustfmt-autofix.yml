@@ -128,7 +128,25 @@ jobs:
       - name: Install TOML formatter
         if: steps.detect.outputs.toml == 'true'
         shell: bash
-        run: cargo install taplo-cli --version 0.9.3 --locked
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" != "x86_64" ]]; then
+            echo "Taplo 0.10.0 binary is configured for Linux x86_64; found $(uname -m)." >&2
+            exit 1
+          fi
+          install_dir="$RUNNER_TEMP/taplo-bin"
+          mkdir -p "$install_dir"
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \\
+            "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz" \\
+            | gzip --decompress --stdout > "$install_dir/taplo"
+          chmod 0755 "$install_dir/taplo"
+          version="$("$install_dir/taplo" --version)"
+          printf '%s\\n' "$version"
+          if [[ "$version" != *"0.10.0"* ]]; then
+            echo "Expected Taplo 0.10.0, got: $version" >&2
+            exit 1
+          fi
+          echo "$install_dir" >> "$GITHUB_PATH"
 
       - name: Apply Taplo
         if: steps.detect.outputs.toml == 'true'

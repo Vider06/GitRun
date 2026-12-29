@@ -3527,6 +3527,9 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
     ) -> Vec<String> {
         const MAX_MATRIX_EXPANSIONS: usize = 256;
         const MAX_MATRIX_EXPANSION_BYTES: usize = 64 * 1024;
+        if template.len() > MAX_MATRIX_EXPANSION_BYTES {
+            return Vec::new();
+        }
 
         fn placeholders_for(template: &str, variable: &str) -> Vec<String> {
             let mut placeholders = Vec::new();

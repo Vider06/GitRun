@@ -749,11 +749,27 @@ def strip_rust_comments(source: str) -> str:
     return "".join(chars)
 
 
+def check_rust_comment_stripper(errors: list[str]) -> None:
+    probe = (
+        'let line = "// apt-get"; // dpkg\\n'
+        'let raw = r#"// systemctl"#; /* systemd-run */\\n'
+        'let nested = r###"/* dnf */"###; // pacman\\n'
+    )
+    stripped = strip_rust_comments(probe)
+    for retained in ("apt-get", "systemctl", "dnf"):
+        if retained not in stripped:
+            errors.append(f"Rust comment scanner removed string literal content: {retained}")
+    for removed in ("dpkg", "systemd-run", "pacman"):
+        if removed in stripped:
+            errors.append(f"Rust comment scanner retained comment content: {removed}")
+
+
 def main() -> int:
     errors: list[str] = []
     known: list[str] = []
     conditional: list[str] = []
     files = tracked_files()
+    check_rust_comment_stripper(errors)
 
     for relative in files:
         path = Path(relative)
@@ -765,8 +781,8 @@ def main() -> int:
         if content is None:
             continue
 
-        # A platform command mentioned only in a source comment is not an
-        # executable runtime dependency. Keep the scanner focused on code.
+        # A platform command mentioned only in a Rust source comment is not
+        # an executable runtime dependency. Other formats are left untouched.
         # Strip comments only from Rust with a lexer that preserves string
         # literals. Other scanned formats may execute lines beginning with //.
         executable_content = (

@@ -1248,9 +1248,27 @@ fn validate_verified_caller_binding(
 }
 
 const PACKAGE_MANAGER_SCRIPT: &str = r#"
+apt_package_name_is_literal() {
+  case "$1" in
+    ""|[!a-z0-9]*|*[!a-z0-9+.-]*|*.) return 1 ;;
+  esac
+  return 0
+}
+apt_package_is_available() {
+  apt_package_name_is_literal "$1" && apt-cache pkgnames | grep -Fxq -- "$1"
+}
+apt_package_is_installed() {
+  apt_package_name_is_literal "$1" &&
+    dpkg-query -W -f='${Package}\n' -- "$1" 2>/dev/null | grep -Fxq -- "$1"
+}
 case "$1" in
   install)
     if command -v apt-get >/dev/null 2>&1; then
+      package="${2%%=*}"
+      if ! apt_package_is_available "$package"; then
+        echo "package is not an exact available package name: $package" >&2
+        exit 1
+      fi
       apt-get install -y --no-install-recommends "$2"
     elif command -v dnf >/dev/null 2>&1; then
       dnf install -y "$2"
@@ -1262,6 +1280,10 @@ case "$1" in
     ;;
   remove)
     if command -v apt-get >/dev/null 2>&1; then
+      if ! apt_package_is_installed "$2"; then
+        echo "package is not installed under that exact name: $2" >&2
+        exit 1
+      fi
       apt-get remove -y "$2"
     elif command -v dnf >/dev/null 2>&1; then
       dnf remove -y "$2"
@@ -1273,6 +1295,10 @@ case "$1" in
     ;;
   update)
     if command -v apt-get >/dev/null 2>&1; then
+      if ! apt_package_is_installed "$2"; then
+        echo "package is not installed under that exact name; refusing to install it during update: $2" >&2
+        exit 1
+      fi
       apt-get install -y --only-upgrade "$2"
     elif command -v dnf >/dev/null 2>&1; then
       dnf upgrade -y "$2"
@@ -1304,7 +1330,7 @@ fn package_operation_arguments(
     };
 
     let package = arg(request, "package")?;
-    ensure_safe_package(package)?;
+    ensure_safe_package_name(package)?;
     if package.starts_with('-') {
         return Err(failed("package name must not begin with '-'"));
     }
@@ -6439,6 +6465,22 @@ mod package_operation_dispatch_tests {
     }
 
     #[test]
+    fn package_dispatch_rejects_regex_like_or_non_literal_package_names() {
+        for package in ["curl.", "curl.*", "libcurl4|curl", "Curl", "curl?"] {
+            let mut request = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
+            request.arguments.insert("package".into(), package.into());
+            assert!(
+                package_operation_arguments(&request).is_err(),
+                "non-literal package identity must be rejected: {package}"
+            );
+        }
+
+        let mut valid = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
+        valid.arguments.insert("package".into(), "libcurl4".into());
+        assert!(package_operation_arguments(&valid).is_ok());
+    }
+
+    #[test]
     fn package_dispatch_rejects_option_like_package_names() {
         let mut request = request(GitRunApi::GitInstallRun, GitRunOperation::Update);
         request.arguments.insert("package".into(), "-y".into());
@@ -6463,6 +6505,10 @@ mod package_operation_dispatch_tests {
 
     #[test]
     fn package_manager_script_uses_distinct_install_remove_and_update_commands() {
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt_package_is_available"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt_package_is_installed"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt-cache pkgnames | grep -Fxq"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("dpkg-query -W"));
         assert!(PACKAGE_MANAGER_SCRIPT.contains("apt-get install -y"));
         assert!(PACKAGE_MANAGER_SCRIPT.contains("apt-get remove -y"));
         assert!(PACKAGE_MANAGER_SCRIPT.contains("--only-upgrade"));
@@ -6607,6 +6653,24 @@ fn ensure_safe_logical_name(name: &str) -> Result<(), ExecutionError> {
         || name.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return Err(failed("logical resource name is not safe"));
+    }
+    Ok(())
+}
+
+fn ensure_safe_package_name(value: &str) -> Result<(), ExecutionError> {
+    let bytes = value.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 256
+        || !bytes[0].is_ascii_lowercase() && !bytes[0].is_ascii_digit()
+        || !bytes[bytes.len() - 1].is_ascii_lowercase()
+            && !bytes[bytes.len() - 1].is_ascii_digit()
+        || !bytes.iter().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".+-".contains(byte)
+        })
+    {
+        return Err(failed(
+            "package name must be a literal package identifier, not an apt regular expression",
+        ));
     }
     Ok(())
 }

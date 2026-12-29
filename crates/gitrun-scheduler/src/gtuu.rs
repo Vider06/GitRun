@@ -377,6 +377,7 @@ fn persist_pending_conversion(state_dir: &Path, repo: &str, name: &str) -> Resul
                 || !metadata.is_file()
                 || metadata.nlink() != 1
                 || metadata.uid() != unsafe { libc::geteuid() }
+                || metadata.permissions().mode() & 0o077 != 0
             {
                 return Err(GtuuError::Io(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,

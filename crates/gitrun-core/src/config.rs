@@ -711,9 +711,14 @@ impl Config {
                 "disabling Windows Hyper-V container isolation requires GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
             ));
         }
-        if !matches!(self.runner_home_backend.as_str(), "tmpfs" | "xfs" | "btrfs") {
+        if self.runner_home_backend == "btrfs" {
+            return Err(ConfigError::Invalid(
+                "Btrfs runner homes are temporarily disabled until runner seccomp blocks Btrfs subvolume-create ioctls; use tmpfs or XFS".into(),
+            ));
+        }
+        if !matches!(self.runner_home_backend.as_str(), "tmpfs" | "xfs") {
             return Err(ConfigError::Invalid(format!(
-                "runner home backend must be tmpfs, xfs or btrfs, got {:?}",
+                "runner home backend must be tmpfs or xfs, got {:?}",
                 self.runner_home_backend
             )));
         }

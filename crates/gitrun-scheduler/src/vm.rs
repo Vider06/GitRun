@@ -1079,7 +1079,6 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     ensure_base_disk(config)?;
     let clone = managed_disk_path(config, "qcow2")?;
     ensure_clone_path_safe(config, &clone)?;
-    let _clone_lock = lock_managed_disk_clone(&clone)?;
     if !clone.exists() {
         reject_unmigrated_legacy_disk(config, "qcow2", &clone)?;
     }
@@ -1219,6 +1218,9 @@ pub fn ensure_vm(config: &VmConfig) -> Result<()> {
 #[cfg(not(any(kani, verus)))]
 fn ensure_vm_kvm(config: &VmConfig) -> Result<()> {
     validate_vm_configs(std::slice::from_ref(config))?;
+    let disk_path = managed_disk_path(config, "qcow2")?;
+    ensure_clone_path_safe(config, &disk_path)?;
+    let _clone_lock = lock_managed_disk_clone(&disk_path)?;
     if vm_exists(HypervisorKind::Kvm, &config.name)? {
         return Ok(());
     }
@@ -1305,6 +1307,9 @@ fn ensure_vm_kvm(config: &VmConfig) -> Result<()> {
 #[cfg(not(any(kani, verus)))]
 fn ensure_vm_virtualbox(config: &VmConfig) -> Result<()> {
     validate_vm_configs(std::slice::from_ref(config))?;
+    let disk_path = managed_disk_path(config, "vdi")?;
+    ensure_clone_path_safe(config, &disk_path)?;
+    let _clone_lock = lock_managed_disk_clone(&disk_path)?;
     if vm_exists(HypervisorKind::VirtualBox, &config.name)? {
         return Ok(());
     }

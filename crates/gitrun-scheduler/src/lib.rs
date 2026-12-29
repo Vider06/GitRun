@@ -2415,9 +2415,9 @@ fn execute(
                 workload_routing_profiles,
                 RunnerCreateContext {
                     permanent: *permanent,
-                    job_name: None,
-                    job_run_id: None,
-                    job_id: None,
+                    job_name: prior_container.workflow_job.as_deref(),
+                    job_run_id: prior_container.workflow_run_id,
+                    job_id: prior_container.workflow_job_id,
                     job_labels: &job_labels,
                     prewarm_workload_id,
                     prewarm_target_epoch,

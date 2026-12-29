@@ -630,7 +630,12 @@ fn other_live_runner_count<'a>(
 }
 
 #[cfg(not(any(kani, verus)))]
-fn recover_pending_conversions(
+pub fn has_pending_conversions(state_dir: &Path) -> Result<bool> {
+    Ok(!load_pending_conversions(state_dir)?.is_empty())
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn recover_pending_conversions(
     client: &GitHubClient,
     config: &GtuuConfig,
     repository_filter: Option<&str>,

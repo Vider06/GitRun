@@ -3702,10 +3702,21 @@ pub fn update_env_file(path: &Path, config: &Config) -> Result<(), String> {
         }
     }
 
+    // Keep the writer's bound identical to Config::read_config_file:
+    // accepting a larger output would publish a file the next config load
+    // must reject. Check the complete UTF-8 byte sequence before replacement.
+    let serialized = output.join("\n") + "\n";
+    const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
+    if serialized.len() > MAX_CONFIG_FILE_BYTES {
+        return Err(format!(
+            "configuration file exceeds the {MAX_CONFIG_FILE_BYTES}-byte limit"
+        ));
+    }
+
     // Reuse the same atomic 0600 writer used by bootstrap. In particular,
     // never create the temporary env file with the process umask/default
     // permissions: this file can contain the GitHub PAT.
-    write_resource(path, &(output.join("\n") + "\n"), 0o600).map_err(|e| e.to_string())?;
+    write_resource(path, &serialized, 0o600).map_err(|e| e.to_string())?;
     Ok(())
 }
 

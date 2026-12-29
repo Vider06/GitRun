@@ -967,6 +967,29 @@ pub fn cleanup_registered(root: &Path, runner_name: &str) -> Result<(), String> 
     let root = canonical_root;
     let path = root.join(&name);
 
+    // tmpfs and failed quota provisioning can leave no per-runner home or
+    // durable quota record. In that case cleanup is a no-op; do not require
+    // the storage root itself to be XFS/Btrfs just to retire an absent runner.
+    if std::fs::symlink_metadata(&path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        let btrfs_registry = read_registry(&btrfs_qgroup_registry_path(&root))?;
+        let xfs_projects = read_registry(&projects_registry_path())?;
+        let xfs_project_ids = read_registry(&projid_registry_path())?;
+        let has_btrfs_state = btrfs_registry
+            .lines()
+            .any(|line| line.starts_with(&format!("{}:", qgroup_id(&name))));
+        let has_xfs_state = xfs_projects.lines().any(|line| {
+            line.split_once(':')
+                .is_some_and(|(_, registered)| registered == path.to_string_lossy())
+        }) || xfs_project_ids
+            .lines()
+            .any(|line| line.starts_with(&format!("gitrun-{}:", qgroup_id(&name))));
+        if !has_btrfs_state && !has_xfs_state {
+            return Ok(());
+        }
+    }
+
     let filesystem = output(
         "findmnt",
         &[

@@ -6439,6 +6439,13 @@ mod package_operation_dispatch_tests {
     }
 
     #[test]
+    fn package_dispatch_rejects_option_like_package_names() {
+        let mut request = request(GitRunApi::GitInstallRun, GitRunOperation::Update);
+        request.arguments.insert("package".into(), "-y".into());
+        assert!(package_operation_arguments(&request).is_err());
+    }
+
+    #[test]
     fn package_dispatch_only_accepts_versions_for_install() {
         let mut install = request(GitRunApi::GitInstallRun, GitRunOperation::Install);
         install.arguments.insert("version".into(), "1.2.3".into());

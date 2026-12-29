@@ -17,6 +17,10 @@ KillMode=control-group
 # privilege service identity or constrain the Docker daemon's host privileges.
 NoNewPrivileges=yes
 ProtectSystem=full
+# xfs_quota reads /etc/projects and /etc/projid. Registry updates use
+# atomic temp-file + rename, so the scheduler needs this explicit exception.
+# All other system paths remain covered by ProtectSystem=full.
+ReadWritePaths=/etc
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

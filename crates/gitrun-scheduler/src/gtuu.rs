@@ -283,6 +283,8 @@ type SecretEnvForRepo<'a> = dyn Fn(&str) -> std::result::Result<Vec<(String, Str
 
 #[cfg(not(any(kani, verus)))]
 pub struct GtuuConfig<'a> {
+    /// Protected service state directory used for durable conversion intents.
+    pub state_dir: &'a Path,
     pub image: &'a str,
     pub repositories: &'a [String],
     pub runner_labels: &'a str,
@@ -319,6 +321,281 @@ pub struct GtuuConfig<'a> {
     pub single_use_for_mounts_for_repo: &'a dyn Fn(&str) -> bool,
 }
 
+#[cfg(not(any(kani, verus)))]
+fn pending_conversion_directory(state_dir: &Path) -> PathBuf {
+    state_dir.join("gtuu-pending-conversions")
+}
+
+#[cfg(not(any(kani, verus)))]
+fn pending_conversion_path(state_dir: &Path, repo: &str, name: &str) -> PathBuf {
+    let mut hash = 14_695_981_039_346_656_037u64;
+    for byte in format!("{repo}\0{name}").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    pending_conversion_directory(state_dir).join(format!("{hash:016x}.intent"))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn validate_pending_conversion_directory(directory: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let metadata = fs::symlink_metadata(directory)?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(GtuuError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "GTUU pending-conversion directory must be private and service-owned",
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
+fn persist_pending_conversion(state_dir: &Path, repo: &str, name: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let directory = pending_conversion_directory(state_dir);
+    fs::create_dir_all(&directory)?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    validate_pending_conversion_directory(&directory)?;
+
+    let destination = pending_conversion_path(state_dir, repo, name);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = directory.join(format!(".{}-{nonce:x}.tmp", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let result = (|| {
+        let mut file = options.open(&temporary)?;
+        file.write_all(format!("{repo}\n{name}\n").as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, &destination)?;
+        fs::File::open(&directory)?.sync_all()?;
+        Ok::<(), std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    Ok(destination)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn remove_pending_conversion(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            if let Some(parent) = path.parent() {
+                fs::File::open(parent)?.sync_all()?;
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn load_pending_conversions(state_dir: &Path) -> Result<Vec<(PathBuf, String, String)>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let directory = pending_conversion_directory(state_dir);
+    let metadata = match fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(GtuuError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "GTUU pending-conversion directory is not private and service-owned",
+        )));
+    }
+
+    let mut pending = Vec::new();
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("intent") {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.permissions().mode() & 0o077 != 0
+        {
+            return Err(GtuuError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "GTUU pending-conversion intent is not a private regular file",
+            )));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let mut file = options.open(&path)?;
+        let mut contents = String::new();
+        file.take(4097).read_to_string(&mut contents)?;
+        if contents.len() > 4096 {
+            return Err(GtuuError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "GTUU pending-conversion intent exceeds its size limit",
+            )));
+        }
+        let mut lines = contents.lines();
+        let repo = lines.next().unwrap_or_default().to_owned();
+        let name = lines.next().unwrap_or_default().to_owned();
+        if lines.next().is_some()
+            || !valid_pending_repository(&repo)
+            || !valid_pending_runner_name(&name)
+            || pending_conversion_path(state_dir, &repo, &name) != path
+        {
+            return Err(GtuuError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "GTUU pending-conversion intent is malformed",
+            )));
+        }
+        pending.push((path, repo, name));
+    }
+    Ok(pending)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn valid_pending_repository(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && !name.is_empty()
+        && !name.contains('/')
+        && [owner, name].iter().all(|part| {
+            part.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+            })
+        })
+}
+
+#[cfg(not(any(kani, verus)))]
+fn valid_pending_runner_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn create_single_use_runner(
+    client: &GitHubClient,
+    config: &GtuuConfig,
+    repo: &str,
+    name: &str,
+    registration_token: &str,
+    secret_env: &[(String, String)],
+    docker_socket_enabled: bool,
+) -> Result<bool> {
+    docker::create_runner(&crate::docker::RunnerSpec {
+        name,
+        repo,
+        permanent: true,
+        registration_token,
+        image: config.image,
+        labels: config.runner_labels,
+        no_default_labels: false,
+        ephemeral: true,
+        disable_update: config.disable_update,
+        cpus: config.cpus,
+        memory: config.memory,
+        pids_limit: config.pids_limit,
+        shared_cache_volume: config.shared_cache_volume,
+        cache_scope: config.cache_scope,
+        network: config.network,
+        seccomp_profile: config.seccomp_profile,
+        apparmor_profile: config.apparmor_profile,
+        docker_socket_gid: config.docker_socket_gid,
+        runner_home_size: config.runner_home_size,
+        home_backend: config.runner_home_backend,
+        rootfs_read_only: config.runner_rootfs_read_only,
+        secret_env,
+        gsr_policy_env: config.gsr_policy_env,
+        is_windows: false,
+        workflow_job_name: None,
+        workflow_run_id: None,
+        workflow_job_id: None,
+        workload_routing_id: None,
+        prewarm_workload_id: None,
+        prewarm_target_epoch: None,
+        prewarm_hold_until_epoch: None,
+        dock_target: false,
+        docker_socket_enabled,
+        docker_socket_hardening: config.docker_socket_hardening,
+        windows_hyperv_isolation: config.runner_windows_hyperv_isolation,
+    })?;
+    wait_for_online(client, repo, name, config.online_wait_timeout)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn recover_pending_conversions(
+    client: &GitHubClient,
+    config: &GtuuConfig,
+    repository_filter: Option<&str>,
+    new_image_id: &str,
+) -> Result<u32> {
+    let mut recovered = 0u32;
+    for (marker, repo, name) in load_pending_conversions(config.state_dir)? {
+        if !config.repositories.iter().any(|entry| entry.eq_ignore_ascii_case(&repo))
+            || repository_filter.is_some_and(|filter| !repo.eq_ignore_ascii_case(filter))
+        {
+            continue;
+        }
+        match docker::container_image_id(&name)? {
+            Some(_) if docker::container_is_ephemeral(&name)? => {
+                if wait_for_online(client, &repo, &name, config.online_wait_timeout)? {
+                    remove_pending_conversion(&marker)?;
+                    recovered = recovered.saturating_add(1);
+                }
+            }
+            Some(_) => {
+                if update_one(client, config, &repo, &name, new_image_id, false)?
+                    == UpdateOutcome::Updated
+                {
+                    recovered = recovered.saturating_add(1);
+                }
+            }
+            None => {
+                let registration_token = client.registration_token(&repo)?;
+                let secret_env = (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
+                let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
+                if create_single_use_runner(
+                    client,
+                    config,
+                    &repo,
+                    &name,
+                    &registration_token,
+                    &secret_env,
+                    docker_socket_enabled,
+                )? {
+                    remove_pending_conversion(&marker)?;
+                    recovered = recovered.saturating_add(1);
+                }
+            }
+        }
+    }
+    Ok(recovered)
+}
+
 /// Updates every permanent container for the configured repositories whose
 /// image differs from the freshly pulled one. Returns the number actually
 /// updated (mirrors the Python `update_permanent_containers` return value).
@@ -348,7 +625,17 @@ pub fn update_permanent_containers_with_options(
     docker::ensure_shared_cache_volume(config.shared_cache_volume)?;
     let new_image_id = pull_image(config.image)?;
 
-    let mut updated = 0u32;
+    // Resume conversions whose old container was already removed by a prior
+    // GTUU attempt. The durable marker preserves the repo/name inventory even
+    // when GitHub registration or the Docker container is temporarily absent.
+    let mut updated = recover_pending_conversions(
+        client,
+        config,
+        repository_filter,
+        &new_image_id,
+    )?;
+
+
     for repo in config
         .repositories
         .iter()
@@ -493,50 +780,28 @@ fn update_one(
         let secret_env = (config.secret_env_for_repo)(repo).map_err(GtuuError::Vault)?;
         let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(repo);
 
+        // Persist intent before removing the only Docker/GitHub inventory
+        // entry for this runner. Token/Vault outages and later creation failures
+        // can then be retried by a subsequent GTUU invocation.
+        let marker = persist_pending_conversion(config.state_dir, repo, name)?;
+
         if let Some(runner) = runner {
             client.delete_runner(repo, runner.id)?;
         }
         docker::remove_container(name)?;
-        docker::create_runner(&crate::docker::RunnerSpec {
-            name,
+
+        if !create_single_use_runner(
+            client,
+            config,
             repo,
-            permanent: true,
-            registration_token: &registration_token,
-            image: config.image,
-            labels: config.runner_labels,
-            no_default_labels: false,
-            ephemeral: true,
-            disable_update: config.disable_update,
-            cpus: config.cpus,
-            memory: config.memory,
-            pids_limit: config.pids_limit,
-            shared_cache_volume: config.shared_cache_volume,
-            cache_scope: config.cache_scope,
-            network: config.network,
-            seccomp_profile: config.seccomp_profile,
-            apparmor_profile: config.apparmor_profile,
-            docker_socket_gid: config.docker_socket_gid,
-            runner_home_size: config.runner_home_size,
-            home_backend: config.runner_home_backend,
-            rootfs_read_only: config.runner_rootfs_read_only,
-            secret_env: &secret_env,
-            gsr_policy_env: config.gsr_policy_env,
-            is_windows: false,
-            workflow_job_name: None,
-            workflow_run_id: None,
-            workflow_job_id: None,
-            workload_routing_id: None,
-            prewarm_workload_id: None,
-            prewarm_target_epoch: None,
-            prewarm_hold_until_epoch: None,
-            dock_target: false,
+            name,
+            &registration_token,
+            &secret_env,
             docker_socket_enabled,
-            docker_socket_hardening: config.docker_socket_hardening,
-            windows_hyperv_isolation: config.runner_windows_hyperv_isolation,
-        })?;
-        if !wait_for_online(client, repo, name, config.online_wait_timeout)? {
+        )? {
             return Ok(UpdateOutcome::Offline);
         }
+        remove_pending_conversion(&marker)?;
         return Ok(UpdateOutcome::Updated);
     }
 

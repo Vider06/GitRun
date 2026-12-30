@@ -474,13 +474,6 @@ fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
         .and_then(|path| fs::canonicalize(path).ok())
 }
 
-#[cfg(not(any(kani, verus)))]
-fn find_trusted_pkexec() -> Option<PathBuf> {
-    let path = PathBuf::from("/usr/bin/pkexec");
-    is_trusted_root_executable(&path)
-        .then(|| fs::canonicalize(path).ok())
-        .flatten()
-}
 
 #[cfg(not(any(kani, verus)))]
 pub fn configured_config_file() -> Option<PathBuf> {
@@ -691,8 +684,9 @@ pub fn restart_service() -> Result<(), String> {
 
     let gitrun = find_trusted_installed_gitrun_binary()
         .ok_or("trusted installed GitRun executable was not found for privileged service repair")?;
-    let pkexec = find_trusted_pkexec().ok_or("trusted /usr/bin/pkexec executable was not found")?;
-    let status = Command::new(pkexec)
+    let privilege_helper = gitrun_platform::trusted_privilege_escalation_binary()
+        .ok_or("no trusted pkexec, sudo or doas privilege helper was found")?;
+    let status = Command::new(privilege_helper)
         .arg(gitrun)
         .arg("--no-cat")
         .arg("repair-service")

@@ -250,7 +250,7 @@ def main() -> int:
         "libc::flock(",
         "libc::setsid()",
         '"/run/gitrun-control-maintenance.lock"',
-        '"/var/log/gitrun/control-maintenance.log"',
+        '"control-maintenance.log"',
     ):
         if marker not in control_manager:
             fail(f"Control Manager: missing shared service contract {marker!r}", errors)

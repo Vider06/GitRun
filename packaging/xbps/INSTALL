@@ -6,7 +6,7 @@ set -eu
 case "${ACTION:-}" in
     post)
         if [ "${UPDATE:-no}" = "yes" ] && command -v sv >/dev/null 2>&1; then
-            for service in gitrun gitrun-gsr; do
+            for service in gitrun-control gitrun gitrun-gsr; do
                 path="/var/service/$service"
                 if [ -L "$path" ] && sv status "$path" >/dev/null 2>&1; then
                     sv restart "$path" >/dev/null 2>&1 || {

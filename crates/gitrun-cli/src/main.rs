@@ -931,9 +931,11 @@ fn update_command(
                 &backup_root,
             )
             .err();
-            let restart_error = restart_scheduler_service().err();
+            let restart_error =
+                gitrun_setup::ensure_control_manager_service_with_binary(desktop_uid, &gitrun_binary)
+                    .err();
             return Err(format!(
-                "Control Manager installation failed: {error}; rollback: {}; scheduler recovery: {}",
+                "Control Manager installation failed: {error}; rollback: {}; native service recovery: {}",
                 rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
                 restart_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
             ).into());
@@ -953,19 +955,20 @@ fn update_command(
                 config_path.as_deref(),
                 &backup_root,
             );
-            let restore_result = restart_scheduler_service();
+            let restore_result =
+                gitrun_setup::ensure_control_manager_service_with_binary(desktop_uid, &gitrun_binary);
             return match (rollback_result, restore_result) {
                 (Ok(()), Ok(())) => Err(format!(
-                    "post-update doctor failed; GitRun was rolled back and the previous service restarted: {error}"
+                    "post-update doctor failed; GitRun was rolled back and the previous native services restarted: {error}"
                 ).into()),
                 (Err(rollback_error), Ok(())) => Err(format!(
                     "post-update doctor failed: {error}; rollback also failed: {rollback_error}"
                 ).into()),
                 (Ok(()), Err(restore_error)) => Err(format!(
-                    "post-update doctor failed and the rolled-back service could not restart: {error}; restore restart failed: {restore_error}"
+                    "post-update doctor failed and the rolled-back native services could not restart: {error}; restore restart failed: {restore_error}"
                 ).into()),
                 (Err(rollback_error), Err(restore_error)) => Err(format!(
-                    "post-update doctor failed: {error}; rollback failed: {rollback_error}; previous service restart failed: {restore_error}"
+                    "post-update doctor failed: {error}; rollback failed: {rollback_error}; previous native service restart failed: {restore_error}"
                 ).into()),
             };
         }

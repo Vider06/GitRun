@@ -201,18 +201,11 @@ pub fn enabled() -> bool {
     let Some(manager) = gitrun_platform::detect_service_manager() else {
         return false;
     };
-    let definitions: &[&str] = match manager {
-        gitrun_platform::ServiceManager::Systemd => &[
-            "/etc/systemd/system/gitrun-control.service",
-            "/usr/lib/systemd/system/gitrun-control.service",
-            "/lib/systemd/system/gitrun-control.service",
-        ],
-        gitrun_platform::ServiceManager::OpenRc => &["/etc/init.d/gitrun-control"],
-        gitrun_platform::ServiceManager::Runit => {
-            &["/etc/sv/gitrun-control/run", "/var/service/gitrun-control"]
-        }
-    };
-    definitions.iter().any(|path| Path::new(path).exists())
+    gitrun_platform::service_is_installed(
+        manager,
+        gitrun_platform::ManagedService::ControlManager,
+    )
+}
 }
 
 /// Send one bounded, structured request to the system control service.

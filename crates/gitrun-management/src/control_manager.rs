@@ -719,7 +719,6 @@ fn schedule_detached_maintenance_task(
     let log = OpenOptions::new()
         .create(true)
         .append(true)
-        .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&log_path)

@@ -2938,10 +2938,13 @@ pub fn ensure_control_manager_service_with_binary(
             // bootstrap path is responsible for enabling services.
             let recovery_installed = Path::new("/usr/local/bin/gitrun-recovery").is_file();
             install_gitrun_service_definitions(recovery_installed)?;
-            let program = gitrun_platform::trusted_service_manager_binary(manager)
-                .ok_or_else(|| SetupError::Command(format!(
-                    "trusted {} executable was not found", manager.as_str()
-                )))?;
+            let program =
+                gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
+                    SetupError::Command(format!(
+                        "trusted {} executable was not found",
+                        manager.as_str()
+                    ))
+                })?;
             restart_active_gitrun_services(manager, &program)?;
         }
     }
@@ -2963,31 +2966,21 @@ fn restart_active_gitrun_services(
         ManagedService::Scheduler,
         ManagedService::Gsr,
     ] {
-        let command = gitrun_platform::service_command(
-            manager,
-            ServiceAction::Status,
-            service,
-        );
+        let command = gitrun_platform::service_command(manager, ServiceAction::Status, service);
         let active = command.candidates.iter().any(|candidate| {
             Path::new(candidate) == program
-                && Command::new(program).args(&command.args).status()
+                && Command::new(program)
+                    .args(&command.args)
+                    .status()
                     .is_ok_and(|status| status.success())
         });
         if !active {
             continue;
         }
 
-        let restart = gitrun_platform::service_command(
-            manager,
-            ServiceAction::Restart,
-            service,
-        );
+        let restart = gitrun_platform::service_command(manager, ServiceAction::Restart, service);
         run_command(Command::new(program).args(&restart.args))?;
-        let status = gitrun_platform::service_command(
-            manager,
-            ServiceAction::Status,
-            service,
-        );
+        let status = gitrun_platform::service_command(manager, ServiceAction::Status, service);
         run_command(Command::new(program).args(&status.args))?;
     }
     Ok(())

@@ -351,6 +351,16 @@ def main() -> int:
             errors,
         )
 
+    for hook_path in (
+        "packaging/apk-post-upgrade",
+        "packaging/apk-pre-remove",
+        "packaging/xbps/INSTALL",
+        "packaging/xbps/REMOVE",
+    ):
+        hook = read(hook_path, errors)
+        if "gitrun-control" not in hook:
+            fail(f"{hook_path} does not manage the Control Manager lifecycle", errors)
+
     xbps_builder = read("scripts/ci/build-xbps-server-package.py", errors)
     for marker in (
         '"./etc/sv/gitrun-control/run"',

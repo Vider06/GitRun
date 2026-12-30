@@ -348,6 +348,16 @@ def main() -> int:
             errors,
         )
 
+    xbps_builder = read("scripts/ci/build-xbps-server-package.py", errors)
+    for marker in (
+        '"./etc/sv/gitrun-control/run"',
+        '"./etc/sv/gitrun-control/log/run"',
+        '"gitrun-control" not in install_hook_text',
+        '"gitrun-control" not in remove_hook_text',
+    ):
+        if marker not in xbps_builder:
+            fail(f"XBPS package builder does not enforce {marker}", errors)
+
     release = read(".github/workflows/release.yml", errors)
     for marker in (
         "packaging/openrc/gitrun",

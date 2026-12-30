@@ -2930,23 +2930,65 @@ pub fn ensure_control_manager_service_with_binary(
                     SetupError::Command("trusted systemctl executable was not found".into())
                 })?;
             run_command(Command::new(&systemctl).args(["daemon-reload"]))?;
-            for service in [
-                "gitrun-control.service",
-                "gitrun.service",
-                "gitrun-gsr.service",
-            ] {
-                run_command(Command::new(&systemctl).args(["enable", service]))?;
-                run_command(Command::new(&systemctl).args(["restart", service]))?;
-                run_command(Command::new(&systemctl).args(["is-active", "--quiet", service]))?;
-            }
+            restart_active_gitrun_services(manager, &systemctl)?;
         }
         gitrun_platform::ServiceManager::OpenRc | gitrun_platform::ServiceManager::Runit => {
-            // Reinstall all three native service definitions before restarting
-            // them. This is the update/repair path as well as the first-run path.
+            // Reinstall definitions without changing the administrator's
+            // enabled/disabled or active/inactive choices. The first-install
+            // bootstrap path is responsible for enabling services.
             let recovery_installed = Path::new("/usr/local/bin/gitrun-recovery").is_file();
             install_gitrun_service_definitions(recovery_installed)?;
-            start_gitrun_services()?;
+            let program = gitrun_platform::trusted_service_manager_binary(manager)
+                .ok_or_else(|| SetupError::Command(format!(
+                    "trusted {} executable was not found", manager.as_str()
+                )))?;
+            restart_active_gitrun_services(manager, &program)?;
         }
+    }
+    Ok(())
+}
+
+/// Restart only services that were already active before an upgrade.
+/// This deliberately does not enable, add to a runlevel, or link any service:
+/// administrator-managed disabled and stopped states therefore survive repair.
+#[cfg(not(any(kani, verus)))]
+fn restart_active_gitrun_services(
+    manager: gitrun_platform::ServiceManager,
+    program: &Path,
+) -> Result<(), SetupError> {
+    use gitrun_platform::{ManagedService, ServiceAction};
+
+    for service in [
+        ManagedService::ControlManager,
+        ManagedService::Scheduler,
+        ManagedService::Gsr,
+    ] {
+        let command = gitrun_platform::service_command(
+            manager,
+            ServiceAction::Status,
+            service,
+        );
+        let active = command.candidates.iter().any(|candidate| {
+            Path::new(candidate) == program
+                && Command::new(program).args(&command.args).status()
+                    .is_ok_and(|status| status.success())
+        });
+        if !active {
+            continue;
+        }
+
+        let restart = gitrun_platform::service_command(
+            manager,
+            ServiceAction::Restart,
+            service,
+        );
+        run_command(Command::new(program).args(&restart.args))?;
+        let status = gitrun_platform::service_command(
+            manager,
+            ServiceAction::Status,
+            service,
+        );
+        run_command(Command::new(program).args(&status.args))?;
     }
     Ok(())
 }

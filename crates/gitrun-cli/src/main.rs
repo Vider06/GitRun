@@ -3638,9 +3638,6 @@ fn run_platform() -> i32 {
 }
 
 fn run_doctor() -> i32 {
-    #[cfg(unix)]
-    use std::os::unix::fs::FileTypeExt;
-
     println!("GitRun doctor: checking installation, configuration and runtime health");
     let mut failures = 0usize;
     let mut warnings = 0usize;

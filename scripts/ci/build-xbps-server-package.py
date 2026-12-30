@@ -59,20 +59,6 @@ def build_server_package(args: argparse.Namespace) -> Path:
         )
     if not install_hook.is_file() or not remove_hook.is_file():
         raise FileNotFoundError("XBPS lifecycle hook source is missing")
-    install_hook_text = install_hook.read_text(encoding="utf-8")
-    remove_hook_text = remove_hook.read_text(encoding="utf-8")
-    if (
-        "sv restart" not in install_hook_text
-        or "gitrun-control" not in install_hook_text
-    ):
-        raise RuntimeError(
-            f"XBPS INSTALL hook for {args.package_id} does not restart the Control Manager and active runit services on upgrade"
-        )
-    if "sv down" not in remove_hook_text or "gitrun-control" not in remove_hook_text:
-        raise RuntimeError(
-            f"XBPS REMOVE hook for {args.package_id} does not stop the Control Manager and runit services before removal"
-        )
-
     # xbps-create derives install-script/remove-script metadata from these
     # files at the root of its package staging directory. Checking the source
     # files alone is insufficient: without staging them the archive has no
@@ -179,13 +165,13 @@ def build_server_package(args: argparse.Namespace) -> Path:
         cwd=repository,
         env=environment,
     )
-    if "sv restart" not in install_script:
+    if "sv restart" not in install_script or "gitrun-control" not in install_script:
         raise RuntimeError(
-            f"XBPS archive {archive.name} has no INSTALL metadata with the runit upgrade restart"
+            f"XBPS archive {archive.name} has no INSTALL metadata that restarts the Control Manager and runit services"
         )
-    if "sv down" not in remove_script:
+    if "sv down" not in remove_script or "gitrun-control" not in remove_script:
         raise RuntimeError(
-            f"XBPS archive {archive.name} has no REMOVE metadata with the runit shutdown"
+            f"XBPS archive {archive.name} has no REMOVE metadata that stops the Control Manager and runit services"
         )
 
     final_path = output / f"GitRun-Server-{args.version}-linux-{args.cpu}-xbps.xbps"

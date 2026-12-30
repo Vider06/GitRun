@@ -40,9 +40,8 @@ pub use reconcile::{Action, ReconcileInput};
 // `main()`/reconcile loop.
 //
 // Flow per poll cycle, per configured repository:
-// 1. Snapshot the world: managed Docker containers on the local daemon
-//    and every configured Logic Containers VM backend, GitHub runner
-//    registrations, and queued self-hosted jobs.
+// 1. Snapshot the world: managed Docker containers on the local Linux daemon,
+//    GitHub runner registrations, and queued self-hosted jobs.
 // 2. Feed the snapshot to `reconcile::plan()` (pure, no I/O) to get an
 //    ordered `Vec<Action>`.
 // 3. Execute each action against Docker/GitHub, logging and continuing past
@@ -522,23 +521,17 @@ fn sleep_interruptible(total: Duration, stopping: &Arc<AtomicBool>) {
 /// intentionally still pass an empty label set, since neither is "for" one
 /// specific job.
 ///
-/// A `Backend::Vm` match no longer silently falls back to the local host:
-/// it goes through `vm_resolution::resolve_or_spawn`, which is itself
-/// non-blocking (see that module's doc comment) — if the VM isn't resolved
-/// yet this call, no runner is created locally, but a background thread
-/// is working on bringing the VM up (KVM preferred, operator asked
-/// via the dashboard if it fails, VirtualBox as the explicit fallback) and
-/// a *later* cycle will get the real `DockerHost::Remote` once it's ready.
+/// Legacy `Backend::Vm` rules are rejected during validation. Remote
+/// Docker runner creation is unsupported because the mandatory GitRun API
+/// socket is not forwarded into guests, and Windows workloads are unsupported.
 ///
-/// Returns `(backend, image, is_windows)` — `is_windows` comes from the
-/// matched VM's own definition (`VmConfig::is_windows`) rather than being
-/// guessed from the backend shape, since a `Remote` backend alone doesn't
-/// say what OS is on the other end.
+/// Returns the local Linux Docker backend and selected image, or `None` when
+/// Logic Containers configuration is invalid or targets an unsupported backend.
 #[cfg(not(any(kani, verus)))]
 fn resolve_backend_and_image(
     config: &Config,
     state_dir: &std::path::Path,
-    vm_registry: &VmResolutionRegistry,
+    _vm_registry: &VmResolutionRegistry,
     job_labels: &[String],
 ) -> Option<(docker::DockerHost, String, bool)> {
     let rules_path = state_dir.join("logic-containers.json");
@@ -557,45 +550,11 @@ fn resolve_backend_and_image(
         Some((logic_containers::Backend::LocalLinux, image)) => {
             Some((docker::DockerHost::Local, image.to_owned(), false))
         }
-        Some((logic_containers::Backend::Vm { vm_name }, image)) => {
-            // Reloaded fresh every call, same as `rules` above — an
-            // operator can add/edit VMs from the dashboard while the
-            // autoscaler is running, and this needs to see that without a
-            // restart. `vm-configs.json` is small and this runs once per
-            // dynamic runner creation, not in a tight loop, so re-reading
-            // it here isn't a meaningful cost.
-            let vm_defs = match vm::load_vm_configs(state_dir) {
-                Ok(defs) => defs,
-                Err(error) => {
-                    eprintln!("gitrun-autoscaler: could not load VM configs: {error}");
-                    // A configured VM target must never degrade to the local
-                    // host because its definition file is unreadable/corrupt.
-                    return None;
-                }
-            };
-            let Some(vm_config) = vm::find_vm_config(&vm_defs, vm_name) else {
-                eprintln!(
-                    "gitrun-autoscaler: Logic Containers rule targets VM '{vm_name}', but no VM with that name is configured — runner creation deferred"
-                );
-                return None;
-            };
-            match vm_resolution::resolve_or_spawn(vm_registry, state_dir, vm_config) {
-                vm_resolution::VmResolutionResult::Ready(host) => {
-                    Some((host, image.to_owned(), vm_config.is_windows))
-                }
-                vm_resolution::VmResolutionResult::Resolving => {
-                    eprintln!(
-                        "gitrun-autoscaler: VM '{vm_name}' isn't ready yet; runner creation deferred while hypervisor setup or liveness verification is in progress"
-                    );
-                    None
-                }
-                vm_resolution::VmResolutionResult::Failed(error) => {
-                    eprintln!(
-                        "gitrun-autoscaler: VM '{vm_name}' resolution failed; runner creation deferred: {error}"
-                    );
-                    None
-                }
-            }
+        Some((logic_containers::Backend::Vm { vm_name }, _image)) => {
+            eprintln!(
+                "gitrun-autoscaler: Logic Containers VM backend '{vm_name}' is unsupported; remote runner daemons cannot receive the GitRun API socket"
+            );
+            None
         }
         None => Some((
             docker::DockerHost::Local,
@@ -605,15 +564,14 @@ fn resolve_backend_and_image(
     }
 }
 
-/// Inventory every Docker backend that can receive runners through the
-/// validated Logic Containers rules. A configured VM that cannot be resolved
-/// or inventoried makes the snapshot incomplete, so reconciliation fails
-/// closed instead of creating runners against an understated global cap.
+/// Inventory the only supported runner backend: the local Linux Docker
+/// daemon. Legacy VM-backed Logic Containers rules fail validation, so the
+/// scheduler never silently inventories or targets a remote daemon.
 #[cfg(not(any(kani, verus)))]
 fn managed_containers_for_reconcile(
     _config: &Config,
     state_dir: &std::path::Path,
-    vm_registry: &VmResolutionRegistry,
+    _vm_registry: &VmResolutionRegistry,
     repo: &str,
 ) -> Result<Vec<docker::ManagedContainer>, Box<dyn std::error::Error>> {
     let mut containers =
@@ -625,50 +583,14 @@ fn managed_containers_for_reconcile(
             ))
         },
     )?;
-    let mut vm_names = std::collections::BTreeSet::new();
-    for rule in &rules {
-        if let logic_containers::Backend::Vm { vm_name } = &rule.backend {
-            vm_names.insert(vm_name.clone());
-        }
-    }
-    if vm_names.is_empty() {
-        return Ok(containers);
-    }
-    let vm_configs = vm::load_vm_configs(state_dir).map_err(|error| {
-        std::io::Error::other(format!(
-            "cannot load configured VM backends for runner inventory: {error}"
-        ))
-    })?;
-    for vm_name in vm_names {
-        let vm_config = vm::find_vm_config(&vm_configs, &vm_name).ok_or_else(|| {
-            std::io::Error::other(format!(
-                "Logic Containers references VM '{vm_name}' but no VM configuration exists; refusing an incomplete runner inventory"
-            ))
-        })?;
-        let host = match vm_resolution::resolve_or_spawn_with_timeout(
-            vm_registry,
-            state_dir,
-            vm_config,
-            std::time::Duration::from_secs(30),
-        ) {
-            vm_resolution::VmResolutionResult::Ready(host) => host,
-            vm_resolution::VmResolutionResult::Resolving => {
-                return Err(std::io::Error::other(format!(
-                    "VM backend '{vm_name}' is not ready for runner inventory; deferring reconciliation"
-                )).into())
-            }
-            vm_resolution::VmResolutionResult::Failed(error) => {
-                return Err(std::io::Error::other(format!(
-                    "VM backend '{vm_name}' could not be inventoried: {error}"
-                )).into())
-            }
-        };
-        let backend_id = format!("vm:{vm_name}");
-        containers.extend(docker::managed_containers_on_backend(
-            &host,
-            &backend_id,
-            repo,
-        )?);
+    if rules
+        .iter()
+        .any(|rule| matches!(&rule.backend, logic_containers::Backend::Vm { .. }))
+    {
+        return Err(std::io::Error::other(
+            "legacy VM-backed Logic Containers rules are unsupported; remove them before starting runner reconciliation",
+        )
+        .into());
     }
     Ok(containers)
 }
@@ -3527,110 +3449,132 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
     ) -> Vec<String> {
         const MAX_MATRIX_EXPANSIONS: usize = 256;
         const MAX_MATRIX_EXPANSION_BYTES: usize = 64 * 1024;
+
+        fn append_bounded(output: &mut String, fragment: &str, total_bytes: usize) -> bool {
+            const MAX_MATRIX_EXPANSION_BYTES: usize = 64 * 1024;
+            let Some(candidate_bytes) = output.len().checked_add(fragment.len()) else {
+                return false;
+            };
+            let Some(all_bytes) = total_bytes.checked_add(candidate_bytes) else {
+                return false;
+            };
+            if all_bytes > MAX_MATRIX_EXPANSION_BYTES {
+                return false;
+            }
+            output.push_str(fragment);
+            true
+        }
+
         if template.len() > MAX_MATRIX_EXPANSION_BYTES {
             return Vec::new();
         }
 
-        fn placeholders_for(template: &str, variable: &str) -> Vec<String> {
-            let mut placeholders = Vec::new();
-            let mut cursor = 0;
-            while let Some(relative) = template[cursor..].find("${{") {
-                let start = cursor + relative;
-                let Some(end_relative) = template[start + 3..].find("}}") else {
-                    break;
-                };
-                let end = start + 3 + end_relative + 2;
-                let expression = template[start + 3..end - 2].trim();
-                if expression
-                    .strip_prefix("matrix.")
-                    .is_some_and(|name| name.trim() == variable)
-                {
-                    placeholders.push(template[start..end].to_owned());
-                }
-                cursor = end;
-            }
-            placeholders
-        }
-
-        let mut expanded = vec![template.to_owned()];
-        let mut processed = std::collections::HashSet::new();
-        let mut cursor = 0;
-        while let Some(start_rel) = template[cursor..].find("${{") {
-            let start = cursor + start_rel;
-            let Some(end_rel) = template[start + 3..].find("}}") else {
+        // Discover dimensions only from the original template. Values inserted
+        // below are appended as opaque text and are never parsed as expressions.
+        let mut dimensions: Vec<(&str, &Vec<String>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor = 0usize;
+        while let Some(relative_start) = template[cursor..].find("${{") {
+            let start = cursor + relative_start;
+            let expression_start = start + 3;
+            let Some(relative_end) = template[expression_start..].find("}}") else {
                 break;
             };
-            let end = start + 3 + end_rel;
-            let expression = template[start + 3..end].trim();
-            let Some(variable) = expression.strip_prefix("matrix.").map(str::trim) else {
-                cursor = end + 2;
-                continue;
-            };
-            if !processed.insert(variable.to_owned()) {
-                cursor = end + 2;
-                continue;
-            }
-            let Some(options) = values.get(variable) else {
-                cursor = end + 2;
-                continue;
-            };
-            let placeholders = placeholders_for(template, variable);
-            if placeholders.is_empty() || options.is_empty() {
-                cursor = end + 2;
-                continue;
-            }
-
-            // Repeated references to one matrix dimension share one value;
-            // only distinct dimensions multiply the expansion count. Check
-            // both budgets before allocating the next result vector.
-            let next_count = expanded.len().checked_mul(options.len());
-            let removed_bytes = placeholders.iter().map(String::len).sum::<usize>();
-            let option_bytes = options
-                .iter()
-                .try_fold(0usize, |total, option| total.checked_add(option.len()));
-            let Some(next_count) = next_count.filter(|count| *count <= MAX_MATRIX_EXPANSIONS)
-            else {
-                return Vec::new();
-            };
-            let Some(option_bytes) = option_bytes else {
-                return Vec::new();
-            };
-            let mut next_bytes = 0usize;
-            for prefix in &expanded {
-                let Some(base_len) = prefix.len().checked_sub(removed_bytes) else {
-                    return Vec::new();
-                };
-                let Some(replacement_bytes) = placeholders.len().checked_mul(option_bytes) else {
-                    return Vec::new();
-                };
-                let Some(per_prefix) = base_len
-                    .checked_mul(options.len())
-                    .and_then(|base| base.checked_add(replacement_bytes))
-                else {
-                    return Vec::new();
-                };
-                let Some(total) = next_bytes.checked_add(per_prefix) else {
-                    return Vec::new();
-                };
-                next_bytes = total;
-            }
-            if next_bytes > MAX_MATRIX_EXPANSION_BYTES {
-                return Vec::new();
-            }
-
-            let mut next = Vec::with_capacity(next_count);
-            for prefix in &expanded {
-                for option in options {
-                    let mut candidate = prefix.clone();
-                    for placeholder in &placeholders {
-                        candidate = candidate.replace(placeholder, option);
+            let end = expression_start + relative_end;
+            let expression = template[expression_start..end].trim();
+            if let Some(variable) = expression.strip_prefix("matrix.") {
+                let variable = variable.trim();
+                if seen.insert(variable) {
+                    if let Some(options) = values.get(variable) {
+                        if options.is_empty() {
+                            return Vec::new();
+                        }
+                        dimensions.push((variable, options));
                     }
-                    next.push(candidate);
                 }
             }
-            expanded = next;
             cursor = end + 2;
         }
+
+        if dimensions.is_empty() {
+            return vec![template.to_owned()];
+        }
+
+        let Some(expansion_count) = dimensions.iter().try_fold(1usize, |count, (_, options)| {
+            count.checked_mul(options.len())
+        }) else {
+            return Vec::new();
+        };
+        if expansion_count > MAX_MATRIX_EXPANSIONS {
+            return Vec::new();
+        }
+
+        let dimension_indices: std::collections::HashMap<&str, usize> = dimensions
+            .iter()
+            .enumerate()
+            .map(|(index, (variable, _))| (*variable, index))
+            .collect();
+        let mut indices = vec![0usize; dimensions.len()];
+        let mut expanded = Vec::with_capacity(expansion_count);
+        let mut total_bytes = 0usize;
+
+        for _ in 0..expansion_count {
+            let mut candidate = String::new();
+            cursor = 0;
+            while let Some(relative_start) = template[cursor..].find("${{") {
+                let start = cursor + relative_start;
+                let expression_start = start + 3;
+                let Some(relative_end) = template[expression_start..].find("}}") else {
+                    if !append_bounded(&mut candidate, &template[cursor..], total_bytes) {
+                        return Vec::new();
+                    }
+                    cursor = template.len();
+                    break;
+                };
+                let end = expression_start + relative_end;
+                if !append_bounded(&mut candidate, &template[cursor..start], total_bytes) {
+                    return Vec::new();
+                }
+
+                let expression = template[expression_start..end].trim();
+                let replacement = expression
+                    .strip_prefix("matrix.")
+                    .map(str::trim)
+                    .and_then(|variable| {
+                        dimension_indices
+                            .get(variable)
+                            .map(|index| dimensions[*index].1[indices[*index]].as_str())
+                    })
+                    .unwrap_or(&template[start..end + 2]);
+                if !append_bounded(&mut candidate, replacement, total_bytes) {
+                    return Vec::new();
+                }
+                cursor = end + 2;
+            }
+
+            if cursor < template.len()
+                && !append_bounded(&mut candidate, &template[cursor..], total_bytes)
+            {
+                return Vec::new();
+            }
+            let Some(next_total) = total_bytes.checked_add(candidate.len()) else {
+                return Vec::new();
+            };
+            if next_total > MAX_MATRIX_EXPANSION_BYTES {
+                return Vec::new();
+            }
+            total_bytes = next_total;
+            expanded.push(candidate);
+
+            for index in (0..indices.len()).rev() {
+                indices[index] += 1;
+                if indices[index] < dimensions[index].1.len() {
+                    break;
+                }
+                indices[index] = 0;
+            }
+        }
+
         expanded
     }
 
@@ -5569,6 +5513,26 @@ jobs:
             (0..257).map(|index| format!("v{index}")).collect::<Vec<_>>().join(", ")
         );
         assert!(workflow_matrix_display_names(&oversized).is_empty());
+    }
+
+    #[test]
+    fn matrix_values_containing_expressions_are_never_recursively_expanded() {
+        let workflow = r#"
+jobs:
+  cache:
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    strategy:
+      matrix:
+        os: ["${{ matrix.arch }}", linux]
+        arch: [x86_64, arm64]
+"#;
+        let names = workflow_matrix_display_names(workflow);
+        assert!(names.contains("${{ matrix.arch }}-x86_64"));
+        assert!(names.contains("${{ matrix.arch }}-arm64"));
+        assert!(names.contains("linux-x86_64"));
+        assert!(names.contains("linux-arm64"));
+        assert!(!names.contains("x86_64-x86_64"));
+        assert!(!names.contains("arm64-arm64"));
     }
 
     #[test]

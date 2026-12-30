@@ -18,4 +18,6 @@ fi
 
 # Recovery is a separate diagnostic/startup application, not a drop-in CLI.
 # OpenRC and runit service commands must be dispatched to the canonical CLI.
+# VM disk provisioning runs as root and needs a deterministic service HOME.
+export HOME=/root
 exec "$executable" "$@"

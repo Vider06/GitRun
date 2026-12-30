@@ -1239,6 +1239,31 @@ mod verus_verification {
             assert(ViolationAction::KillAndBan.as_config_str() == "kill_and_ban");
         }
     }
+    #[test]
+    fn command_policy_entry_points_agree_for_the_same_executable_and_argv() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::new(true, baseline_patterns()),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::new(true, vec!["cargo".into()]),
+        };
+        let allowed_args = vec!["test".to_owned(), "--release".to_owned()];
+        let from_command = policy.evaluate("cargo test --release");
+        let from_invocation = policy.evaluate_invocation("cargo", &allowed_args);
+        let from_execve = policy.evaluate_execve("cargo", Some("cargo"), &allowed_args);
+        assert_eq!(from_command, Decision::Allowed);
+        assert_eq!(from_command, from_invocation);
+        assert_eq!(from_invocation, from_execve);
+
+        let denied_args = vec!["rm".to_owned(), "-rf".to_owned(), "/".to_owned()];
+        let from_command = policy.evaluate("sudo rm -rf /");
+        let from_invocation = policy.evaluate_invocation("sudo", &denied_args);
+        let from_execve = policy.evaluate_execve("sudo", Some("sudo"), &denied_args);
+        assert!(matches!(from_command, Decision::Denied { .. }));
+        assert_eq!(from_command, from_invocation);
+        assert_eq!(from_invocation, from_execve);
+    }
+
+
 }
 
 #[cfg(kani)]

@@ -176,6 +176,17 @@ jobs:
             }
           }
 
+      - name: Normalize tracked shell-script executable modes
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' path; do
+            if [[ -f "$path" && ! -L "$path" ]]; then
+              chmod +x "$path"
+              git update-index --chmod=+x "$path"
+            fi
+          done < <(git ls-files -z -- '*.sh')
+
       - name: Commit and push formatting changes
         shell: bash
         env:

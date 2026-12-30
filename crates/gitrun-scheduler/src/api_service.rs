@@ -1250,16 +1250,51 @@ fn validate_verified_caller_binding(
 const PACKAGE_MANAGER_SCRIPT: &str = r#"
 apt_package_name_is_literal() {
   case "$1" in
-    ""|[!a-z0-9]*|*[!a-z0-9+.-]*|*.) return 1 ;;
+    ""|*:*:*) return 1 ;;
+    *:*)
+      package="${1%%:*}"
+      architecture="${1#*:}"
+      case "$package" in
+        ""|[!a-z0-9]*|*[!a-z0-9+.-]*|*.) return 1 ;;
+      esac
+      case "$architecture" in
+        ""|[!a-z0-9]*|*[!a-z0-9-]*|*-) return 1 ;;
+      esac
+      ;;
+    *)
+      case "$1" in
+        [!a-z0-9]*|*[!a-z0-9+.-]*|*.) return 1 ;;
+      esac
+      ;;
   esac
   return 0
 }
+apt_package_arch_is_enabled() {
+  case "$1" in
+    *:*) architecture="${1#*:}" ;;
+    *) return 0 ;;
+  esac
+  [ "$architecture" = "all" ] && return 0
+  native_arch="$(dpkg --print-architecture 2>/dev/null)" || return 1
+  [ "$architecture" = "$native_arch" ] && return 0
+  dpkg --print-foreign-architectures 2>/dev/null | grep -Fxq -- "$architecture"
+}
 apt_package_is_available() {
-  apt_package_name_is_literal "$1" && apt-cache pkgnames | grep -Fxq -- "$1"
+  apt_package_name_is_literal "$1" || return 1
+  apt_package_arch_is_enabled "$1" || return 1
+  package="${1%%:*}"
+  apt-cache pkgnames | grep -Fxq -- "$package"
 }
 apt_package_is_installed() {
-  apt_package_name_is_literal "$1" &&
-    dpkg-query -W -f='${Package}\n' -- "$1" 2>/dev/null | grep -Fxq -- "$1"
+  apt_package_name_is_literal "$1" || return 1
+  case "$1" in
+    *:*)
+      dpkg-query -W -f='${Package}:${Architecture}\n' -- "$1" 2>/dev/null | grep -Fxq -- "$1"
+      ;;
+    *)
+      dpkg-query -W -f='${Package}\n' -- "$1" 2>/dev/null | grep -Fxq -- "$1"
+      ;;
+  esac
 }
 case "$1" in
   install)
@@ -6666,16 +6701,42 @@ fn ensure_safe_logical_name(name: &str) -> Result<(), ExecutionError> {
 }
 
 fn ensure_safe_package_name(value: &str) -> Result<(), ExecutionError> {
-    let bytes = value.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 256
+    let (name, architecture) = match value.split_once(':') {
+        Some((name, architecture))
+            if !name.is_empty()
+                && !architecture.is_empty()
+                && !architecture.contains(':') =>
+        {
+            (name, Some(architecture))
+        }
+        Some(_) => {
+            return Err(failed("package name must be a literal package identifier"));
+        }
+        None => (value, None),
+    };
+    let bytes = name.as_bytes();
+    if value.is_empty()
+        || value.len() > 256
+        || bytes.is_empty()
         || !bytes[0].is_ascii_alphanumeric()
-        || value.ends_with('.')
+        || name.ends_with('.')
         || !bytes
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(byte))
     {
         return Err(failed("package name must be a literal package identifier"));
+    }
+    if let Some(architecture) = architecture {
+        let architecture_bytes = architecture.as_bytes();
+        if architecture_bytes.is_empty()
+            || !architecture_bytes[0].is_ascii_alphanumeric()
+            || architecture.ends_with('-')
+            || !architecture_bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        {
+            return Err(failed("package name must be a literal package identifier"));
+        }
     }
     Ok(())
 }
@@ -8240,8 +8301,21 @@ mod package_name_validation_tests {
     }
 
     #[test]
-    fn rejects_apt_regex_and_option_like_package_names() {
-        for name in ["curl.", "lib.*", "-f", "foo*"] {
+    fn validates_apt_package_identifiers_and_architecture_qualifiers() {
+        assert!(ensure_safe_package_name("libc6:i386").is_ok());
+        assert!(ensure_safe_package_name("libc6:amd64").is_ok());
+        assert!(ensure_safe_package_name("gcc-c++").is_ok());
+
+        for name in [
+            "curl.",
+            "lib.*",
+            "-f",
+            "foo*",
+            "libc6:",
+            "libc6:i386:amd64",
+            "libc6:../etc",
+            "libc6:arm64-",
+        ] {
             assert!(ensure_safe_package_name(name).is_err(), "accepted {name:?}");
         }
     }

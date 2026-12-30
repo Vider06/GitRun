@@ -1,42 +1,9 @@
-//! VM lifecycle for Logic Containers' Windows (or any non-Linux ISO)
-//! support, across two possible hypervisors.
+//! VM lifecycle and managed disk primitives for supported Linux hosts.
 //!
-//! Model, as designed with the operator: GitRun provisions VMs *ahead of
-//! time* based on configuration — not on demand per job. Each configured VM
-//! runs its own Docker daemon (Docker Desktop/Engine inside the VM), and
-//! Logic Containers rules target a VM by name (`Backend::Vm { vm_name }` in
-//! `logic_containers.rs`); the *containers* inside that VM are still the
-//! scaling unit, created and destroyed the same way Linux runner containers
-//! are — just via a remote Docker host (`docker::DockerHost::Remote`)
-//! pointed at the VM's Docker endpoint (guest IP for KVM, host-side forwarded
-//! localhost endpoint for VirtualBox).
-//!
-//! Hypervisor choice: **KVM/libvirt is preferred** — it's native to the
-//! Linux kernel, has no licensing caveats for commercial use (VirtualBox's
-//! Extension Pack does, for some features), and is meaningfully faster than
-//! VirtualBox's software/hybrid virtualization for CI workloads where build
-//! time matters. **VirtualBox is the fallback** when KVM isn't usable (no
-//! `/dev/kvm`, virtualization not exposed to the host, `virsh` unavailable)
-//! — chosen automatically, or offered as a one-time prompt: "KVM is not
-//! available on this host. Try VirtualBox instead?" (see
-//! `HypervisorChoice`/`resolve_hypervisor_choice`, which the dashboard/CLI
-//! should call rather than hardcoding either backend).
-//!
-//! Both hypervisors are driven via their CLI tools (`virsh` for KVM/libvirt,
-//! `VBoxManage` for VirtualBox) rather than native library bindings — same
-//! shelling-out style already used for Docker elsewhere in this crate, and
-//! it avoids pulling in libvirt's C bindings (a linking dependency this
-//! sandbox can't verify anyway) for a fairly small set of lifecycle ops.
-//!
-//! What this module does NOT do (explicitly out of scope for this pass):
-//! - Install either hypervisor's packages automatically — see
-//!   `install_instructions`, which returns guidance text rather than
-//!   executing anything, deliberately (see that function's doc comment).
-//! - Provide a Windows ISO/image — that's the operator's to supply; GitRun
-//!   cannot legally distribute Windows.
-//! - Configure Docker *inside* the VM automatically on first boot — assumes
-//!   a `base_disk_image` that already has Docker configured and listening on
-//!   `docker_port`.
+//! KVM/libvirt is preferred when available, with VirtualBox as a conditional
+//! fallback. These primitives do not make a VM's Docker daemon a supported
+//! runner backend: Linux runners require the local GitRun API socket, which
+//! is not forwarded into remote guests. Windows workloads are unsupported.
 
 #[cfg(verus)]
 use vstd::prelude::{verus_spec, verus_verify, SpecOrd};
@@ -49,6 +16,8 @@ use std::collections::HashSet;
 use std::fs;
 #[cfg(not(any(kani, verus)))]
 use std::io::Read;
+#[cfg(not(any(kani, verus)))]
+use std::ffi::{OsStr, OsString};
 #[cfg(not(any(kani, verus)))]
 use std::path::{Path, PathBuf};
 #[cfg(not(any(kani, verus)))]
@@ -121,10 +90,9 @@ pub enum ActivationMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg(not(any(kani, verus)))]
 pub struct VmConfig {
-    /// VM name (also how Logic Containers rules reference it via
-    /// `Backend::Vm { vm_name }`). Must be unique across both hypervisors —
-    /// callers shouldn't assume which one actually owns a given name without
-    /// checking `VmConfig::hypervisor`.
+    /// VM definition name. Must be unique across both hypervisors — callers
+    /// shouldn't assume which one owns a given name without checking
+    /// `VmConfig::hypervisor`.
     pub name: String,
     /// Hypervisor used by direct VM lifecycle calls. The automatic
     /// `vm_resolution` flow starts with its KVM-preferred probing policy and
@@ -132,12 +100,9 @@ pub struct VmConfig {
     /// part of the persisted VM definition and changes its configuration
     /// identity.
     pub hypervisor: HypervisorKind,
-    /// Path to the base disk image to clone from when provisioning — e.g. a
-    /// prepared Windows Server image with Docker already installed, or a
-    /// Linux image the operator wants to run as a VM instead of a container
-    /// for stronger isolation. The path must point to a regular file;
-    /// hypervisor-specific image format compatibility is checked by the
-    /// hypervisor tools during provisioning.
+    /// Path to the base disk image to clone from when provisioning. The path
+    /// must point to a regular file; hypervisor-specific image format
+    /// compatibility is checked by the hypervisor tools during provisioning.
     pub base_disk_image: String,
     pub memory_mb: u32,
     pub cpus: u32,
@@ -151,13 +116,23 @@ pub struct VmConfig {
     #[serde(default)]
     pub docker_tls_cert_dir: String,
     pub activation: ActivationMode,
-    /// Whether this VM runs Windows — used to pick the Windows-appropriate
-    /// `docker::RunnerSpec` flags (see `RunnerSpec::is_windows`'s doc
-    /// comment) once a runner container is created inside it. `false` for
-    /// a Linux VM used for stronger isolation rather than an OS GitRun
-    /// can't run as a plain container.
+    /// Legacy metadata retained for reading existing VM definitions. A true
+    /// value is rejected because Windows workloads are unsupported by GitRun.
     pub is_windows: bool,
 }
+
+
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg(not(any(kani, verus)))]
+struct ManagedDiskIdentity {
+    version: u8,
+    vm_name: String,
+    configured_base_disk_image: String,
+    resolved_base_disk_image_hex: String,
+}
+
+#[cfg(not(any(kani, verus)))]
+const MAX_MANAGED_DISK_IDENTITY_BYTES: usize = 16 * 1024;
 
 /// Loads VM definitions from `{state_dir}/vm-configs.json` — the same file
 /// and format the dashboard's `list_vm_configs`/`save_vm_config` Tauri
@@ -192,6 +167,12 @@ fn validate_vm_configs(configs: &[VmConfig]) -> Result<()> {
     let mut virtualbox_ports = HashSet::new();
 
     for config in configs {
+        if config.is_windows {
+            return Err(VmError::InvalidConfig(format!(
+                "VM '{}' requests Windows workloads, but Windows is unsupported by GitRun",
+                config.name
+            )));
+        }
         let name = config.name.trim();
         if !vm_name_shape_is_valid(
             !name.is_empty(),
@@ -540,7 +521,11 @@ fn run_tool(program: &str, args: &[&str]) -> Result<Output> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn run_tool_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<Output> {
+fn run_tool_with_timeout<S: AsRef<OsStr>>(
+    program: &str,
+    args: &[S],
+    timeout: Duration,
+) -> Result<Output> {
     let mut child = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
@@ -569,6 +554,11 @@ fn run_tool_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Res
         })
     });
 
+    let rendered_args = args
+        .iter()
+        .map(|argument| argument.as_ref().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
     let deadline = Instant::now()
         .checked_add(timeout)
         .unwrap_or_else(Instant::now);
@@ -582,8 +572,7 @@ fn run_tool_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Res
                 let _ = stdout.map(|handle| handle.join());
                 let _ = stderr.map(|handle| handle.join());
                 return Err(VmError::CommandTimeout(format!(
-                    "{program} {}",
-                    args.join(" ")
+                    "{program} {rendered_args}"
                 )));
             }
             None => thread::sleep(Duration::from_millis(50)),
@@ -619,12 +608,21 @@ fn run_checked(kind: HypervisorKind, args: &[&str]) -> Result<String> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn run_tool_checked_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Result<()> {
+fn run_tool_checked_with_timeout<S: AsRef<OsStr>>(
+    program: &str,
+    args: &[S],
+    timeout: Duration,
+) -> Result<()> {
     let output = run_tool_with_timeout(program, args, timeout)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let rendered_args = args
+            .iter()
+            .map(|argument| argument.as_ref().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
         return Err(VmError::Command(if stderr.is_empty() {
-            format!("{program} command '{}' failed", args.join(" "))
+            format!("{program} command '{rendered_args}' failed")
         } else {
             stderr
         }));
@@ -666,6 +664,11 @@ fn managed_disk_directory_at(home: &Path) -> Result<PathBuf> {
         ));
     }
     let mut current = fs::canonicalize(home)?;
+    if current.to_str().is_none() {
+        return Err(VmError::InvalidConfig(
+            "VM disk storage HOME must be UTF-8 for libvirt XML paths".into(),
+        ));
+    }
     for (index, component) in [".local", "share", "gitrun", "vm-disks"].iter().enumerate() {
         current.push(component);
         match fs::symlink_metadata(&current) {
@@ -717,15 +720,36 @@ fn managed_disk_directory_at(home: &Path) -> Result<PathBuf> {
     Ok(current)
 }
 
+#[cfg(not(any(kani, verus)))]
+fn service_home_directory(home: Option<OsString>, effective_uid: u32) -> Result<PathBuf> {
+    let home = match home {
+        Some(home) if !home.as_os_str().is_empty() => PathBuf::from(home),
+        _ if effective_uid == 0 => PathBuf::from("/root"),
+        _ => {
+            return Err(VmError::InvalidConfig(
+                "VM disk storage requires HOME for a non-root service account".into(),
+            ));
+        }
+    };
+    if !home.is_absolute() {
+        return Err(VmError::InvalidConfig(
+            "VM disk storage HOME must be an absolute path".into(),
+        ));
+    }
+    Ok(home)
+}
+
 #[cfg(all(not(any(kani, verus)), unix))]
 fn managed_disk_directory() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").ok_or_else(|| {
-        VmError::InvalidConfig("VM disk storage requires HOME for the service account".into())
-    })?;
-    managed_disk_directory_at(Path::new(&home))
+    let home = service_home_directory(
+        std::env::var_os("HOME"),
+        unsafe { libc::geteuid() },
+    )?;
+    managed_disk_directory_at(&home)
 }
 
 #[cfg(not(any(kani, verus)))]
+fn managed_disk_file_stem#[cfg(not(any(kani, verus)))]
 fn managed_disk_file_stem(config: &VmConfig) -> String {
     let safe_name = config
         .name
@@ -849,9 +873,11 @@ fn xml_escape_attr(value: &str) -> String {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
-    let base = Path::new(&config.base_disk_image);
-    let base_canonical = fs::canonicalize(base)?;
+fn ensure_clone_path_safe_for_base(
+    config: &VmConfig,
+    clone: &Path,
+    base_canonical: &Path,
+) -> Result<()> {
     let parent = clone
         .parent()
         .ok_or_else(|| VmError::InvalidConfig("managed disk path has no parent".into()))?;
@@ -861,7 +887,7 @@ fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
         .ok_or_else(|| VmError::InvalidConfig("managed disk path has no file name".into()))?;
     let clone_canonical = parent_canonical.join(clone_file_name);
 
-    if clone_canonical == base_canonical {
+    if clone_canonical.as_path() == base_canonical {
         return Err(VmError::InvalidConfig(format!(
             "VM '{}' managed disk path would overwrite its base image",
             config.name
@@ -905,6 +931,13 @@ fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
+    let base_canonical = canonical_base_disk_image(config)?;
+    ensure_clone_path_safe_for_base(config, clone, &base_canonical)
+}
+
+#[cfg(not(any(kani, verus)))]
+#[cfg(not(any(kani, verus)))]
 fn managed_disk_manifest_path(disk: &Path) -> PathBuf {
     let mut name = disk.as_os_str().to_os_string();
     name.push(".gitrun.json");
@@ -912,8 +945,37 @@ fn managed_disk_manifest_path(disk: &Path) -> PathBuf {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
+fn resolved_base_disk_path_identity(path: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        encode_hex(path.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        encode_hex(path.to_string_lossy().as_bytes())
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    encoded
+}
+
+#[cfg(not(any(kani, verus)))]
+fn verify_managed_disk_identity_for_base(
+    config: &VmConfig,
+    disk: &Path,
+    resolved_base_image: &Path,
+) -> Result<()> {
     use std::io::Read;
+
     let manifest = managed_disk_manifest_path(disk);
     let metadata = fs::symlink_metadata(&manifest).map_err(|error| {
         VmError::InvalidConfig(format!(
@@ -932,32 +994,52 @@ fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let parent =
-            fs::metadata(disk.parent().ok_or_else(|| {
-                VmError::InvalidConfig("managed disk path has no parent".into())
-            })?)?;
-        if metadata.uid() != parent.uid() || metadata.mode() & 0o077 != 0 {
+        let parent = fs::metadata(disk.parent().ok_or_else(|| {
+            VmError::InvalidConfig("managed disk path has no parent".into())
+        })?)?;
+        if metadata.nlink() != 1
+            || metadata.uid() != parent.uid()
+            || metadata.mode() & 0o077 != 0
+        {
             return Err(VmError::InvalidConfig(format!(
-                "VM '{}' managed disk identity record is not private and service-owned",
+                "VM '{}' managed disk identity record is not private, single-link, and service-owned",
                 config.name
             )));
         }
     }
+
     let mut bytes = Vec::new();
     fs::File::open(&manifest)?
-        .take(4097)
+        .take((MAX_MANAGED_DISK_IDENTITY_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > 4096 {
+    if bytes.len() > MAX_MANAGED_DISK_IDENTITY_BYTES {
         return Err(VmError::InvalidConfig(
             "managed VM disk identity record exceeds the size limit".into(),
         ));
     }
-    let recorded: (String, String) = serde_json::from_slice(&bytes).map_err(|error| {
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
         VmError::InvalidConfig(format!("invalid managed VM disk identity record: {error}"))
     })?;
-    if recorded.0 != config.name || recorded.1 != config.base_disk_image {
+    if value
+        .as_array()
+        .is_some_and(|legacy_record| legacy_record.len() == 2)
+    {
         return Err(VmError::InvalidConfig(format!(
-            "VM '{}' managed disk identity does not match the configured VM and base image",
+            "VM '{}' managed disk identity predates resolved base-image binding; refusing automatic reuse and preserving the disk for manual migration",
+            config.name
+        )));
+    }
+    let recorded: ManagedDiskIdentity = serde_json::from_value(value).map_err(|error| {
+        VmError::InvalidConfig(format!("invalid managed VM disk identity record: {error}"))
+    })?;
+    if recorded.version != 1
+        || recorded.vm_name != config.name
+        || recorded.configured_base_disk_image != config.base_disk_image
+        || recorded.resolved_base_disk_image_hex
+            != resolved_base_disk_path_identity(resolved_base_image)
+    {
+        return Err(VmError::InvalidConfig(format!(
+            "VM '{}' managed disk identity does not match the configured VM and resolved base image",
             config.name
         )));
     }
@@ -965,11 +1047,28 @@ fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
+fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
+    let resolved_base_image = canonical_base_disk_image(config)?;
+    verify_managed_disk_identity_for_base(config, disk, &resolved_base_image)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn write_managed_disk_identity_for_base(
+    config: &VmConfig,
+    disk: &Path,
+    resolved_base_image: &Path,
+) -> Result<()> {
     use std::io::Write;
+
     let manifest = managed_disk_manifest_path(disk);
-    let bytes = serde_json::to_vec(&(config.name.as_str(), config.base_disk_image.as_str()))?;
-    if bytes.len() > 4096 {
+    let identity = ManagedDiskIdentity {
+        version: 1,
+        vm_name: config.name.clone(),
+        configured_base_disk_image: config.base_disk_image.clone(),
+        resolved_base_disk_image_hex: resolved_base_disk_path_identity(resolved_base_image),
+    };
+    let bytes = serde_json::to_vec(&identity)?;
+    if bytes.len() > MAX_MANAGED_DISK_IDENTITY_BYTES {
         return Err(VmError::InvalidConfig(
             "managed VM disk identity record exceeds the size limit".into(),
         ));
@@ -992,10 +1091,17 @@ fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn ensure_base_disk(config: &VmConfig) -> Result<()> {
-    canonical_base_disk_image(config).map(|_| ())
+fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
+    let resolved_base_image = canonical_base_disk_image(config)?;
+    write_managed_disk_identity_for_base(config, disk, &resolved_base_image)
 }
 
+#[cfg(not(any(kani, verus)))]
+fn ensure_base_disk(config: &VmConfig) -> Result<PathBuf> {
+    canonical_base_disk_image(config)
+}
+
+#[cfg(not(any(kani, verus)))]
 #[cfg(not(any(kani, verus)))]
 struct ManagedDiskCloneLock {
     #[cfg(unix)]
@@ -1085,9 +1191,9 @@ fn reject_orphaned_disk_manifest(path: &Path) -> Result<()> {
 
 #[cfg(not(any(kani, verus)))]
 fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
-    ensure_base_disk(config)?;
+    let base_image = ensure_base_disk(config)?;
     let clone = managed_disk_path(config, "qcow2")?;
-    ensure_clone_path_safe(config, &clone)?;
+    ensure_clone_path_safe_for_base(config, &clone, &base_image)?;
     if !clone.exists() {
         reject_unmigrated_legacy_disk(config, "qcow2", &clone)?;
     }
@@ -1099,19 +1205,22 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
                 clone.display()
             )));
         }
-        verify_managed_disk_identity(config, &clone)?;
+        verify_managed_disk_identity_for_base(config, &clone, &base_image)?;
         return Ok((clone, false));
     }
     reject_orphaned_disk_manifest(&clone)?;
 
-    let clone_str = clone.to_string_lossy().into_owned();
-    let base_image = canonical_base_disk_image(config)?;
-    let base_image_str = base_image.to_string_lossy().into_owned();
-    if let Err(error) = run_tool_checked_with_timeout(
-        "qemu-img",
-        &["create", "-f", "qcow2", "-b", &base_image_str, &clone_str],
-        IMAGE_CLONE_TIMEOUT,
-    ) {
+    let args: [&OsStr; 6] = [
+        OsStr::new("create"),
+        OsStr::new("-f"),
+        OsStr::new("qcow2"),
+        OsStr::new("-b"),
+        base_image.as_os_str(),
+        clone.as_os_str(),
+    ];
+    if let Err(error) =
+        run_tool_checked_with_timeout("qemu-img", &args, IMAGE_CLONE_TIMEOUT)
+    {
         cleanup_created_disk(&clone, true);
         return Err(error);
     }
@@ -1123,11 +1232,11 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
             return Err(error.into());
         }
     }
-    if let Err(error) = ensure_clone_path_safe(config, &clone) {
+    if let Err(error) = ensure_clone_path_safe_for_base(config, &clone, &base_image) {
         cleanup_created_disk(&clone, true);
         return Err(error);
     }
-    if let Err(error) = write_managed_disk_identity(config, &clone) {
+    if let Err(error) = write_managed_disk_identity_for_base(config, &clone, &base_image) {
         cleanup_created_disk(&clone, true);
         return Err(error);
     }
@@ -1136,11 +1245,9 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
 
 #[cfg(not(any(kani, verus)))]
 fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
-    ensure_base_disk(config)?;
+    let base_image = ensure_base_disk(config)?;
     let clone = managed_disk_path(config, "vdi")?;
-    ensure_clone_path_safe(config, &clone)?;
-    // The caller (ensure_vm_virtualbox) holds the per-disk lock across
-    // cloning, VM registration, and rollback. Reacquiring it here deadlocks.
+    ensure_clone_path_safe_for_base(config, &clone, &base_image)?;
     if !clone.exists() {
         reject_unmigrated_legacy_disk(config, "vdi", &clone)?;
     }
@@ -1152,25 +1259,21 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
                 clone.display()
             )));
         }
-        verify_managed_disk_identity(config, &clone)?;
+        verify_managed_disk_identity_for_base(config, &clone, &base_image)?;
         return Ok((clone, false));
     }
     reject_orphaned_disk_manifest(&clone)?;
 
-    let clone_str = clone.to_string_lossy().into_owned();
-    let base_image = canonical_base_disk_image(config)?;
-    let base_image_str = base_image.to_string_lossy().into_owned();
-    if let Err(error) = run_tool_checked_with_timeout(
-        "VBoxManage",
-        &[
-            "clonemedium",
-            &base_image_str,
-            &clone_str,
-            "--format",
-            "VDI",
-        ],
-        IMAGE_CLONE_TIMEOUT,
-    ) {
+    let args: [&OsStr; 5] = [
+        OsStr::new("clonemedium"),
+        base_image.as_os_str(),
+        clone.as_os_str(),
+        OsStr::new("--format"),
+        OsStr::new("VDI"),
+    ];
+    if let Err(error) =
+        run_tool_checked_with_timeout("VBoxManage", &args, IMAGE_CLONE_TIMEOUT)
+    {
         cleanup_created_disk(&clone, true);
         return Err(error);
     }
@@ -1182,17 +1285,18 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
             return Err(error.into());
         }
     }
-    if let Err(error) = ensure_clone_path_safe(config, &clone) {
+    if let Err(error) = ensure_clone_path_safe_for_base(config, &clone, &base_image) {
         cleanup_created_disk(&clone, true);
         return Err(error);
     }
-    if let Err(error) = write_managed_disk_identity(config, &clone) {
+    if let Err(error) = write_managed_disk_identity_for_base(config, &clone, &base_image) {
         cleanup_created_disk(&clone, true);
         return Err(error);
     }
     Ok((clone, true))
 }
 
+#[cfg(not(any(kani, verus)))]
 #[cfg(not(any(kani, verus)))]
 fn cleanup_created_disk(path: &Path, created: bool) {
     if !created {
@@ -1674,6 +1778,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vm_config_rejects_unsupported_windows_workloads() {
+        let config = sample_vm("unsupported-windows-vm", "/vms/base.qcow2");
+        let cert_dir = PathBuf::from(&config.docker_tls_cert_dir);
+        let mut config = config;
+        config.is_windows = true;
+        let error = validate_vm_configs(&[config]).unwrap_err();
+        assert!(error.to_string().contains("Windows is unsupported by GitRun"));
+        let _ = std::fs::remove_dir_all(cert_dir);
+    }
+
+    #[test]
     fn activation_mode_variants_are_distinct() {
         assert_ne!(
             ActivationMode::Standard,
@@ -1775,6 +1890,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    #[test]
+    fn root_vm_service_home_falls_back_when_home_is_missing() {
+        assert_eq!(
+            service_home_directory(None, 0).unwrap(),
+            PathBuf::from("/root")
+        );
+    }
+
+    #[test]
+    fn non_root_vm_service_requires_an_absolute_home() {
+        assert!(service_home_directory(None, 1000).is_err());
+        assert!(service_home_directory(Some(OsString::from("relative")), 1000).is_err());
+        assert_eq!(
+            service_home_directory(Some(OsString::from("/srv/gitrun")), 1000).unwrap(),
+            PathBuf::from("/srv/gitrun")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_vm_disk_directory_rejects_non_utf8_home_paths() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_state_dir("vm-non-utf8-home");
+        let mut raw = root.as_os_str().as_bytes().to_vec();
+        raw.push(0xff);
+        let home = PathBuf::from(OsString::from_vec(raw));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(
+            managed_disk_directory_at(&home),
+            Err(VmError::InvalidConfig(message)) if message.contains("must be UTF-8")
+        ));
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn managed_vm_disk_storage_rejects_symlinked_storage_components() {
@@ -1798,35 +1951,105 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn managed_vm_disk_identity_record_binds_vm_name_and_base_image() {
-        use std::os::unix::fs::PermissionsExt;
+    fn managed_vm_disk_identity_binds_vm_name_and_resolved_base_image() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
 
         let home = temp_state_dir("managed-disk-identity-home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let base_dir = temp_state_dir("managed-disk-identity-base");
         std::fs::create_dir_all(&base_dir).unwrap();
-        let base = base_dir.join("base.qcow2");
-        std::fs::write(&base, b"authorized base").unwrap();
-        let config = sample_vm("identity-vm", base.to_str().unwrap());
+        let base_a = base_dir.join("base-a.qcow2");
+        let base_b = base_dir.join("base-b.qcow2");
+        let base_link = base_dir.join("base.qcow2");
+        std::fs::write(&base_a, b"authorized base A").unwrap();
+        std::fs::write(&base_b, b"authorized base B").unwrap();
+        symlink(&base_a, &base_link).unwrap();
+
+        let config = sample_vm("identity-vm", base_link.to_str().unwrap());
         let disk = managed_disk_path_at(&config, "qcow2", &home).unwrap();
         std::fs::write(&disk, b"managed disk").unwrap();
         std::fs::set_permissions(&disk, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let resolved_a = canonical_base_disk_image(&config).unwrap();
 
-        assert!(verify_managed_disk_identity(&config, &disk).is_err());
-        write_managed_disk_identity(&config, &disk).unwrap();
-        assert!(verify_managed_disk_identity(&config, &disk).is_ok());
+        assert!(verify_managed_disk_identity_for_base(&config, &disk, &resolved_a).is_err());
+        write_managed_disk_identity_for_base(&config, &disk, &resolved_a).unwrap();
+        assert!(verify_managed_disk_identity_for_base(&config, &disk, &resolved_a).is_ok());
 
         let mut different_vm = config.clone();
         different_vm.name = "different-vm".into();
-        assert!(verify_managed_disk_identity(&different_vm, &disk).is_err());
+        assert!(verify_managed_disk_identity_for_base(&different_vm, &disk, &resolved_a).is_err());
 
         let mut different_base = config.clone();
         different_base.base_disk_image.push_str(".replacement");
-        assert!(verify_managed_disk_identity(&different_base, &disk).is_err());
+        assert!(verify_managed_disk_identity_for_base(&different_base, &disk, &resolved_a).is_err());
+
+        std::fs::remove_file(&base_link).unwrap();
+        symlink(&base_b, &base_link).unwrap();
+        let resolved_b = canonical_base_disk_image(&config).unwrap();
+        assert_ne!(resolved_a, resolved_b);
+        assert!(verify_managed_disk_identity_for_base(&config, &disk, &resolved_b).is_err());
+        assert!(disk.exists(), "a mismatched base identity must preserve the guest disk");
 
         let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(base_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_vm_disk_identity_rejects_legacy_records_without_removing_disk() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = temp_state_dir("legacy-managed-disk-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let base_dir = temp_state_dir("legacy-managed-disk-base");
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let base = base_dir.join("base.qcow2");
+        std::fs::write(&base, b"base").unwrap();
+        let config = sample_vm("legacy-vm", base.to_str().unwrap());
+        let disk = managed_disk_path_at(&config, "qcow2", &home).unwrap();
+        std::fs::write(&disk, b"guest data").unwrap();
+        std::fs::set_permissions(&disk, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let manifest = managed_disk_manifest_path(&disk);
+        let legacy = serde_json::to_vec(&(config.name.as_str(), config.base_disk_image.as_str()))
+            .unwrap();
+        std::fs::write(&manifest, legacy).unwrap();
+        std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let resolved = canonical_base_disk_image(&config).unwrap();
+        let error = verify_managed_disk_identity_for_base(&config, &disk, &resolved).unwrap_err();
+        assert!(
+            error.to_string().contains("predates resolved base-image binding"),
+            "unexpected legacy identity error: {error}"
+        );
+        assert!(disk.exists(), "legacy guest disk must be preserved for manual migration");
+
+        let _ = std::fs::remove_dir_all(home);
+        let _ = std::fs::remove_dir_all(base_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_tool_preserves_non_utf8_path_arguments() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let root = temp_state_dir("vm-non-utf8-arguments");
+        std::fs::create_dir_all(&root).unwrap();
+        let base = root.join(OsString::from_vec(b"base-\xff.qcow2".to_vec()));
+        let clone = root.join(OsString::from_vec(b"clone-\xfe.qcow2".to_vec()));
+        std::fs::write(&base, b"base").unwrap();
+        std::fs::write(&clone, b"clone").unwrap();
+
+        let args: [&OsStr; 5] = [
+            OsStr::new("-c"),
+            OsStr::new("test -f \"$1\" && test -f \"$2\""),
+            OsStr::new("gitrun-vm-path-test"),
+            base.as_os_str(),
+            clone.as_os_str(),
+        ];
+        run_tool_checked_with_timeout("/bin/sh", &args, Duration::from_secs(5)).unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]
@@ -1866,13 +2089,13 @@ mod tests {
     fn save_then_load_round_trips_vm_configs() {
         let dir = temp_state_dir("roundtrip");
         let configs = vec![
-            sample_vm("win-runner-1", "/vms/win.qcow2"),
+            sample_vm("vm-runner-1", "/vms/win.qcow2"),
             sample_vm("linux-iso", "/vms/base.qcow2"),
         ];
         save_vm_configs(&dir, &configs).unwrap();
         let loaded = load_vm_configs(&dir).unwrap();
         assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[0].name, "win-runner-1");
+        assert_eq!(loaded[0].name, "vm-runner-1");
         assert_eq!(loaded[1].base_disk_image, "/vms/base.qcow2");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2061,7 +2284,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn windows_vm_rejects_group_or_world_readable_docker_private_key() {
+    fn vm_rejects_group_or_world_readable_docker_private_key() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = temp_state_dir("tls-key-permissions");
@@ -2072,8 +2295,7 @@ mod tests {
         std::fs::set_permissions(dir.join("key.pem"), std::fs::Permissions::from_mode(0o644))
             .unwrap();
 
-        let mut config = sample_vm("win-runner", "/vms/base.qcow2");
-        config.is_windows = true;
+        let mut config = sample_vm("vm-runner", "/vms/base.qcow2");
         config.docker_tls_cert_dir = dir.to_string_lossy().into_owned();
         assert!(matches!(
             validate_vm_configs(&[config.clone()]),

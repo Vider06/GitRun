@@ -22,10 +22,10 @@ if [[ ! -x ./config.sh || ! -d ./bin ]]; then
     exit 1
   fi
   cp -a /opt/gitrun/runner-home-seed/. .
-  chown -R runner:runner .
-  # The protected seed is read-only; copied files must be writable by the
-  # runner so config.sh can create registration credentials and .runner.
+  # The seed may be root-owned and read-only; restore owner write before
+  # dropping privileges because the runner container lacks CAP_FOWNER.
   chmod -R u+rwX .
+  chown -R runner:runner .
 fi
 
 # This volume is mounted separately from the read-only rootfs and from the

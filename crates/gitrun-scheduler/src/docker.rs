@@ -2127,15 +2127,8 @@ pub struct RunnerSpec<'a> {
     /// Whether this container is a GitDockRun target that must survive the
     /// normal Dynamic-runner cleanup until the dock binding is released.
     pub dock_target: bool,
-    /// True for a Windows container runner (Logic Containers). Changes which
-    /// flags are valid: Windows containers don't support Linux `--read-only`,
-    /// `--tmpfs`, `--pids-limit`, capability or Unix-style socket/group-add
-    /// semantics. Windows isolation is enforced with its own container model.
-    /// The Docker socket bind-mount is also
-    /// skipped for Windows today: Docker-in-Docker via a mounted
-    /// `//./pipe/docker_engine` named pipe is possible but not yet
-    /// implemented here, so a Windows runner cannot itself run Docker builds
-    /// until that's added.
+    /// Legacy flag retained for configuration compatibility. GitRun does not
+    /// support Windows runner workloads; `create_runner_on` rejects true.
     pub is_windows: bool,
     /// Whether this runner is explicitly allowed to expose the host Docker
     /// socket to workflow code. This is a repository policy decision and is
@@ -2154,9 +2147,8 @@ pub struct RunnerSpec<'a> {
     /// this is false — this struct trusts its caller to have gone through
     /// that gate rather than re-checking it here.
     pub docker_socket_hardening: bool,
-    /// Require Hyper-V isolation for Windows containers. Windows runners are
-    /// only routed to configured VM-backed Docker daemons, so this adds a
-    /// second isolation boundary inside the guest when supported.
+    /// Legacy configuration flag retained for deserialization compatibility.
+    /// Windows runner workloads are unsupported by GitRun.
     pub windows_hyperv_isolation: bool,
 }
 
@@ -2423,8 +2415,19 @@ fn ensure_runner_network(
 }
 
 #[cfg(not(any(kani, verus)))]
-fn remote_linux_runner_api_unsupported(host: &DockerHost, is_windows: bool) -> bool {
-    !is_windows && !matches!(host, DockerHost::Local)
+fn validate_runner_platform(host: &DockerHost, is_windows: bool) -> Result<()> {
+    if is_windows {
+        return Err(DockerError::Command(
+            "Windows runner workloads are unsupported by GitRun".into(),
+        ));
+    }
+    if !matches!(host, DockerHost::Local) {
+        return Err(DockerError::Command(
+            "runner containers on remote Docker hosts are unsupported until the GitRun API socket is securely forwarded"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Append a custom seccomp profile only when one is explicitly selected.
@@ -2448,6 +2451,23 @@ fn validate_seeded_runner_home(root: &Path, current: &Path) -> Result<()> {
             current.display()
         ))
     })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode();
+        if metadata.is_dir() && (mode & 0o700 != 0o700 || mode & 0o022 != 0) {
+            return Err(DockerError::Command(format!(
+                "seeded runner-home directory is not owner-accessible and private: {}",
+                current.display()
+            )));
+        }
+        if metadata.is_file() && (mode & 0o600 != 0o600 || mode & 0o022 != 0) {
+            return Err(DockerError::Command(format!(
+                "seeded runner-home file is not owner-readable/writable and private: {}",
+                current.display()
+            )));
+        }
+    }
     if metadata.file_type().is_symlink() {
         let target = current.canonicalize().map_err(|error| {
             DockerError::Command(format!(
@@ -2474,6 +2494,25 @@ fn validate_seeded_runner_home(root: &Path, current: &Path) -> Result<()> {
         return Err(DockerError::Command(format!(
             "runner image contains an unsupported filesystem entry in its home: {}",
             current.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(not(any(kani, verus)))]
+fn restore_runner_home_owner_write(destination: &Path) -> Result<()> {
+    let output = std::process::Command::new("chmod")
+        .args(["-R", "u+rwX"])
+        .arg(destination)
+        .output()
+        .map_err(|error| {
+            DockerError::Command(format!("restore runner-home owner write permission: {error}"))
+        })?;
+    if !output.status.success() {
+        return Err(DockerError::Command(format!(
+            "restore runner-home owner write permission failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
     Ok(())
@@ -2553,6 +2592,9 @@ fn seed_quota_runner_home(host: &DockerHost, image_id: &str, destination: &Path)
             "restore runner-home ownership failed with status {ownership}"
         )));
     }
+    // chown may clear owner-write on files copied from a read-only seed image.
+    // Restore owner write access before validating or starting the runner.
+    restore_runner_home_owner_write(destination)?;
 
     let canonical_root = destination.canonicalize().map_err(|error| {
         DockerError::Command(format!("canonicalize seeded runner home: {error}"))
@@ -2581,15 +2623,9 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
     // cannot leave partially-created Docker resources behind.
     ensure_runner_home_backend_supported(spec.home_backend)?;
 
-    // A Docker bind mount is resolved by the daemon, not by this scheduler.
-    // Linux runner containers require the host GitRun API socket; until the
-    // socket is securely forwarded into remote guests, refuse to create a
-    // runner that would silently lack the mandatory API channel.
-    if remote_linux_runner_api_unsupported(host, spec.is_windows) {
-        return Err(DockerError::Command(
-            "Linux runners on remote Docker hosts are unsupported until the GitRun API socket is securely forwarded".into(),
-        ));
-    }
+    // Runner workloads are Linux-only and require the local host API socket.
+    // Reject unsupported platforms/backends before creating networks or volumes.
+    validate_runner_platform(host, spec.is_windows)?;
 
     match (
         spec.prewarm_workload_id,
@@ -3028,13 +3064,14 @@ pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
         return Ok(0);
     }
     const RUNNER_HOME_ROOT: &str = "/var/lib/gitrun/runner-homes";
+    // Inventory all containers, not only those still carrying the runner
+    // label. A label change or partial backend-aware inventory must never make
+    // a live bind-mounted runner home look orphaned.
     let names = run_checked_on(
         host,
         &[
             "ps",
             "-a",
-            "--filter",
-            "label=gitrun.runner=true",
             "--format",
             "{{.Names}}",
         ],
@@ -3055,8 +3092,6 @@ pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
         &[
             "ps",
             "-a",
-            "--filter",
-            "label=gitrun.runner=true",
             "--format",
             "{{.ID}}",
         ],
@@ -4033,6 +4068,70 @@ fn ensure_label(labels: &str, extra: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quota_seed_restores_owner_write_without_following_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-quota-home-mode-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file = nested.join("config.sh");
+        std::fs::write(&file, b"runner config").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let outside = root.with_extension("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o444)).unwrap();
+        symlink(&outside, root.join("outside-link")).unwrap();
+
+        restore_runner_home_owner_write(&root).unwrap();
+        assert_ne!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o200, 0);
+        assert_eq!(
+            std::fs::metadata(&nested).unwrap().permissions().mode() & 0o700,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&outside).unwrap().permissions().mode() & 0o200,
+            0,
+            "chmod -R must not follow symlinks out of the runner home"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(outside);
+    }
+
+    #[test]
+    fn runner_entrypoint_restores_seed_write_permissions_before_chown() {
+        let script = include_str!("../../../docker/runner/entrypoint.sh");
+        let copy = script
+            .find("cp -a /opt/gitrun/runner-home-seed/. .")
+            .expect("seed copy");
+        let chmod = script.find("chmod -R u+rwX .").expect("owner chmod");
+        let chown = script.find("chown -R runner:runner .").expect("runner chown");
+        assert!(copy < chmod && chmod < chown);
+    }
+
+    #[test]
+    fn orphan_cleanup_inventory_is_not_limited_to_runner_labels() {
+        let source = include_str!("docker.rs");
+        let cleanup = source
+            .split("pub fn cleanup_orphaned_runner_homes_on")
+            .nth(1)
+            .expect("orphan cleanup function");
+        assert!(!cleanup.contains("label=gitrun.runner=true"));
+        assert!(cleanup.contains("{{.Names}}"));
+        assert!(cleanup.contains("{{.ID}}"));
+    }
+
     #[test]
     fn renamed_runner_keeps_its_original_quota_home_live() {
         let root = Path::new("/var/lib/gitrun/runner-homes");
@@ -4542,30 +4641,30 @@ mod tests {
     }
 
     #[test]
-    fn remote_linux_runners_fail_closed_without_api_socket_forwarding() {
-        assert!(!remote_linux_runner_api_unsupported(
-            &DockerHost::Local,
-            false
-        ));
-        assert!(remote_linux_runner_api_unsupported(
+    fn runner_platform_validation_rejects_windows_and_all_remote_docker_hosts() {
+        assert!(validate_runner_platform(&DockerHost::Local, false).is_ok());
+        assert!(validate_runner_platform(
             &DockerHost::Remote("tcp://192.168.56.10:2376".into()),
             false
-        ));
-        assert!(remote_linux_runner_api_unsupported(
+        )
+        .is_err());
+        assert!(validate_runner_platform(
             &DockerHost::RemoteTls {
                 endpoint: "tcp://192.168.56.10:2376".into(),
                 cert_dir: "/etc/gitrun/vm-certs".into(),
             },
             false
-        ));
-        // Windows runners do not consume the Linux Unix-socket mount.
-        assert!(!remote_linux_runner_api_unsupported(
+        )
+        .is_err());
+        assert!(validate_runner_platform(&DockerHost::Local, true).is_err());
+        assert!(validate_runner_platform(
             &DockerHost::RemoteTls {
                 endpoint: "tcp://192.168.56.10:2376".into(),
                 cert_dir: "/etc/gitrun/vm-certs".into(),
             },
             true
-        ));
+        )
+        .is_err());
     }
 
     #[test]

@@ -204,6 +204,7 @@ LockPersonality=yes
 SystemCallArchitectures=native
 UMask=0077
 EnvironmentFile=/etc/gitrun/gitrun.env
+Environment=HOME=/root
 
 [Install]
 WantedBy=multi-user.target

@@ -1259,6 +1259,48 @@ fn remove_path_if_present(path: &Path) -> Result<(), SetupError> {
 /// supplied by the caller so no secret is copied into a temporary privileged
 /// request beyond the existing setup flow.
 #[cfg(not(any(kani, verus)))]
+fn preflight_reinstall_path(
+    path: &Path,
+    label: &str,
+    expect_directory: bool,
+    owner_uid: Option<u32>,
+) -> Result<(), SetupError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(SetupError::Io(error)),
+    };
+    if metadata.file_type().is_symlink()
+        || (expect_directory && !metadata.is_dir())
+        || (!expect_directory && (!metadata.is_file() || metadata.nlink() != 1))
+    {
+        return Err(SetupError::Command(format!(
+            "reinstall refused before teardown: {label} {} must be a real {}{}",
+            path.display(),
+            if expect_directory { "directory" } else { "regular file" },
+            if expect_directory { "" } else { " without hard links" }
+        )));
+    }
+    let mode = metadata.permissions().mode();
+    if (expect_directory && mode & 0o022 != 0) || (!expect_directory && mode & 0o077 != 0) {
+        return Err(SetupError::Command(format!(
+            "reinstall refused before teardown: {label} {} has unsafe permissions",
+            path.display()
+        )));
+    }
+    let uid = metadata.uid();
+    if uid != 0 && owner_uid != Some(uid) {
+        return Err(SetupError::Command(format!(
+            "reinstall refused before teardown: {label} {} is owned by UID {uid}, but the trusted legacy desktop UID is unavailable or does not match; rerun through the installer with the correct desktop owner identity",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn reinstall_linux_with_auth(
     auth: BootstrapAuth,
     repositories: &str,
@@ -1283,12 +1325,10 @@ pub fn reinstall_linux_with_auth(
     // stopping services or removing any installed runtime resources.
     validate_bootstrap_auth(&auth, owner_uid)?;
 
-    // Reinstall must not tear down the working runtime before discovering that
-    // preserved desktop-owned state cannot be migrated. The Control Manager
-    // may invoke this path without forwarding the requester UID; in that case
-    // accept only root-owned legacy state and reject ambiguous ownership now.
+    // Preflight every preserved path before stopping services or removing
+    // runtime resources. The settings file is security-sensitive too: a
+    // hard link or symlink must be rejected before teardown begins.
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let state_dir = Path::new("/var/lib/gitrun");
         let settings_path = GitRunSettings::path_for_state_dir(state_dir);
         let lock_name = format!(
@@ -1299,46 +1339,12 @@ pub fn reinstall_linux_with_auth(
                 .unwrap_or("settings")
         );
         let lock_path = settings_path.with_file_name(lock_name);
-        for path in [state_dir, lock_path.as_path()] {
-            match fs::symlink_metadata(path) {
-                Ok(metadata) => {
-                    if path == state_dir {
-                        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                            return Err(SetupError::Command(
-                                "reinstall refused before teardown: /var/lib/gitrun must be a real directory".into(),
-                            ));
-                        }
-                        if metadata.permissions().mode() & 0o022 != 0 {
-                            return Err(SetupError::Command(
-                                "reinstall refused before teardown: /var/lib/gitrun is group/world-writable".into(),
-                            ));
-                        }
-                    } else {
-                        if metadata.file_type().is_symlink()
-                            || !metadata.is_file()
-                            || metadata.nlink() != 1
-                        {
-                            return Err(SetupError::Command(
-                                "reinstall refused before teardown: settings lock must be a regular, non-symlink file without hard links".into(),
-                            ));
-                        }
-                        if metadata.permissions().mode() & 0o022 != 0 {
-                            return Err(SetupError::Command(
-                                "reinstall refused before teardown: settings lock is group/world-writable".into(),
-                            ));
-                        }
-                    }
-                    let uid = metadata.uid();
-                    if uid != 0 && owner_uid != Some(uid) {
-                        return Err(SetupError::Command(format!(
-                            "reinstall refused before teardown: {} is owned by UID {uid}, but the trusted legacy desktop UID is unavailable or does not match; rerun through the installer with the correct desktop owner identity",
-                            path.display()
-                        )));
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(SetupError::Io(error)),
-            }
+        for (path, label, expect_directory) in [
+            (state_dir, "state directory", true),
+            (settings_path.as_path(), "settings file", false),
+            (lock_path.as_path(), "settings lock", false),
+        ] {
+            preflight_reinstall_path(path, label, expect_directory, owner_uid)?;
         }
     }
 
@@ -4662,6 +4668,64 @@ mod tests {
         let error = update_env_file(&path, &config).unwrap_err();
         assert!(error.contains("GITRUN_RUNNER_LABELS must not contain newlines"));
         fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reinstall_preflight_rejects_hardlinked_settings_before_teardown() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-reinstall-preflight-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let settings = root.join("gitrun.env");
+        let lock = root.join("gitrun.env.lock");
+        fs::write(&settings, b"SAFE=value\n").unwrap();
+        fs::write(&lock, b"").unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let uid = fs::metadata(&root).unwrap().uid();
+        assert!(super::preflight_reinstall_path(&root, "state directory", true, Some(uid)).is_ok());
+        assert!(super::preflight_reinstall_path(&lock, "settings lock", false, Some(uid)).is_ok());
+
+        let hard_link = root.join("settings-alias");
+        fs::hard_link(&settings, &hard_link).unwrap();
+        assert!(
+            super::preflight_reinstall_path(&settings, "settings file", false, Some(uid)).is_err(),
+            "a hard-linked settings file must fail preflight"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reinstall_settings_preflight_precedes_service_teardown() {
+        let source = include_str!("lib.rs");
+        let reinstall = source
+            .split("pub fn reinstall_linux_with_auth")
+            .nth(1)
+            .expect("reinstall implementation");
+        let preflight = reinstall
+            .find("preflight_reinstall_path")
+            .expect("settings preflight call");
+        let teardown = reinstall
+            .find("stop_gitrun_services()")
+            .expect("service teardown call");
+        assert!(preflight < teardown);
+    }
+
+    #[test]
+    fn scheduler_service_definitions_set_home_for_vm_storage() {
+        assert!(super::resources::SYSTEMD_SERVICE.contains("Environment=HOME=/root"));
+        assert!(super::resources::SYSTEMD_SERVICE_DIRECT.contains("Environment=HOME=/root"));
+        assert!(super::resources::GITRUN_SERVICE.contains("export HOME=/root"));
     }
 
     #[cfg(unix)]

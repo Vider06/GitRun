@@ -368,8 +368,19 @@ impl Vault {
         let dir = dir.into();
         fs::create_dir_all(&dir)?;
         secure_vault_directory(&dir)?;
-        let _transaction = VaultTransactionLock::acquire(&dir)?;
-        let key_bytes = load_or_create_master_key(&dir, events.as_ref())?;
+        let transaction = VaultTransactionLock::acquire(&dir)?;
+        let mut randomness_failure = None;
+        let key_result = load_or_create_master_key(&dir, &mut randomness_failure);
+        let key_bytes = match key_result {
+            Ok(key_bytes) => key_bytes,
+            Err(error) => {
+                drop(transaction);
+                if let Some(operation) = randomness_failure {
+                    events.on_randomness_failure(operation);
+                }
+                return Err(error);
+            }
+        };
         let legacy_cipher = Aes256Gcm::new_from_slice(&key_bytes)
             .map_err(|_| VaultError::InvalidMasterKey(key_bytes.len()))?;
         let data_key = derive_data_key(&key_bytes);
@@ -377,6 +388,7 @@ impl Vault {
             .map_err(|_| VaultError::InvalidMasterKey(data_key.len()))?;
 
         let data = read_vault_data(&dir)?;
+        drop(transaction);
 
         Ok(Self {
             dir,
@@ -459,6 +471,7 @@ impl Vault {
             }
             return Err(error);
         }
+        drop(_transaction);
         self.events.on_secret_write(name, &scope);
         Ok(())
     }
@@ -559,6 +572,7 @@ impl Vault {
             }
             return Err(error);
         }
+        drop(_transaction);
         self.events.on_secret_delete(name, scope);
         Ok(())
     }
@@ -874,7 +888,10 @@ fn read_private_vault_file(path: &Path, label: &str) -> Result<String> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn load_or_create_master_key(dir: &Path, events: &dyn VaultEventSink) -> Result<[u8; 32]> {
+fn load_or_create_master_key(
+    dir: &Path,
+    randomness_failure: &mut Option<&'static str>,
+) -> Result<[u8; 32]> {
     let path = dir.join(MASTER_KEY_FILE);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
@@ -889,7 +906,7 @@ fn load_or_create_master_key(dir: &Path, events: &dyn VaultEventSink) -> Result<
     let key_bytes = unsafe { std::slice::from_raw_parts_mut(key.as_mut_ptr().cast::<u8>(), 32) };
     let mut rng = SysRng;
     if let Err(error) = rng.try_fill_bytes(key_bytes) {
-        events.on_randomness_failure("generating the vault master key");
+        *randomness_failure = Some("generating the vault master key");
         return Err(VaultError::from(error));
     }
     let key = unsafe { key.assume_init() };
@@ -1739,6 +1756,61 @@ mod verus_verification {
         {
         }
     }
+
+    struct ReentrantVaultEventSink {
+        dir: std::path::PathBuf,
+        sender: std::sync::mpsc::Sender<bool>,
+    }
+
+    impl ReentrantVaultEventSink {
+        fn verify_reentry(&self) {
+            let dir = self.dir.clone();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(Vault::open(dir).is_ok());
+            });
+            let opened = receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or(false);
+            let _ = self.sender.send(opened);
+        }
+    }
+
+    impl VaultEventSink for ReentrantVaultEventSink {
+        fn on_secret_write(&self, _secret_name: &str, _scope: &Scope) {
+            self.verify_reentry();
+        }
+
+        fn on_secret_delete(&self, _secret_name: &str, _scope: &Scope) {
+            self.verify_reentry();
+        }
+    }
+
+    #[test]
+    fn write_and_delete_callbacks_run_after_transaction_lock_is_released() {
+        let dir = temp_vault_dir();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let sink = ReentrantVaultEventSink {
+            dir: dir.clone(),
+            sender,
+        };
+        let mut vault = Vault::open_with_sink(dir.clone(), Box::new(sink)).unwrap();
+
+        vault.set("REENTRANT", "value").unwrap();
+        assert!(
+            receiver.recv_timeout(std::time::Duration::from_secs(6)).unwrap(),
+            "write callback could not re-open the vault"
+        );
+        vault.delete("REENTRANT").unwrap();
+        assert!(
+            receiver.recv_timeout(std::time::Duration::from_secs(6)).unwrap(),
+            "delete callback could not re-open the vault"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+
 }
 
 #[cfg(kani)]

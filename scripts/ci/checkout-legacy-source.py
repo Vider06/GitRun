@@ -41,6 +41,15 @@ def git(*args, cwd=None, capture=False):
     return result.stdout.strip() if capture else ""
 
 
+def initialize_repository(destination: Path) -> None:
+    """Create the legacy checkout with the source repository's SHA-1 format."""
+    subprocess.run(
+        ["git", "init", "--quiet", "--object-format=sha1", str(destination)],
+        env=git_environment(),
+        check=True,
+    )
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: checkout-legacy-source.py DESTINATION")
@@ -53,11 +62,7 @@ def main():
             "Legacy checkout destination already exists: " + str(destination)
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["git", "init", "--quiet", str(destination)],
-        env=git_environment(),
-        check=True,
-    )
+    initialize_repository(destination)
     git(
         "remote",
         "add",

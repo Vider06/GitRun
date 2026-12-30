@@ -92,10 +92,8 @@ pub struct Config {
     /// default sandbox posture; disabling it requires the explicit unsafe
     /// runner gate. The runner home, caches and runtime tmpfs remain writable.
     pub runner_rootfs_read_only: bool,
-    /// Require Hyper-V isolation for Windows runner containers. Windows
-    /// runners already execute inside a configured GitRun VM; this adds a
-    /// second container-level boundary where the Windows Docker daemon can
-    /// provide it. Disabling it requires the explicit unsafe runner gate.
+    /// Legacy configuration field retained for old settings files. Windows
+    /// workloads are unsupported; this value has no supported runtime effect.
     pub runner_windows_hyperv_isolation: bool,
     /// How long to wait for a TCP connection to GitHub's API before giving
     /// up, in seconds. Separate from the overall request timeout so a dead
@@ -704,11 +702,6 @@ impl Config {
         if !self.runner_rootfs_read_only && !self.gsr_allow_unsafe_runner {
             return Err(ConfigError::Invalid(
                 "disabling the runner read-only root filesystem requires GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
-            ));
-        }
-        if !self.runner_windows_hyperv_isolation && !self.gsr_allow_unsafe_runner {
-            return Err(ConfigError::Invalid(
-                "disabling Windows Hyper-V container isolation requires GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
             ));
         }
         if self.runner_home_backend == "btrfs" {
@@ -1595,10 +1588,16 @@ mod tests {
     }
 
     #[test]
+    fn legacy_windows_hyperv_setting_does_not_gate_linux_server_validation() {
+        let mut config = Config::default();
+        config.runner_windows_hyperv_isolation = false;
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
     fn sandbox_defaults_are_hardened() {
         let config = Config::default();
         assert!(config.runner_rootfs_read_only);
-        assert!(config.runner_windows_hyperv_isolation);
         assert_eq!(config.runner_home_backend, "tmpfs");
     }
 
@@ -1609,9 +1608,6 @@ mod tests {
         assert!(config.validate().is_err());
 
         config.runner_rootfs_read_only = true;
-        config.runner_windows_hyperv_isolation = false;
-        assert!(config.validate().is_err());
-
         config.gsr_allow_unsafe_runner = true;
         assert!(config.validate().is_ok());
     }

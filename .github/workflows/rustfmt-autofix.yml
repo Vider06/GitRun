@@ -176,16 +176,67 @@ jobs:
             }
           }
 
-      - name: Normalize tracked shell-script executable modes
+      - name: Export formatting changes
         shell: bash
         run: |
           set -euo pipefail
-          while IFS= read -r -d '' path; do
-            if [[ -f "$path" && ! -L "$path" ]]; then
-              chmod +x "$path"
-              git update-index --chmod=+x "$path"
-            fi
-          done < <(git ls-files -z -- '*.sh')
+          git diff --binary HEAD > "$RUNNER_TEMP/formatting.patch"
+
+      - name: Upload formatting patch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: repository-formatting-patch
+          path: ${{ runner.temp }}/formatting.patch
+          if-no-files-found: error
+
+  finalize:
+    name: Restore executable modes, commit, and push
+    needs: format
+    if: ${{ needs.format.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout formatted branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Download formatting patch
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: repository-formatting-patch
+          path: ${{ runner.temp }}/formatting
+
+      - name: Apply formatting changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/formatting/formatting.patch"
+          if [[ -s "$patch" ]]; then
+            git apply --index "$patch"
+          fi
+
+      - name: Restore required executable modes
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="scripts/ci/executable-files.txt"
+          [[ -f "$manifest" ]] || { echo "Missing executable-mode manifest: $manifest" >&2; exit 1; }
+
+          while IFS= read -r path || [[ -n "$path" ]]; do
+            [[ -z "$path" || "$path" == \\#* ]] && continue
+            git ls-files --error-unmatch -- "$path" >/dev/null
+            [[ -f "$path" && ! -L "$path" ]] || {
+              echo "Required executable is missing or is a symlink: $path" >&2
+              exit 1
+            }
+            chmod 0755 -- "$path"
+            git update-index --chmod=+x -- "$path"
+            [[ -x "$path" ]] || { echo "Failed to restore executable mode: $path" >&2; exit 1; }
+          done < "$manifest"
 
       - name: Commit and push formatting changes
         shell: bash
@@ -193,9 +244,8 @@ jobs:
           PUSH_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
-          git add -u
           if git diff --cached --quiet --exit-code; then
-            echo "No formatting changes detected; skipping commit and push."
+            echo "No formatting or executable-mode changes detected; skipping commit and push."
             exit 0
           fi
           git config user.name "github-actions[bot]"

@@ -8,7 +8,7 @@ Recovery and health-diagnostic component for detecting broken GitRun installatio
 
 The unprivileged recovery UI distinguishes inaccessible root-only state from broken state. A `PermissionDenied` result when reading the root-owned, mode-`0600` setup marker, health record or last-crash record is not treated as proof of incomplete setup or corruption.
 
-The privileged repair path validates the trusted configuration and systemd directories, then invokes the guarded legacy-runtime migration in `gitrun-setup`. That migration is limited to known files and the canonical `/var/lib/gitrun` state directory; it does not recursively change ownership or delete health, crash, Vault, backup, update or arbitrary registry data. Repair restores the packaged `gitrun.service` and `gitrun-gsr.service` contracts, including their hardening settings.
+The privileged repair path validates the trusted configuration and active service-manager directories, then invokes the guarded legacy-runtime migration in `gitrun-setup`. That migration is limited to known files and the canonical `/var/lib/gitrun` state directory; it does not recursively change ownership or delete health, crash, Vault, backup, update or arbitrary registry data. Repair restores the scheduler, GSR watchdog and Control Manager definitions for systemd, OpenRC or runit.
 
 ## JSON integrity and restoration
 

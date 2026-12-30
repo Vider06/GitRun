@@ -23,11 +23,14 @@ IMAGES = {
         "systemd systemd-sysv python3 util-linux passwd procps",
     ),
     "openrc": (
-        "debian:trixie-slim",
+        "alpine:3.25",
         "openrc-init",
-        "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
-        "openrc python3 passwd util-linux procps "
-        "&& mkdir -p /etc/runlevels/default /etc/runlevels/sysinit /run/openrc",
+        "apk add --no-cache openrc openrc-init python3 shadow util-linux procps "
+        "&& mkdir -p /run/openrc /etc/runlevels/sysinit /etc/runlevels/boot "
+        "/etc/runlevels/default /etc/runlevels/shutdown "
+        "&& rc-update add devfs sysinit "
+        "&& rc-update add procfs sysinit "
+        "&& rc-update add localmount boot",
     ),
     "runit": (
         "voidlinux/voidlinux:latest",
@@ -39,7 +42,7 @@ IMAGES = {
         "&& grep -q 'repo-fastly.voidlinux.org/current' /etc/xbps.d/*-repository-*.conf "
         "&& ! grep -R -q 'alpha.de.repo.voidlinux.org' /etc/xbps.d "
         "&& xbps-install -S "
-        "&& xbps-install -u xbps "
+        "&& xbps-install -y -u xbps "
         "&& xbps-install -S "
         "&& xbps-install -y runit-void python3 shadow util-linux procps",
     ),
@@ -189,7 +192,7 @@ class ServiceManagerCase:
         self.image, self.init_name, self.prepare = IMAGES[manager]
         self.init_binary = {
             "systemd": "/sbin/init",
-            "openrc": "/usr/sbin/openrc-init",
+            "openrc": "/sbin/openrc-init",
             "runit": "/usr/bin/runit-init",
         }[manager]
         self.binary = binary
@@ -416,10 +419,19 @@ class ServiceManagerCase:
         details = ""
         if self.manager == "systemd":
             diagnostic = self.exec_root(
+                "systemctl status gitrun-control.service --no-pager -l 2>&1 || true; "
+                "journalctl -b -u gitrun-control.service --no-pager -n 100 2>&1 || true; "
+                "systemctl cat gitrun-control.service 2>&1 || true; "
                 "systemctl show gitrun-control.service "
-                "-p ActiveState -p SubState -p MainPID -p Result; "
-                "ls -ld /run/gitrun-control 2>&1 || true; "
+                "-p ActiveState -p SubState -p MainPID -p Result "
+                "-p ExecMainCode -p ExecMainStatus -p ExecStart "
+                "-p User -p Group -p RuntimeDirectory -p RuntimeDirectoryMode "
+                "-p NoNewPrivileges -p ProtectSystem -p ReadWritePaths "
+                "-p FragmentPath -p DropInPaths; "
+                "ls -ld /run/gitrun-control /var/log/gitrun 2>&1 || true; "
                 "ls -l /run/gitrun-control 2>&1 || true; "
+                "stat -c '%A %U:%G %n' /usr/local/bin/gitrun /usr/bin/gitrun "
+                "/usr/libexec/gitrun/gitrun-service 2>&1 || true; "
                 "ps -eo pid,ppid,stat,comm,args | grep '[g]itrun' || true",
                 check=False,
                 capture=True,

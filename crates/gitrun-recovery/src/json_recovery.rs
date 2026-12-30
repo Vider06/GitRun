@@ -79,9 +79,9 @@ pub fn run_json_recovery_action(action: JsonRecoveryAction) -> Result<JsonRecove
 
     let executable = super::find_trusted_installed_gitrun_binary()
         .ok_or("trusted installed GitRun executable was not found for JSON recovery")?;
-    let pkexec =
-        super::find_trusted_pkexec().ok_or("trusted /usr/bin/pkexec executable was not found")?;
-    let output = Command::new(pkexec)
+    let privilege_helper = gitrun_platform::trusted_privilege_escalation_binary()
+        .ok_or("no trusted privilege-escalation helper was found")?;
+    let output = Command::new(privilege_helper)
         .arg(executable)
         .arg("--no-cat")
         .arg("--json-recovery-root")

@@ -643,7 +643,7 @@ fn stop_gitrun_services() -> Result<(), SetupError> {
             }
         }
         gitrun_platform::ServiceManager::OpenRc => {
-            for service in ["gitrun-gsr", "gitrun"] {
+            for service in ["gitrun-control", "gitrun-gsr", "gitrun"] {
                 let _ = Command::new(&program).args([service, "stop"]).status();
                 let _ = Command::new("/sbin/rc-update")
                     .args(["del", service, "default"])
@@ -651,7 +651,7 @@ fn stop_gitrun_services() -> Result<(), SetupError> {
             }
         }
         gitrun_platform::ServiceManager::Runit => {
-            for service in ["gitrun-gsr", "gitrun"] {
+            for service in ["gitrun-control", "gitrun-gsr", "gitrun"] {
                 let path = format!("/var/service/{service}");
                 let _ = Command::new(&program).args(["down", &path]).status();
             }
@@ -689,6 +689,8 @@ fn cleanup_residual_paths(package_owned_files: bool) -> Result<(), SetupError> {
         "/run/systemd/system/gitrun-control.service",
         "/var/service/gitrun",
         "/var/service/gitrun-gsr",
+        "/var/service/gitrun-control",
+        "/run/gitrun-control",
         "/etc/systemd/system/multi-user.target.wants/gitrun.service",
         "/etc/systemd/system/multi-user.target.wants/gitrun-gsr.service",
         "/etc/systemd/system/multi-user.target.wants/gitrun-control.service",
@@ -1040,10 +1042,14 @@ fn verify_uninstall_complete() -> Result<(), SetupError> {
         "/etc/systemd/system/gitrun-control.service",
         "/etc/init.d/gitrun",
         "/etc/init.d/gitrun-gsr",
+        "/etc/init.d/gitrun-control",
         "/etc/sv/gitrun",
         "/etc/sv/gitrun-gsr",
+        "/etc/sv/gitrun-control",
         "/var/service/gitrun",
         "/var/service/gitrun-gsr",
+        "/var/service/gitrun-control",
+        "/run/gitrun-control",
         "/usr/libexec/gitrun/gitrun-service",
     ] {
         if Path::new(path).exists() {
@@ -1366,10 +1372,14 @@ pub fn reinstall_linux_with_auth(
         "/etc/systemd/system/gitrun-control.service",
         "/etc/init.d/gitrun",
         "/etc/init.d/gitrun-gsr",
+        "/etc/init.d/gitrun-control",
         "/etc/sv/gitrun",
         "/etc/sv/gitrun-gsr",
+        "/etc/sv/gitrun-control",
         "/var/service/gitrun",
         "/var/service/gitrun-gsr",
+        "/var/service/gitrun-control",
+        "/run/gitrun-control",
         "/usr/libexec/gitrun/gitrun-service",
         "/usr/local/bin/gitrun-recovery",
         "/opt/gitrun",
@@ -1439,9 +1449,7 @@ pub fn bootstrap_linux_with_auth_and_profile(
     }
     validate_bootstrap_auth(&auth, owner_uid)?;
 
-    let systemd_control_manager =
-        gitrun_platform::detect_service_manager() == Some(gitrun_platform::ServiceManager::Systemd);
-    if systemd_control_manager {
+    if gitrun_platform::detect_service_manager().is_some() {
         ensure_control_manager_group()?;
         if let Some(uid) = owner_uid {
             add_user_to_control_group(uid)?;
@@ -2073,6 +2081,11 @@ fn install_gitrun_service_definitions(recovery_installed: bool) -> Result<(), Se
                 resources::OPENRC_GITRUN_GSR,
                 0o755,
             )?;
+            write_resource(
+                Path::new("/etc/init.d/gitrun-control"),
+                resources::OPENRC_GITRUN_CONTROL,
+                0o755,
+            )?;
         }
         gitrun_platform::ServiceManager::Runit => {
             let wrapper = gitrun_service_environment_wrapper(recovery_installed);
@@ -2091,6 +2104,11 @@ fn install_gitrun_service_definitions(recovery_installed: bool) -> Result<(), Se
                     "gitrun-gsr",
                     resources::RUNIT_GITRUN_GSR_RUN,
                     resources::RUNIT_GITRUN_GSR_LOG_RUN,
+                ),
+                (
+                    "gitrun-control",
+                    resources::RUNIT_GITRUN_CONTROL_RUN,
+                    resources::RUNIT_GITRUN_CONTROL_LOG_RUN,
                 ),
             ] {
                 let root = Path::new("/etc/sv").join(service);
@@ -2127,14 +2145,14 @@ fn start_gitrun_services() -> Result<(), SetupError> {
             }
         }
         gitrun_platform::ServiceManager::OpenRc => {
-            for service in ["gitrun", "gitrun-gsr"] {
+            for service in ["gitrun-control", "gitrun", "gitrun-gsr"] {
                 run_command(Command::new("/sbin/rc-update").args(["add", service, "default"]))?;
                 run_command(Command::new(&program).args([service, "restart"]))?;
                 run_command(Command::new(&program).args([service, "status"]))?;
             }
         }
         gitrun_platform::ServiceManager::Runit => {
-            for service in ["gitrun", "gitrun-gsr"] {
+            for service in ["gitrun-control", "gitrun", "gitrun-gsr"] {
                 // Creating the /var/service link enables runit immediately, so
                 // defer it until configuration and service resources are ready.
                 ensure_runit_service_link(service)?;

@@ -4,7 +4,7 @@
 
 ## Runtime boundaries
 
-- The default feature set is headless. It does not enable Tauri and is used by the CLI, terminal management console, and the systemd Control Manager.
+- The default feature set is headless. It does not enable Tauri and is used by the CLI, terminal management console, and the shared Linux Control Manager.
 - The `desktop` feature enables the optional Tauri integration used by the separately packaged Dashboard executable.
 - `gitrun-dashboard-tauri` is a thin desktop facade; it does not own a second copy of the management backend or Control Manager.
 - The CLI depends on `gitrun-management`, not on the Dashboard crate. The `gitrun dashboard` command launches the separately packaged `gitrun-dashboard-tauri` executable.
@@ -25,7 +25,7 @@ cargo test --locked -p gitrun-management --features desktop
 cargo build --locked -p gitrun-dashboard-tauri
 ```
 
-The Control Manager is started by the installed GitRun CLI's internal `--control-manager` entry point under `gitrun-control.service`. It is not hosted by the Dashboard process and does not require a graphical session.
+The Control Manager is started by the installed GitRun CLI's internal `control-manager` entry point. systemd, OpenRC and runit each provide a native service definition for the same process. It is not hosted by the Dashboard process and does not require a graphical session.
 
 ## Updater management boundary
 
@@ -33,7 +33,7 @@ The Control Manager is started by the installed GitRun CLI's internal `--control
 
 `gitrun-updater` remains the engine for signed manifest verification, GitHub release enumeration, SemVer policy selection and target-compatible update planning. Management calls that engine for checks and exposes the result to each interface.
 
-Protected Linux installations use Control Manager IPC on systemd. Other protected Linux service-manager installations use the fixed-purpose privileged CLI helpers exposed by the management backend.
+Protected Linux installations use the same Control Manager IPC on systemd, OpenRC and runit. Fixed-purpose privileged CLI helpers remain a fallback only when the persistent service is not installed or available.
 
 ## Immediate operator operations and scheduled maintenance
 
@@ -41,6 +41,6 @@ Commands explicitly selected by an operator in the Management TUI or Dashboard r
 
 User-requested update, permanent-runner update, reinstall and uninstall actions are not submitted as `maintenance_task` jobs. This prevents an interface from reporting that a task was merely handed to systemd when the operator expects to watch it run.
 
-The Control Manager's `maintenance_task` mechanism remains available for work that is intentionally deferred or background-managed. It is not the default execution path for direct TUI/GUI actions. Recurring runner/container automation remains owned by the scheduler and its configured schedule.
+The Control Manager's `maintenance_task` mechanism remains available for work that is intentionally deferred or background-managed. systemd launches it as a transient unit; OpenRC and runit use a detached root process with an inherited exclusive lock and a dedicated log file. It is not the default execution path for direct TUI/GUI actions. Recurring runner/container automation remains owned by the scheduler and its configured schedule.
 
 <!-- Documentation refresh marker: 2026-11-26 -->

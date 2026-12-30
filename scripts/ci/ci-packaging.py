@@ -311,7 +311,7 @@ def server_build():
         "apk": {"scripts": {"postupgrade": packaging_script("apk-post-upgrade")}},
         "overrides": {
             "deb": {
-                "depends": ["libc6", "policykit-1"],
+                "depends": ["libc6", "pkexec"],
                 "conflicts": ["gitrun"],
                 "replaces": ["gitrun"],
                 "scripts": {
@@ -711,7 +711,7 @@ def dashboard_gnu_packages():
         "maintainer": "Vider06",
         "description": "GitRun Tauri Dashboard, independently installable from the server",
         "license": "Apache-2.0",
-        "depends": ["libwebkit2gtk-4.1-0", "policykit-1"],
+        "depends": ["libwebkit2gtk-4.1-0", "pkexec"],
         "overrides": {
             "rpm": {"depends": ["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)", "polkit"]},
             "archlinux": {"depends": ["webkit2gtk-4.1", "polkit"]},

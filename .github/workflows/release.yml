@@ -738,7 +738,7 @@ jobs:
               postupgrade: packaging/apk-post-upgrade
           overrides:
             deb:
-              depends: [libc6, policykit-1]
+              depends: [libc6, pkexec]
               conflicts: [gitrun]
               replaces: [gitrun]
               # Debian maintainer scripts use dpkg-specific arguments.
@@ -942,7 +942,7 @@ jobs:
           maintainer: Vider06
           description: GitRun Tauri Dashboard, independently installable from the server
           license: Apache-2.0
-          depends: [libwebkit2gtk-4.1-0, policykit-1]
+          depends: [libwebkit2gtk-4.1-0, pkexec]
           overrides:
             rpm:
               depends: ["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)", polkit]
@@ -1325,7 +1325,7 @@ jobs:
             gui_contents="$(dpkg-deb -c "$gui")"
             grep -Fq '/opt/gitrun-desktop/GitRun.AppImage' <<< "$gui_contents"
             gui_dependencies="$(dpkg-deb -f "$gui" Depends | tr ',' '\n' | sed 's/^[[:space:]]*//')"
-            grep -Fxq policykit-1 <<< "$gui_dependencies"
+            grep -Fxq pkexec <<< "$gui_dependencies"
             if grep -Eq '/usr/bin/gitrun$' <<< "$gui_contents"; then
               echo "Desktop package unexpectedly contains /usr/bin/gitrun" >&2
               exit 1

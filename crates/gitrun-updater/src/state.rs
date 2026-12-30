@@ -13,7 +13,7 @@ use crate::{build_plan, resolve_policy_update_for_target, UpdatePolicy};
 #[cfg(not(any(kani, verus)))]
 use gitrun_core::Config;
 #[cfg(not(any(kani, verus)))]
-use gitrun_platform::{ManagedService, ServiceAction};
+use gitrun_platform::{ManagedService, ServiceAction, ServiceManager};
 #[cfg(not(any(kani, verus)))]
 use serde::{Deserialize, Serialize};
 #[cfg(not(any(kani, verus)))]

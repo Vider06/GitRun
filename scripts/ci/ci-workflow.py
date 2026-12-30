@@ -3900,8 +3900,12 @@ def native_service_runtime_e2e():
         raise SystemExit("missing canonical/gitrun artifact from platform-target-check")
     if not run_logged(
         "Real PID-1 service-manager lifecycle tests",
-        [sys.executable, str(ROOT / "scripts/ci/test-native-service-manager-runtime.py"),
-         "--binary", str(binary)],
+        [
+            sys.executable,
+            str(ROOT / "scripts/ci/test-native-service-manager-runtime.py"),
+            "--binary",
+            str(binary),
+        ],
         timeout=3500,
     ):
         raise SystemExit(1)

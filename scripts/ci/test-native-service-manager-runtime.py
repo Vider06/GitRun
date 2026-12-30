@@ -40,7 +40,7 @@ IMAGES = {
     ),
 }
 
-IPC_PROBE = r'''
+IPC_PROBE = r"""
 import grp
 import os
 import socket
@@ -77,9 +77,9 @@ reply = json.loads(response.split(b"\n", 1)[0])
 if reply.get("ok") is not True or "result" not in reply:
     raise SystemExit("authorized IPC request was rejected")
 print("IPC_OK")
-'''
+"""
 
-IPC_DENY = r'''
+IPC_DENY = r"""
 import socket
 
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
@@ -89,9 +89,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
         print("DENIED")
     else:
         raise SystemExit("unprivileged outsider connected to the IPC socket")
-'''
+"""
 
-IPC_MALFORMED = r'''
+IPC_MALFORMED = r"""
 import json
 import socket
 
@@ -109,9 +109,9 @@ reply = json.loads(response.split(b"\n", 1)[0])
 if reply.get("ok") is not False or not reply.get("error"):
     raise SystemExit("malformed IPC request did not receive a structured error")
 print("MALFORMED_REJECTED")
-'''
+"""
 
-IPC_UNSUPPORTED = r'''
+IPC_UNSUPPORTED = r"""
 import json
 import socket
 
@@ -130,9 +130,9 @@ reply = json.loads(response.split(b"\n", 1)[0])
 if reply.get("ok") is not False:
     raise SystemExit("unsupported IPC operation was accepted")
 print("UNSUPPORTED_REJECTED")
-'''
+"""
 
-IPC_OVERSIZED = r'''
+IPC_OVERSIZED = r"""
 import json
 import socket
 
@@ -150,7 +150,7 @@ reply = json.loads(response.split(b"\n", 1)[0])
 if reply.get("ok") is not False:
     raise SystemExit("oversized IPC request was accepted")
 print("OVERSIZED_REJECTED")
-'''
+"""
 
 
 def run(
@@ -227,16 +227,12 @@ class ServiceManagerCase:
         )
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
-            process = self.exec_root(
-                "ps -p 1 -o comm=", check=False, capture=True
-            )
+            process = self.exec_root("ps -p 1 -o comm=", check=False, capture=True)
             if process.returncode == 0 and self.init_name in process.stdout.lower():
                 print(f"{self.manager}: real PID 1 is {process.stdout.strip()}")
                 return
             time.sleep(2)
-        logs = self.docker(
-            "logs", self.container, check=False, capture=True
-        ).stdout
+        logs = self.docker("logs", self.container, check=False, capture=True).stdout
         raise RuntimeError(
             f"{self.manager}: expected {self.init_name} as PID 1; {logs}"
         )
@@ -302,21 +298,14 @@ class ServiceManagerCase:
                 "&& systemctl daemon-reload"
             )
         elif self.manager == "openrc":
-            self.copy(
-                self.directory / "openrc_service", "/etc/init.d/gitrun-control"
-            )
+            self.copy(self.directory / "openrc_service", "/etc/init.d/gitrun-control")
             self.exec_root("chmod 0755 /etc/init.d/gitrun-control")
         else:
             self.exec_root("mkdir -p /etc/sv/gitrun-control/log /var/service")
-            self.copy(
-                self.directory / "runit_run", "/etc/sv/gitrun-control/run"
-            )
-            self.copy(
-                self.directory / "runit_log", "/etc/sv/gitrun-control/log/run"
-            )
+            self.copy(self.directory / "runit_run", "/etc/sv/gitrun-control/run")
+            self.copy(self.directory / "runit_log", "/etc/sv/gitrun-control/log/run")
             self.exec_root(
-                "chmod 0755 /etc/sv/gitrun-control/run "
-                "/etc/sv/gitrun-control/log/run"
+                "chmod 0755 /etc/sv/gitrun-control/run /etc/sv/gitrun-control/log/run"
             )
 
     def start_service(self) -> None:
@@ -335,15 +324,11 @@ class ServiceManagerCase:
 
     def stop_service(self) -> None:
         if self.manager == "systemd":
-            self.exec_root(
-                "systemctl stop gitrun-control.service", check=False
-            )
+            self.exec_root("systemctl stop gitrun-control.service", check=False)
         elif self.manager == "openrc":
             self.exec_root("rc-service gitrun-control stop", check=False)
         else:
-            self.exec_root(
-                "sv down /var/service/gitrun-control", check=False
-            )
+            self.exec_root("sv down /var/service/gitrun-control", check=False)
 
     def service_is_active(self) -> bool:
         if self.manager == "systemd":
@@ -365,10 +350,13 @@ class ServiceManagerCase:
     def wait_for_socket(self, present: bool = True) -> None:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            exists = self.exec_root(
-                f"test {'-S' if present else '! -e'} {SOCKET}",
-                check=False,
-            ).returncode == 0
+            exists = (
+                self.exec_root(
+                    f"test {'-S' if present else '! -e'} {SOCKET}",
+                    check=False,
+                ).returncode
+                == 0
+            )
             if exists == present:
                 return
             time.sleep(1)
@@ -411,9 +399,7 @@ class ServiceManagerCase:
         self.docker("restart", "--time", "30", self.container, timeout=180)
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
-            result = self.exec_root(
-                "ps -p 1 -o comm=", check=False, capture=True
-            )
+            result = self.exec_root("ps -p 1 -o comm=", check=False, capture=True)
             if result.returncode == 0 and self.init_name in result.stdout.lower():
                 break
             time.sleep(2)
@@ -438,15 +424,11 @@ class ServiceManagerCase:
         self.exec_root("pkill -KILL -x gitrun", check=False)
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            if self.exec_root(
-                f"test -S {SOCKET}", check=False
-            ).returncode == 0:
+            if self.exec_root(f"test -S {SOCKET}", check=False).returncode == 0:
                 try:
                     self.assert_active(True)
                     self.probe()
-                    print(
-                        f"{self.manager}: supervised process crash recovery PASS"
-                    )
+                    print(f"{self.manager}: supervised process crash recovery PASS")
                     return
                 except (RuntimeError, subprocess.CalledProcessError):
                     pass
@@ -467,16 +449,10 @@ class ServiceManagerCase:
                 "/etc/systemd/system/gitrun-control.service",
             )
         elif self.manager == "openrc":
-            self.copy(
-                self.directory / "openrc_service", "/etc/init.d/gitrun-control"
-            )
+            self.copy(self.directory / "openrc_service", "/etc/init.d/gitrun-control")
         else:
-            self.copy(
-                self.directory / "runit_run", "/etc/sv/gitrun-control/run"
-            )
-            self.copy(
-                self.directory / "runit_log", "/etc/sv/gitrun-control/log/run"
-            )
+            self.copy(self.directory / "runit_run", "/etc/sv/gitrun-control/run")
+            self.copy(self.directory / "runit_log", "/etc/sv/gitrun-control/log/run")
 
     def run_upgrade_hook(self) -> None:
         if self.manager == "systemd":
@@ -515,9 +491,12 @@ class ServiceManagerCase:
                 raise RuntimeError("OpenRC service remained in the default runlevel")
         else:
             self.exec_root("rm -f /var/service/gitrun-control")
-            if self.exec_root(
-                "test -L /var/service/gitrun-control", check=False
-            ).returncode == 0:
+            if (
+                self.exec_root(
+                    "test -L /var/service/gitrun-control", check=False
+                ).returncode
+                == 0
+            ):
                 raise RuntimeError("runit supervision link remained enabled")
 
     def disabled_upgrade(self) -> None:
@@ -569,16 +548,17 @@ class ServiceManagerCase:
             "/var/service/gitrun-control",
         )
         for path in remaining:
-            result = self.exec_root(
-                f"test -e {path} || test -L {path}", check=False
-            )
+            result = self.exec_root(f"test -e {path} || test -L {path}", check=False)
             if result.returncode == 0:
                 raise RuntimeError(f"uninstall left managed resource {path}")
         for account in ("gitrun-ci", "gitrun-outsider", "gitrun-control"):
-            if self.exec_root(
-                f"getent passwd {account} || getent group {account}",
-                check=False,
-            ).returncode == 0:
+            if (
+                self.exec_root(
+                    f"getent passwd {account} || getent group {account}",
+                    check=False,
+                ).returncode
+                == 0
+            ):
                 raise RuntimeError(f"uninstall left test account {account}")
         print(f"{self.manager}: package removal and cleanup hooks PASS")
 
@@ -596,9 +576,10 @@ def main() -> None:
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise SystemExit(f"missing executable {binary}")
     docker = shutil.which("docker")
-    if docker is None or run(
-        [docker, "info"], timeout=30, check=False, capture=True
-    ).returncode:
+    if (
+        docker is None
+        or run([docker, "info"], timeout=30, check=False, capture=True).returncode
+    ):
         raise SystemExit(
             "Docker daemon required; simulated service managers are forbidden"
         )
@@ -625,9 +606,7 @@ def main() -> None:
         except Exception as error:
             failures.append(f"{manager}: {error}")
             print(f"::error::{manager}: {error}", file=sys.stderr)
-            logs = case.docker(
-                "logs", case.container, check=False, capture=True
-            ).stdout
+            logs = case.docker("logs", case.container, check=False, capture=True).stdout
             if logs:
                 print(logs[-12000:], file=sys.stderr)
         finally:

@@ -90,6 +90,13 @@ for command in ("actionlint", "zizmor-audit"):
     if f"ci-workflow.py {command}" not in workflow_job:
         errors.append(f"workflow preflight is missing validator: {command}")
 
+for name, block in jobs.items():
+    if re.search(r"(?m)^    strategy:\s*$", block) and re.search(
+        r"(?m)^      matrix:\s*$", block
+    ):
+        if not re.search(r"(?m)^      max-parallel: 4\s*$", block):
+            errors.append(f"{name} matrix must set max-parallel: 4")
+
 errors.extend(ci_execution_contract_errors(workflow))
 
 if errors:

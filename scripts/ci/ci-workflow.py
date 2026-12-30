@@ -3792,8 +3792,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             output = output.decode("utf-8", errors="replace")
         returncode = 124
     (logdir / (slug + ".log")).write_text(output, encoding="utf-8")
-    is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
-    display_output = cargo_console_text(output) if is_cargo else output
+    display_output = cargo_console_text(output)
     print(
         display_output,
         end="" if display_output.endswith("\n") or not display_output else "\n",
@@ -3807,8 +3806,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
                 f"{label}\t{'ok' if returncode == 0 else ('warn' if advisory else 'fail')}\t{elapsed}\n"
             )
     if returncode:
-        tail_source = cargo_console_text(output) if is_cargo else output
-        tail = tail_source.splitlines()[-40:]
+        tail = cargo_console_text(output).splitlines()[-40:]
         print("\n".join(tail))
         detail = (
             f"timed out after {timeout}s" if timed_out else f"exit code {returncode}"

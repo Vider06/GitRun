@@ -474,7 +474,6 @@ fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
         .and_then(|path| fs::canonicalize(path).ok())
 }
 
-
 #[cfg(not(any(kani, verus)))]
 pub fn configured_config_file() -> Option<PathBuf> {
     std::env::var("GITRUN_CONFIG_FILE")

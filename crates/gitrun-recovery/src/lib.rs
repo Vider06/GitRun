@@ -627,14 +627,14 @@ pub fn repair_service_unit() -> Result<(), String> {
     };
     let runlevels = Path::new("/etc/runlevels");
     if manager == ServiceManager::OpenRc {
-        trusted_directories.push(if runlevels.exists() {
+        trusted_directories.push(if fs::symlink_metadata(runlevels).is_ok() {
             runlevels
         } else {
             Path::new("/etc")
         });
     }
     let libexec = Path::new("/usr/libexec");
-    trusted_directories.push(if libexec.exists() {
+    trusted_directories.push(if fs::symlink_metadata(libexec).is_ok() {
         libexec
     } else {
         Path::new("/usr")

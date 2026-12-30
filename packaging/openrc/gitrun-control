@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+name="GitRun privileged control manager"
+command="/usr/libexec/gitrun/gitrun-service"
+command_args_foreground="control-manager"
+command_user="root:gitrun-control"
+supervisor=supervise-daemon
+respawn_delay=2
+respawn_max=5
+respawn_period=60
+pidfile="/run/gitrun-control.pid"
+output_log="/var/log/gitrun/control-manager.log"
+error_log="/var/log/gitrun/control-manager.log"
+
+start_pre() {
+    checkpath --directory --owner root:gitrun-control --mode 2750 /run/gitrun-control
+    checkpath --directory --owner root:root --mode 0750 /var/log/gitrun
+}
+
+depend() {
+    need localmount
+    before gitrun gitrun-gsr
+}

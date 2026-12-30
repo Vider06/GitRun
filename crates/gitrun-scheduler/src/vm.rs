@@ -1038,7 +1038,6 @@ fn verify_managed_disk_identity_for_base(
     Ok(())
 }
 
-
 #[cfg(not(any(kani, verus)))]
 fn write_managed_disk_identity_for_base(
     config: &VmConfig,
@@ -1076,7 +1075,6 @@ fn write_managed_disk_identity_for_base(
     }
     Ok(())
 }
-
 
 #[cfg(not(any(kani, verus)))]
 fn ensure_base_disk(config: &VmConfig) -> Result<PathBuf> {

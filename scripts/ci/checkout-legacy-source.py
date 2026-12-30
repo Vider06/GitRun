@@ -46,7 +46,13 @@ def initialize_repository(destination: Path) -> None:
     # This selects Git's historical object format only; it is not used as a
     # security digest, signature, password hash, or integrity primitive.
     subprocess.run(
-        ["git", "init", "--quiet", "--object-format=sha1", str(destination)],  # DevSkim: ignore DS126858
+        [
+            "git",
+            "init",
+            "--quiet",
+            "--object-format=sha1",
+            str(destination),
+        ],  # DevSkim: ignore DS126858
         env=git_environment(),
         check=True,
     )

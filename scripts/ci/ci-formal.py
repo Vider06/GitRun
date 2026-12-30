@@ -286,6 +286,16 @@ def record(path, source, status):
         f.write(f"{source}\t{status}\n")
 
 
+def record_scoped_failure(path, sources, output):
+    """Attribute failures only to sources named by target diagnostics.
+
+    Other sources in a failed package/workspace invocation were not disproven.
+    """
+    output = output.replace("\\", "/")
+    for source in sources:
+        record(path, source, "FAILED" if source in output else "UNVERIFIED")
+
+
 def report(title, results, phase, rc):
     counts = {"PROVEN": 0, "FAILED": 0, "UNVERIFIED": 0}
     if results.exists():
@@ -402,8 +412,7 @@ def kani():
                 record(results, source, "PROVEN")
         else:
             failures += 1
-            for source in sources:
-                record(results, source, "FAILED")
+            record_scoped_failure(results, sources, out)
             diagnostic(label, " ".join(map(str, args)), rc, log)
             print(
                 f"::error::{label} failed (exit {rc}); continuing with remaining proof targets"
@@ -633,8 +642,7 @@ def verus():
     rc, out, log = run_stream(args, "verus-workspace", 2700, env)
     if rc:
         failures += 1
-        for source in workspace_sources:
-            record(results, source, "FAILED")
+        record_scoped_failure(results, workspace_sources, out)
         diagnostic("verus-workspace", " ".join(args), rc, log)
     else:
         summaries = re.findall(

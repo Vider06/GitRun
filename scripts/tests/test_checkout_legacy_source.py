@@ -12,7 +12,9 @@ MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 
-def test_legacy_repository_initialization_forces_sha1(tmp_path: Path, monkeypatch) -> None:
+def test_legacy_repository_initialization_forces_sha1(
+    tmp_path: Path, monkeypatch
+) -> None:
     monkeypatch.setenv("GIT_DEFAULT_HASH", "sha256")
     MODULE.initialize_repository(tmp_path)
     result = subprocess.run(

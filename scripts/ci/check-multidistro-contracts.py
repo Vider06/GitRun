@@ -780,7 +780,9 @@ def check_platform_support_contract(errors: list[str]) -> None:
     )
     for marker in required:
         if marker not in platform:
-            errors.append(f"docs/PLATFORM_SUPPORT.md is missing platform contract marker: {marker}")
+            errors.append(
+                f"docs/PLATFORM_SUPPORT.md is missing platform contract marker: {marker}"
+            )
 
     forbidden = (
         "Windows runner workloads are supported",
@@ -789,17 +791,28 @@ def check_platform_support_contract(errors: list[str]) -> None:
     )
     for marker in forbidden:
         if marker in platform:
-            errors.append(f"docs/PLATFORM_SUPPORT.md contains an unsupported platform claim: {marker}")
+            errors.append(
+                f"docs/PLATFORM_SUPPORT.md contains an unsupported platform claim: {marker}"
+            )
 
     readme = read_text(ROOT / "README.md") or ""
     if "GITRUN_RUNNER_WINDOWS_HYPERV_ISOLATION" in readme:
         errors.append("README.md must not advertise Windows runner configuration")
-    if "Route Windows workloads" in readme or "VM-backed workflows additionally require" in readme:
-        errors.append("README.md must not advertise unsupported Windows or VM-backed runner workloads")
+    if (
+        "Route Windows workloads" in readme
+        or "VM-backed workflows additionally require" in readme
+    ):
+        errors.append(
+            "README.md must not advertise unsupported Windows or VM-backed runner workloads"
+        )
 
-    logic_containers = read_text(ROOT / "crates/gitrun-scheduler/src/logic_containers.rs") or ""
+    logic_containers = (
+        read_text(ROOT / "crates/gitrun-scheduler/src/logic_containers.rs") or ""
+    )
     if "remote VM runner routing is unsupported" not in logic_containers:
-        errors.append("Logic Containers must reject remote VM runner routing explicitly")
+        errors.append(
+            "Logic Containers must reject remote VM runner routing explicitly"
+        )
 
 
 def main() -> int:

@@ -2507,7 +2507,9 @@ fn restore_runner_home_owner_write(destination: &Path) -> Result<()> {
         .arg(destination)
         .output()
         .map_err(|error| {
-            DockerError::Command(format!("restore runner-home owner write permission: {error}"))
+            DockerError::Command(format!(
+                "restore runner-home owner write permission: {error}"
+            ))
         })?;
     if !output.status.success() {
         return Err(DockerError::Command(format!(
@@ -3067,15 +3069,7 @@ pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
     // Inventory all containers, not only those still carrying the runner
     // label. A label change or partial backend-aware inventory must never make
     // a live bind-mounted runner home look orphaned.
-    let names = run_checked_on(
-        host,
-        &[
-            "ps",
-            "-a",
-            "--format",
-            "{{.Names}}",
-        ],
-    )?;
+    let names = run_checked_on(host, &["ps", "-a", "--format", "{{.Names}}"])?;
     let mut live_names: HashSet<String> = names
         .lines()
         .map(str::trim)
@@ -3087,15 +3081,7 @@ pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
     // home. The home directory keeps the original name, so container names
     // alone are not a stable storage identity. Preserve every managed home
     // referenced by a live container's actual bind mounts.
-    let ids = run_checked_on(
-        host,
-        &[
-            "ps",
-            "-a",
-            "--format",
-            "{{.ID}}",
-        ],
-    )?;
+    let ids = run_checked_on(host, &["ps", "-a", "--format", "{{.ID}}"])?;
     let root = Path::new(RUNNER_HOME_ROOT);
     for id in ids.lines().map(str::trim).filter(|id| !id.is_empty()) {
         let sources = run_checked_on(
@@ -4094,7 +4080,10 @@ mod tests {
         symlink(&outside, root.join("outside-link")).unwrap();
 
         restore_runner_home_owner_write(&root).unwrap();
-        assert_ne!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o200, 0);
+        assert_ne!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o200,
+            0
+        );
         assert_eq!(
             std::fs::metadata(&nested).unwrap().permissions().mode() & 0o700,
             0o700
@@ -4116,7 +4105,9 @@ mod tests {
             .find("cp -a /opt/gitrun/runner-home-seed/. .")
             .expect("seed copy");
         let chmod = script.find("chmod -R u+rwX .").expect("owner chmod");
-        let chown = script.find("chown -R runner:runner .").expect("runner chown");
+        let chown = script
+            .find("chown -R runner:runner .")
+            .expect("runner chown");
         assert!(copy < chmod && chmod < chown);
     }
 

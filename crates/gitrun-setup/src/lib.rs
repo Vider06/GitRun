@@ -1279,8 +1279,16 @@ fn preflight_reinstall_path(
         return Err(SetupError::Command(format!(
             "reinstall refused before teardown: {label} {} must be a real {}{}",
             path.display(),
-            if expect_directory { "directory" } else { "regular file" },
-            if expect_directory { "" } else { " without hard links" }
+            if expect_directory {
+                "directory"
+            } else {
+                "regular file"
+            },
+            if expect_directory {
+                ""
+            } else {
+                " without hard links"
+            }
         )));
     }
     let mode = metadata.permissions().mode();

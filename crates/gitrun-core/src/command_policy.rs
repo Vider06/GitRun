@@ -1262,8 +1262,6 @@ mod verus_verification {
         assert_eq!(from_command, from_invocation);
         assert_eq!(from_invocation, from_execve);
     }
-
-
 }
 
 #[cfg(kani)]

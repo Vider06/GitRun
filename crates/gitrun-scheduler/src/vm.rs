@@ -13,11 +13,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(any(kani, verus)))]
 use std::collections::HashSet;
 #[cfg(not(any(kani, verus)))]
+use std::ffi::{OsStr, OsString};
+#[cfg(not(any(kani, verus)))]
 use std::fs;
 #[cfg(not(any(kani, verus)))]
 use std::io::Read;
-#[cfg(not(any(kani, verus)))]
-use std::ffi::{OsStr, OsString};
 #[cfg(not(any(kani, verus)))]
 use std::path::{Path, PathBuf};
 #[cfg(not(any(kani, verus)))]
@@ -120,7 +120,6 @@ pub struct VmConfig {
     /// value is rejected because Windows workloads are unsupported by GitRun.
     pub is_windows: bool,
 }
-
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg(not(any(kani, verus)))]
@@ -741,10 +740,7 @@ fn service_home_directory(home: Option<OsString>, effective_uid: u32) -> Result<
 
 #[cfg(all(not(any(kani, verus)), unix))]
 fn managed_disk_directory() -> Result<PathBuf> {
-    let home = service_home_directory(
-        std::env::var_os("HOME"),
-        unsafe { libc::geteuid() },
-    )?;
+    let home = service_home_directory(std::env::var_os("HOME"), unsafe { libc::geteuid() })?;
     managed_disk_directory_at(&home)
 }
 
@@ -992,13 +988,11 @@ fn verify_managed_disk_identity_for_base(
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let parent = fs::metadata(disk.parent().ok_or_else(|| {
-            VmError::InvalidConfig("managed disk path has no parent".into())
-        })?)?;
-        if metadata.nlink() != 1
-            || metadata.uid() != parent.uid()
-            || metadata.mode() & 0o077 != 0
-        {
+        let parent =
+            fs::metadata(disk.parent().ok_or_else(|| {
+                VmError::InvalidConfig("managed disk path has no parent".into())
+            })?)?;
+        if metadata.nlink() != 1 || metadata.uid() != parent.uid() || metadata.mode() & 0o077 != 0 {
             return Err(VmError::InvalidConfig(format!(
                 "VM '{}' managed disk identity record is not private, single-link, and service-owned",
                 config.name
@@ -1215,9 +1209,7 @@ fn create_kvm_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         base_image.as_os_str(),
         clone.as_os_str(),
     ];
-    if let Err(error) =
-        run_tool_checked_with_timeout("qemu-img", &args, IMAGE_CLONE_TIMEOUT)
-    {
+    if let Err(error) = run_tool_checked_with_timeout("qemu-img", &args, IMAGE_CLONE_TIMEOUT) {
         cleanup_created_disk(&clone, true);
         return Err(error);
     }
@@ -1268,9 +1260,7 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
         OsStr::new("--format"),
         OsStr::new("VDI"),
     ];
-    if let Err(error) =
-        run_tool_checked_with_timeout("VBoxManage", &args, IMAGE_CLONE_TIMEOUT)
-    {
+    if let Err(error) = run_tool_checked_with_timeout("VBoxManage", &args, IMAGE_CLONE_TIMEOUT) {
         cleanup_created_disk(&clone, true);
         return Err(error);
     }
@@ -1780,7 +1770,9 @@ mod tests {
         let mut config = config;
         config.is_windows = true;
         let error = validate_vm_configs(&[config]).unwrap_err();
-        assert!(error.to_string().contains("Windows is unsupported by GitRun"));
+        assert!(error
+            .to_string()
+            .contains("Windows is unsupported by GitRun"));
         let _ = std::fs::remove_dir_all(cert_dir);
     }
 
@@ -1978,14 +1970,19 @@ mod tests {
 
         let mut different_base = config.clone();
         different_base.base_disk_image.push_str(".replacement");
-        assert!(verify_managed_disk_identity_for_base(&different_base, &disk, &resolved_a).is_err());
+        assert!(
+            verify_managed_disk_identity_for_base(&different_base, &disk, &resolved_a).is_err()
+        );
 
         std::fs::remove_file(&base_link).unwrap();
         symlink(&base_b, &base_link).unwrap();
         let resolved_b = canonical_base_disk_image(&config).unwrap();
         assert_ne!(resolved_a, resolved_b);
         assert!(verify_managed_disk_identity_for_base(&config, &disk, &resolved_b).is_err());
-        assert!(disk.exists(), "a mismatched base identity must preserve the guest disk");
+        assert!(
+            disk.exists(),
+            "a mismatched base identity must preserve the guest disk"
+        );
 
         let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(base_dir);
@@ -2008,18 +2005,23 @@ mod tests {
         std::fs::write(&disk, b"guest data").unwrap();
         std::fs::set_permissions(&disk, std::fs::Permissions::from_mode(0o600)).unwrap();
         let manifest = managed_disk_manifest_path(&disk);
-        let legacy = serde_json::to_vec(&(config.name.as_str(), config.base_disk_image.as_str()))
-            .unwrap();
+        let legacy =
+            serde_json::to_vec(&(config.name.as_str(), config.base_disk_image.as_str())).unwrap();
         std::fs::write(&manifest, legacy).unwrap();
         std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         let resolved = canonical_base_disk_image(&config).unwrap();
         let error = verify_managed_disk_identity_for_base(&config, &disk, &resolved).unwrap_err();
         assert!(
-            error.to_string().contains("predates resolved base-image binding"),
+            error
+                .to_string()
+                .contains("predates resolved base-image binding"),
             "unexpected legacy identity error: {error}"
         );
-        assert!(disk.exists(), "legacy guest disk must be preserved for manual migration");
+        assert!(
+            disk.exists(),
+            "legacy guest disk must be preserved for manual migration"
+        );
 
         let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(base_dir);

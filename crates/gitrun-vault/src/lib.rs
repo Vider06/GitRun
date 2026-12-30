@@ -1798,19 +1798,21 @@ mod verus_verification {
 
         vault.set("REENTRANT", "value").unwrap();
         assert!(
-            receiver.recv_timeout(std::time::Duration::from_secs(6)).unwrap(),
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(6))
+                .unwrap(),
             "write callback could not re-open the vault"
         );
         vault.delete("REENTRANT").unwrap();
         assert!(
-            receiver.recv_timeout(std::time::Duration::from_secs(6)).unwrap(),
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(6))
+                .unwrap(),
             "delete callback could not re-open the vault"
         );
 
         let _ = std::fs::remove_dir_all(dir);
     }
-
-
 }
 
 #[cfg(kani)]

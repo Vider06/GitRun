@@ -6703,9 +6703,7 @@ fn ensure_safe_logical_name(name: &str) -> Result<(), ExecutionError> {
 fn ensure_safe_package_name(value: &str) -> Result<(), ExecutionError> {
     let (name, architecture) = match value.split_once(':') {
         Some((name, architecture))
-            if !name.is_empty()
-                && !architecture.is_empty()
-                && !architecture.contains(':') =>
+            if !name.is_empty() && !architecture.is_empty() && !architecture.contains(':') =>
         {
             (name, Some(architecture))
         }

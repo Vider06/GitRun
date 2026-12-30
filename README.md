@@ -219,18 +219,18 @@ The `fast-stop` command requires confirmation and requests force-cancellation of
 
 The example environment file is [config/config.example.env](config/config.example.env). GitRun supports GitHub App and PAT authentication.
 
-| Setting                                  | Purpose                                                             |
-| ---------------------------------------- | ------------------------------------------------------------------- |
-| `GITRUN_STATE_DIR`                       | Persistent scheduler and dashboard state                            |
-| `GITRUN_LOG_DIR`                         | Runtime logs                                                        |
-| `GITRUN_VAULT_DIR`                       | GitVault storage                                                    |
-| `GITRUN_RUNNER_IMAGE`                    | Default runner image                                                |
-| `GITRUN_RUNNER_HOME_BACKEND`             | `tmpfs` or XFS project quota; Btrfs is temporarily unsupported      |
-| `GITRUN_RUNNER_ROOTFS_READ_ONLY`         | Read-only Linux runner root filesystem; enabled by default          |
-| `GITRUN_RUNNER_NETWORK`                  | Dedicated network for managed Linux runners                         |
-| `GITRUN_RESOURCE_PRESSURE_PATHS`         | Critical filesystem paths used for resource-pressure backpressure   |
-| `GITRUN_GSR_*`                           | GSR policy, hardening and workflow validation                       |
-| `GITRUN_API_SOCKET`                      | Workflow API socket path; defaults to `/run/gitrun/api.sock`        |
+| Setting                          | Purpose                                                           |
+| -------------------------------- | ----------------------------------------------------------------- |
+| `GITRUN_STATE_DIR`               | Persistent scheduler and dashboard state                          |
+| `GITRUN_LOG_DIR`                 | Runtime logs                                                      |
+| `GITRUN_VAULT_DIR`               | GitVault storage                                                  |
+| `GITRUN_RUNNER_IMAGE`            | Default runner image                                              |
+| `GITRUN_RUNNER_HOME_BACKEND`     | `tmpfs` or XFS project quota; Btrfs is temporarily unsupported    |
+| `GITRUN_RUNNER_ROOTFS_READ_ONLY` | Read-only Linux runner root filesystem; enabled by default        |
+| `GITRUN_RUNNER_NETWORK`          | Dedicated network for managed Linux runners                       |
+| `GITRUN_RESOURCE_PRESSURE_PATHS` | Critical filesystem paths used for resource-pressure backpressure |
+| `GITRUN_GSR_*`                   | GSR policy, hardening and workflow validation                     |
+| `GITRUN_API_SOCKET`              | Workflow API socket path; defaults to `/run/gitrun/api.sock`      |
 
 VM definitions are stored in `{GITRUN_STATE_DIR}/vm-configs.json`; Logic Containers rules are shared between the scheduler and dashboard and currently target only the local Linux Docker host.
 
@@ -246,7 +246,7 @@ Read [Security](SECURITY.md) and the detailed [security model](docs/SECURITY_MOD
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Understand the system and its trust boundaries                  | [Architecture](docs/ARCHITECTURE.md)                                                                                                     |
 | Learn the workflow APIs and their exact argument/security rules | [Git\*Run API reference](docs/GITRUN_API.md)                                                                                             |
-| Understand VM provisioning boundaries                           | [VM provisioning boundaries](docs/VM.md)                                                                                                          |
+| Understand VM provisioning boundaries                           | [VM provisioning boundaries](docs/VM.md)                                                                                                 |
 | Understand sockets and executor authentication                  | [IPC and socket architecture](docs/IPC.md)                                                                                               |
 | Configure Kitty, adaptive resources and Fast Stop               | [Smart Scheduler guide](docs/SMART_SCHEDULER.md)                                                                                         |
 | Understand security assumptions and residual risks              | [Security model](docs/SECURITY_MODEL.md) and [Security policy](SECURITY.md)                                                              |

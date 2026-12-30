@@ -276,13 +276,7 @@ mod tests {
             "gitrun-runner:linux",
         )];
         let result = resolve(&rules, &["self-hosted".into(), "linux".into()]);
-        assert_eq!(
-            result,
-            Some((
-                &Backend::LocalLinux,
-                "gitrun-runner:linux"
-            ))
-        );
+        assert_eq!(result, Some((&Backend::LocalLinux, "gitrun-runner:linux")));
     }
 
     #[test]
@@ -296,7 +290,9 @@ mod tests {
             "gitrun-runner:legacy",
         )];
         let error = validate_rules(&rules).unwrap_err();
-        assert!(error.to_string().contains("remote VM runner routing is unsupported"));
+        assert!(error
+            .to_string()
+            .contains("remote VM runner routing is unsupported"));
         assert_eq!(resolve(&rules, &["gpu".into()]), None);
     }
 
@@ -351,12 +347,7 @@ mod tests {
 
     #[test]
     fn invalid_rules_are_rejected() {
-        let rules = vec![rule(
-            "",
-            &["linux"],
-            Backend::Vm { vm_name: "".into() },
-            "",
-        )];
+        let rules = vec![rule("", &["linux"], Backend::Vm { vm_name: "".into() }, "")];
         assert!(matches!(
             validate_rules(&rules),
             Err(LogicRulesError::Invalid(_))

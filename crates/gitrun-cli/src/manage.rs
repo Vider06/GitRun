@@ -107,7 +107,7 @@ const PAGES: &[Page] = &[
     Page {
         name: "Logs",
         short: "Logs",
-        subtitle: "Structured security events and the systemd service journal.",
+        subtitle: "Structured security events and native service-manager logs.",
         icon: "≋",
     },
     Page {
@@ -287,15 +287,15 @@ const LOG_ACTIONS: &[Action] = &[
         hint: "Read and format the most recent GSR event records.",
     },
     Action {
-        title: "Scheduler journal",
-        hint: "Read recent gitrun.service output from systemd journal.",
+        title: "Scheduler logs",
+        hint: "Read recent scheduler output from the active service manager.",
     },
     Action {
-        title: "GSR journal",
-        hint: "Read recent gitrun-gsr.service output from systemd journal.",
+        title: "GSR logs",
+        hint: "Read recent GSR watchdog output from the active service manager.",
     },
     Action {
-        title: "Combined service journal",
+        title: "Combined service logs",
         hint: "Read recent logs for both allowlisted GitRun services.",
     },
 ];
@@ -2930,7 +2930,7 @@ fn delete_vm(terminal: &mut ManagementTerminal) -> Result<Value, String> {
 fn service_action(terminal: &mut ManagementTerminal, action: &str) -> Result<Value, String> {
     let prompt_text = match action {
         "stop" => Some("Stop the GitRun service? Active workloads may be interrupted. [y/N]"),
-        "restart" => Some("Restart gitrun.service? Active workloads may be interrupted. [y/N]"),
+        "restart" => Some("Restart the GitRun scheduler? Active workloads may be interrupted. [y/N]"),
         _ => None,
     };
     if let Some(prompt_text) = prompt_text {

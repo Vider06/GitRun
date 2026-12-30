@@ -86,6 +86,8 @@ class XbpsServerPackageTests(unittest.TestCase):
                         "./etc/sv/gitrun/log/run\n"
                         "./etc/sv/gitrun-gsr/run\n"
                         "./etc/sv/gitrun-gsr/log/run\n"
+                        "./etc/sv/gitrun-control/run\n"
+                        "./etc/sv/gitrun-control/log/run\n"
                         "./INSTALL\n./REMOVE\n"
                     ),
                     stderr="",

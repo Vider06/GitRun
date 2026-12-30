@@ -60,10 +60,10 @@ pub struct JsonRecoveryReport {
 #[cfg(not(any(kani, verus)))]
 pub fn run_json_recovery_action(action: JsonRecoveryAction) -> Result<JsonRecoveryReport, String> {
     if super::is_root() {
-        // The Control Manager runs inside a hardened systemd mount namespace.
-        // A normal child inherits that namespace and can still see the library
-        // as read-only. Run the fixed-purpose restore in its own transient unit
-        // with only the official library destination writable.
+        // On systemd hosts the Control Manager runs inside a hardened mount
+        // namespace, so a normal child still sees the library as read-only.
+        // Use a transient unit with only the official library destination
+        // writable. OpenRC/runit hosts use the validated direct-root path.
         if action == JsonRecoveryAction::RestoreMainLibrary {
             return match main_library_restore_mode(gitrun_platform::detect_service_manager())? {
                 MainLibraryRestoreMode::SystemdTransientUnit => {

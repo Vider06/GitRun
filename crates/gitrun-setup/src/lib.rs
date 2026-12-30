@@ -2742,19 +2742,25 @@ fn write_resource(path: &Path, content: &str, mode: u32) -> Result<(), SetupErro
 
 #[cfg(not(any(kani, verus)))]
 fn ensure_control_manager_group() -> Result<(), SetupError> {
-    let exists = Command::new("/usr/bin/getent")
-        .args(["group", "gitrun-control"])
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if exists {
+    let groups = fs::read_to_string("/etc/group")?;
+    if groups.lines().any(|line| line.split(':').next() == Some("gitrun-control")) {
         return Ok(());
     }
-    run_command(Command::new("/usr/sbin/groupadd").args(["--system", "gitrun-control"]))?;
-    if !Command::new("/usr/bin/getent")
-        .args(["group", "gitrun-control"])
-        .output()
-        .is_ok_and(|output| output.status.success())
-    {
+
+    // Debian/Fedora-style shadow-utils and Alpine's BusyBox addgroup are both
+    // supported. Do not rely on getent being installed in minimal Alpine hosts.
+    if Path::new("/usr/sbin/groupadd").is_file() {
+        run_command(Command::new("/usr/sbin/groupadd").args(["--system", "gitrun-control"]))?;
+    } else {
+        let addgroup = ["/usr/sbin/addgroup", "/usr/bin/addgroup", "/bin/addgroup"]
+            .into_iter()
+            .find(|path| Path::new(path).is_file())
+            .ok_or_else(|| SetupError::Command("no supported group-management utility was found".into()))?;
+        run_command(Command::new(addgroup).args(["-S", "gitrun-control"]))?;
+    }
+
+    let groups = fs::read_to_string("/etc/group")?;
+    if !groups.lines().any(|line| line.split(':').next() == Some("gitrun-control")) {
         return Err(SetupError::Command(
             "gitrun-control group was not present after group creation".into(),
         ));
@@ -2767,15 +2773,37 @@ fn add_user_to_control_group(uid: u32) -> Result<(), SetupError> {
     if uid == 0 {
         return Ok(());
     }
-    let user = Command::new("/usr/bin/getent")
-        .args(["passwd", &uid.to_string()])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .and_then(|line| line.split(':').next().map(str::to_owned))
+    let passwd = fs::read_to_string("/etc/passwd")?;
+    let user = passwd
+        .lines()
+        .filter_map(|line| {
+            let fields = line.split(':').collect::<Vec<_>>();
+            (fields.len() >= 4 && fields[2].parse::<u32>().ok() == Some(uid))
+                .then(|| fields[0].to_owned())
+        })
+        .next()
         .ok_or_else(|| SetupError::Command(format!("unable to resolve username for uid {uid}")))?;
-    run_command(Command::new("/usr/sbin/usermod").args(["-aG", "gitrun-control", &user]))
+
+    let groups = fs::read_to_string("/etc/group")?;
+    let already_member = groups.lines().any(|line| {
+        let fields = line.split(':').collect::<Vec<_>>();
+        fields.len() >= 4
+            && fields[0] == "gitrun-control"
+            && fields[3].split(',').any(|member| member == user)
+    });
+    if already_member {
+        return Ok(());
+    }
+
+    if Path::new("/usr/sbin/usermod").is_file() {
+        run_command(Command::new("/usr/sbin/usermod").args(["-aG", "gitrun-control", &user]))
+    } else {
+        let addgroup = ["/usr/sbin/addgroup", "/usr/bin/addgroup", "/bin/addgroup"]
+            .into_iter()
+            .find(|path| Path::new(path).is_file())
+            .ok_or_else(|| SetupError::Command("no supported user/group utility was found".into()))?;
+        run_command(Command::new(addgroup).args([&user, "gitrun-control"]))
+    }
 }
 
 /// Repair/install the system control service during an elevated installation

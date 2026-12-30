@@ -1291,7 +1291,7 @@ jobs:
 
   # ───────────────────────────────────────────── multi-distro contracts ──
   native-service-manager-contracts:
-    name: OpenRC and runit service-manager contracts
+    name: systemd, OpenRC and runit service-manager contracts
     needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner

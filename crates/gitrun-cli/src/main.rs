@@ -851,7 +851,7 @@ fn update_command(
 
         // Stop the scheduler while holding the lifecycle lock, even when no
         // image refresh is needed, so a new reconcile cycle cannot race the
-        // executable replacement or subsequent systemd reconciliation.
+        // executable replacement or subsequent native service-manager reconciliation.
         println!("GitRun update: stopping scheduler before completing the system update");
         if let Err(error) = stop_scheduler_service_for_update() {
             let rollback_error = rollback_installed_update_with_config(

@@ -324,17 +324,24 @@ class ServiceManagerCase:
                 capture=True,
             )
             if result.returncode == 0:
-                raise RuntimeError("native installer unexpectedly enabled systemd service")
+                raise RuntimeError(
+                    "native installer unexpectedly enabled systemd service"
+                )
         elif self.manager == "openrc":
             result = self.exec_root(
                 "rc-update show default | grep -F gitrun-control",
                 check=False,
             )
             if result.returncode == 0:
-                raise RuntimeError("native installer unexpectedly enabled OpenRC service")
-        elif self.exec_root(
-            "test -L /var/service/gitrun-control", check=False
-        ).returncode == 0:
+                raise RuntimeError(
+                    "native installer unexpectedly enabled OpenRC service"
+                )
+        elif (
+            self.exec_root(
+                "test -L /var/service/gitrun-control", check=False
+            ).returncode
+            == 0
+        ):
             raise RuntimeError("native installer unexpectedly enabled runit service")
 
     def start_service(self) -> None:
@@ -530,7 +537,9 @@ class ServiceManagerCase:
         self.wait_for_socket(False)
         self.assert_active(False)
         self.assert_disabled()
-        print(f"{self.manager}: disabled-state native repair and package upgrade preservation PASS")
+        print(
+            f"{self.manager}: disabled-state native repair and package upgrade preservation PASS"
+        )
 
     def run_remove_hook(self) -> None:
         if self.manager == "systemd":

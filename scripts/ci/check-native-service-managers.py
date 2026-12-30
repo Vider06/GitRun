@@ -244,6 +244,8 @@ def main() -> int:
         '"/run/gitrun-control/manager.sock"',
         "service_is_installed(",
         "ManagedService::ControlManager",
+        "PR_SET_NO_NEW_PRIVS",
+        "libc::umask(0o007)",
     ):
         if marker not in control_manager:
             fail(f"Control Manager: missing shared service contract {marker!r}", errors)

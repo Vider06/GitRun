@@ -668,12 +668,12 @@ pub fn repair_service_unit() -> Result<(), String> {
     // Migrate only the explicit runtime/configuration paths; never recursively
     // change ownership of scheduler, runner, Vault or updater state.
     gitrun_setup::repair_installed_runtime_permissions(Path::new("/etc/gitrun/gitrun.env"))
-        .map_err(|error| format!("repair legacy runtime ownership: {error}"))?;
+        .map_err(|_| "legacy runtime ownership repair failed".to_owned())?;
 
     let binary = find_trusted_installed_gitrun_binary()
         .ok_or("trusted installed GitRun executable was not found for service repair")?;
     gitrun_setup::ensure_control_manager_service_with_binary(None, &binary)
-        .map_err(|error| format!("repair native GitRun service definitions: {error}"))
+        .map_err(|_| "native GitRun service definition repair failed".to_owned())
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -696,7 +696,7 @@ pub fn restart_service() -> Result<(), String> {
         .arg("--no-cat")
         .arg("repair-service")
         .status()
-        .map_err(|error| format!("unable to request privileged service repair: {error}"))?;
+        .map_err(|_| "unable to launch privileged service repair".to_owned())?;
     if status.success() {
         Ok(())
     } else {

@@ -90,6 +90,7 @@ pub enum ServiceManager {
 pub enum ManagedService {
     Scheduler,
     Gsr,
+    ControlManager,
 }
 
 impl ManagedService {
@@ -98,6 +99,7 @@ impl ManagedService {
         match self {
             Self::Scheduler => "gitrun.service",
             Self::Gsr => "gitrun-gsr.service",
+            Self::ControlManager => "gitrun-control.service",
         }
     }
 
@@ -106,6 +108,7 @@ impl ManagedService {
         match self {
             Self::Scheduler => "gitrun",
             Self::Gsr => "gitrun-gsr",
+            Self::ControlManager => "gitrun-control",
         }
     }
 
@@ -114,6 +117,7 @@ impl ManagedService {
         match self {
             Self::Scheduler => "/var/service/gitrun",
             Self::Gsr => "/var/service/gitrun-gsr",
+            Self::ControlManager => "/var/service/gitrun-control",
         }
     }
 
@@ -129,6 +133,11 @@ impl ManagedService {
                 "/usr/lib/systemd/system/gitrun-gsr.service",
                 "/lib/systemd/system/gitrun-gsr.service",
             ],
+            Self::ControlManager => &[
+                "/etc/systemd/system/gitrun-control.service",
+                "/usr/lib/systemd/system/gitrun-control.service",
+                "/lib/systemd/system/gitrun-control.service",
+            ],
         }
     }
 
@@ -136,6 +145,10 @@ impl ManagedService {
         match self {
             Self::Scheduler => &["/etc/init.d/gitrun", "/usr/local/etc/init.d/gitrun"],
             Self::Gsr => &["/etc/init.d/gitrun-gsr", "/usr/local/etc/init.d/gitrun-gsr"],
+            Self::ControlManager => &[
+                "/etc/init.d/gitrun-control",
+                "/usr/local/etc/init.d/gitrun-control",
+            ],
         }
     }
 
@@ -143,6 +156,10 @@ impl ManagedService {
         match self {
             Self::Scheduler => &["/etc/sv/gitrun/run", "/var/service/gitrun/run"],
             Self::Gsr => &["/etc/sv/gitrun-gsr/run", "/var/service/gitrun-gsr/run"],
+            Self::ControlManager => &[
+                "/etc/sv/gitrun-control/run",
+                "/var/service/gitrun-control/run",
+            ],
         }
     }
 }

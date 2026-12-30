@@ -3254,10 +3254,54 @@ fn doctor_command_status(program: &str, args: &[&str]) -> Result<String, String>
     }
 }
 
+fn doctor_control_group_gid() -> Result<u32, String> {
+    let groups = std::fs::read_to_string("/etc/group")
+        .map_err(|error| format!("cannot read /etc/group: {error}"))?;
+    groups
+        .lines()
+        .filter_map(|line| {
+            let fields = line.split(':').collect::<Vec<_>>();
+            (fields.len() >= 3 && fields[0] == "gitrun-control")
+                .then(|| fields[2].parse::<u32>().ok())
+                .flatten()
+        })
+        .next()
+        .ok_or_else(|| "gitrun-control group is missing or has an invalid GID; run gitrun fix-update as root".into())
+}
+
+fn doctor_control_runtime_check(expected_gid: u32) -> Result<String, String> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+
+    let directory = Path::new("/run/gitrun-control");
+    let directory_meta = std::fs::symlink_metadata(directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    if directory_meta.file_type().is_symlink()
+        || !directory_meta.is_dir()
+        || directory_meta.uid() != 0
+        || directory_meta.gid() != expected_gid
+        || directory_meta.permissions().mode() & 0o7777 != 0o2750
+    {
+        return Err("runtime directory must be a root-owned gitrun-control directory with mode 2750".into());
+    }
+
+    let socket = Path::new("/run/gitrun-control/manager.sock");
+    let socket_meta = std::fs::symlink_metadata(socket)
+        .map_err(|error| format!("{}: {error}", socket.display()))?;
+    if !socket_meta.file_type().is_socket()
+        || socket_meta.uid() != 0
+        || socket_meta.gid() != expected_gid
+        || socket_meta.permissions().mode() & 0o777 != 0o660
+    {
+        return Err("Control Manager socket must be a root-owned gitrun-control socket with mode 0660".into());
+    }
+    Ok("runtime directory and Unix socket ownership/modes are correct".into())
+}
+
 fn doctor_service_check(service: &str) -> Result<String, String> {
     let managed = match service {
         "gitrun.service" => gitrun_platform::ManagedService::Scheduler,
         "gitrun-gsr.service" => gitrun_platform::ManagedService::Gsr,
+        "gitrun-control.service" => gitrun_platform::ManagedService::ControlManager,
         _ => return Err(format!("unsupported GitRun service name: {service}")),
     };
     let manager = gitrun_platform::detect_service_manager()
@@ -3776,118 +3820,88 @@ fn run_doctor() -> i32 {
                 &mut warnings,
             ),
         }
-        doctor_check(
-            "Control Manager group",
-            doctor_command_status("/usr/bin/getent", &["group", "gitrun-control"])
-                .map(|_| "gitrun-control exists".into())
-                .map_err(|_| "missing gitrun-control group; run gitrun fix-update as root".into()),
-            &mut failures,
-            &mut warnings,
-        );
-        let control_unit = [
-            "/etc/systemd/system/gitrun-control.service",
-            "/usr/lib/systemd/system/gitrun-control.service",
-            "/lib/systemd/system/gitrun-control.service",
-        ]
-        .iter()
-        .find(|path| Path::new(path).is_file());
-        let systemd_dir = doctor_file_check("/etc/systemd/system", true)
-            .map(|_| "/etc/systemd/system is present and root-owned".to_owned());
-        doctor_check(
-            "Systemd unit directory",
-            systemd_dir,
-            &mut failures,
-            &mut warnings,
-        );
-        doctor_check(
-            "Control Manager systemd unit",
-            control_unit
-                .map(|path| Ok((*path).to_owned()))
-                .unwrap_or_else(|| {
-                    Err("missing gitrun-control.service; run gitrun fix-update as root".into())
-                }),
-            &mut failures,
-            &mut warnings,
-        );
-        doctor_check(
-            "Control Manager service",
-            doctor_service_check("gitrun-control.service"),
-            &mut failures,
-            &mut warnings,
-        );
-        doctor_check(
-            "GSR service",
-            doctor_service_check("gitrun-gsr.service"),
-            &mut failures,
-            &mut warnings,
-        );
-        let socket_path = Path::new("/run/gitrun-control/manager.sock");
-        match std::fs::symlink_metadata(socket_path) {
-            Ok(metadata) if metadata.file_type().is_socket() => doctor_check(
-                "Control Manager socket",
-                Ok(socket_path.display().to_string()),
-                &mut failures,
-                &mut warnings,
-            ),
-            Ok(_) => doctor_check(
-                "Control Manager socket",
-                Err(format!(
-                    "{} exists but is not a socket",
-                    socket_path.display()
-                )),
-                &mut failures,
-                &mut warnings,
-            ),
-            Err(error) => doctor_check(
-                "Control Manager socket",
-                Err(format!("{}: {error}", socket_path.display())),
+
+        let control_gid = match doctor_control_group_gid() {
+            Ok(gid) => {
+                doctor_check(
+                    "Control Manager group",
+                    Ok("gitrun-control exists".into()),
+                    &mut failures,
+                    &mut warnings,
+                );
+                Some(gid)
+            }
+            Err(error) => {
+                doctor_check(
+                    "Control Manager group",
+                    Err(error),
+                    &mut failures,
+                    &mut warnings,
+                );
+                None
+            }
+        };
+
+        match gitrun_platform::detect_service_manager() {
+            Some(manager) => {
+                doctor_check(
+                    "Native service manager",
+                    Ok(format!("{} is active", manager.as_str())),
+                    &mut failures,
+                    &mut warnings,
+                );
+
+                for (label, service) in [
+                    ("Control Manager", gitrun_platform::ManagedService::ControlManager),
+                    ("Scheduler", gitrun_platform::ManagedService::Scheduler),
+                    ("GSR", gitrun_platform::ManagedService::Gsr),
+                ] {
+                    let installed = gitrun_platform::service_is_installed(manager, service);
+                    doctor_check(
+                        &format!("{label} service definition"),
+                        if installed {
+                            Ok(format!("installed for {}", manager.as_str()))
+                        } else {
+                            Err(format!(
+                                "{label} service definition is missing for {}",
+                                manager.as_str()
+                            ))
+                        },
+                        &mut failures,
+                        &mut warnings,
+                    );
+                    if installed {
+                        let service_name = match service {
+                            gitrun_platform::ManagedService::ControlManager => "gitrun-control.service",
+                            gitrun_platform::ManagedService::Scheduler => "gitrun.service",
+                            gitrun_platform::ManagedService::Gsr => "gitrun-gsr.service",
+                        };
+                        doctor_check(
+                            &format!("{label} service"),
+                            doctor_service_check(service_name),
+                            &mut failures,
+                            &mut warnings,
+                        );
+                    }
+                }
+            }
+            None => doctor_check(
+                "Native service manager",
+                Err("no supported active service manager was detected".into()),
                 &mut failures,
                 &mut warnings,
             ),
         }
-        let scheduler_unit = [
-            "/etc/systemd/system/gitrun.service",
-            "/usr/lib/systemd/system/gitrun.service",
-            "/lib/systemd/system/gitrun.service",
-        ]
-        .iter()
-        .find(|path| Path::new(path).is_file());
-        let gsr_unit = [
-            "/etc/systemd/system/gitrun-gsr.service",
-            "/usr/lib/systemd/system/gitrun-gsr.service",
-            "/lib/systemd/system/gitrun-gsr.service",
-        ]
-        .iter()
-        .find(|path| Path::new(path).is_file());
-        doctor_check(
-            "GSR systemd unit",
-            gsr_unit
-                .map(|path| Ok((*path).to_owned()))
-                .unwrap_or_else(|| {
-                    Err("gitrun-gsr.service unit is missing; run sudo gitrun fix-update".into())
-                }),
-            &mut failures,
-            &mut warnings,
-        );
-        doctor_check(
-            "Scheduler systemd unit",
-            scheduler_unit
-                .map(|path| Ok((*path).to_owned()))
-                .unwrap_or_else(|| Err("gitrun.service unit is missing".into())),
-            &mut failures,
-            &mut warnings,
-        );
-        if scheduler_unit.is_some() {
+
+        if let Some(gid) = control_gid {
             doctor_check(
-                "Scheduler service",
-                doctor_service_check("gitrun.service"),
+                "Control Manager runtime and IPC",
+                doctor_control_runtime_check(gid),
                 &mut failures,
                 &mut warnings,
             );
-        } else {
-            warnings += 1;
-            println!("[WARN] Scheduler service: no systemd unit found; this may be a CLI-only installation");
         }
+
         match gitrun_setup::installation_state() {
             gitrun_setup::InstallationState::Complete => doctor_check(
                 "Setup state",

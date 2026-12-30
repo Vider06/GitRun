@@ -1277,16 +1277,19 @@ def selftest():
     ):
         raise RuntimeError("target cache GC family normalization is unsafe")
     print("PASS target cache GC family normalization")
-    cargo_fixture = "\\n".join(
-        (
-            "Running `/opt/rust/bin/rustc --crate-name fixture`",
-            '{"reason":"compiler-artifact","target":{"name":"fixture"}}',
-            '{"reason":"compiler-message","message":{"rendered":"warning: keep this diagnostic\\\\n"}}',
-            '{"reason":"build-finished","success":true}',
-            '{"reason":"future-incompat-report","message":"keep structured reports"}',
-            "Finished `release` profile [optimized] target(s) in 1.23s",
+    cargo_fixture = (
+        "\\n".join(
+            (
+                "Running `/opt/rust/bin/rustc --crate-name fixture`",
+                '{"reason":"compiler-artifact","target":{"name":"fixture"}}',
+                '{"reason":"compiler-message","message":{"rendered":"warning: keep this diagnostic\\\\n"}}',
+                '{"reason":"build-finished","success":true}',
+                '{"reason":"future-incompat-report","message":"keep structured reports"}',
+                "Finished `release` profile [optimized] target(s) in 1.23s",
+            )
         )
-    ) + "\\n"
+        + "\\n"
+    )
     cargo_rendered = cargo_console_text(cargo_fixture)
     if (
         "Running `/opt/rust/bin/rustc" in cargo_rendered
@@ -1296,7 +1299,9 @@ def selftest():
         or '"future-incompat-report"' not in cargo_rendered
         or "Finished `release`" not in cargo_rendered
     ):
-        raise RuntimeError("Cargo console filtering removed diagnostics or retained build noise")
+        raise RuntimeError(
+            "Cargo console filtering removed diagnostics or retained build noise"
+        )
     print("PASS Cargo console output filtering preserves diagnostics and reports")
     with tempfile.TemporaryDirectory(prefix="gitrun-ci-selftest-") as tmp:
         source = Path(tmp) / "source.bin"

@@ -609,6 +609,8 @@ fn installed_service_resource_matches(path: &str, expected: &str) -> bool {
 
 #[cfg(not(any(kani, verus)))]
 pub fn repair_service_unit() -> Result<(), String> {
+    use gitrun_platform::ServiceManager;
+
     if !cfg!(target_os = "linux") {
         return Err("system service repair currently targets Linux".into());
     }
@@ -616,59 +618,38 @@ pub fn repair_service_unit() -> Result<(), String> {
         return Err("service repair requires root privileges".into());
     }
 
-    // Validate both privileged destinations before changing either one.
-    gitrun_setup::validate_system_state_directory(Path::new("/etc/systemd/system"))
-        .map_err(|error| format!("systemd unit directory is not trusted: {error}"))?;
+    let manager = gitrun_platform::detect_service_manager()
+        .ok_or("no supported active service manager was detected")?;
+    let trusted_directories: &[&Path] = match manager {
+        ServiceManager::Systemd => &[Path::new("/etc/systemd/system")],
+        ServiceManager::OpenRc => &[
+            Path::new("/etc/init.d"),
+            Path::new("/etc/runlevels"),
+            Path::new("/usr/libexec"),
+        ],
+        ServiceManager::Runit => &[
+            Path::new("/etc/sv"),
+            Path::new("/usr/libexec"),
+        ],
+    };
+    for directory in trusted_directories {
+        gitrun_setup::validate_system_state_directory(directory).map_err(|error| {
+            format!(
+                "service definition directory {} is not trusted: {error}",
+                directory.display()
+            )
+        })?;
+    }
 
-    // Older installers left the state directory desktop-user-owned and the
-    // system config writable by that account. Migrate only the directory entry
-    // and the explicit settings/config files; never recursively chown state.
+    // Migrate only the explicit runtime/configuration paths; never recursively
+    // change ownership of scheduler, runner, Vault or updater state.
     gitrun_setup::repair_installed_runtime_permissions(Path::new("/etc/gitrun/gitrun.env"))
         .map_err(|error| format!("repair legacy runtime ownership: {error}"))?;
 
-    let path = Path::new("/etc/systemd/system/gitrun.service");
-    let gsr_path = Path::new("/etc/systemd/system/gitrun-gsr.service");
-    let control_path = Path::new("/etc/systemd/system/gitrun-control.service");
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_nanos())
-        .unwrap_or(0);
-    let temp = path.with_file_name(format!(
-        "gitrun.service.tmp.{}.{}",
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&temp, SYSTEMD_UNIT).map_err(|error| error.to_string())?;
-    set_file_mode(&temp, 0o644)?;
-    fs::rename(&temp, path).map_err(|error| error.to_string())?;
-
-    let gsr_temp = gsr_path.with_file_name(format!(
-        "gitrun-gsr.service.tmp.{}.{}",
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&gsr_temp, GSR_SYSTEMD_UNIT).map_err(|error| error.to_string())?;
-    set_file_mode(&gsr_temp, 0o644)?;
-    fs::rename(&gsr_temp, gsr_path).map_err(|error| error.to_string())?;
-
-    let control_temp = control_path.with_file_name(format!(
-        "gitrun-control.service.tmp.{}.{}",
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&control_temp, CONTROL_SYSTEMD_UNIT).map_err(|error| error.to_string())?;
-    set_file_mode(&control_temp, 0o644)?;
-    fs::rename(&control_temp, control_path).map_err(|error| error.to_string())?;
-
-    run_systemctl("daemon-reload", "gitrun-control.service")?;
-    // The local IPC service must be active before the scheduler and UIs depend
-    // on its socket. Older installations may predate this unit entirely.
-    run_systemctl("enable", "gitrun-control.service")?;
-    run_systemctl("restart", "gitrun-control.service")?;
-    run_systemctl("enable", "gitrun.service")?;
-    run_systemctl("restart", "gitrun.service")?;
-    run_systemctl("enable", "gitrun-gsr.service")?;
-    run_systemctl("restart", "gitrun-gsr.service")
+    let binary = find_trusted_installed_gitrun_binary()
+        .ok_or("trusted installed GitRun executable was not found for service repair")?;
+    gitrun_setup::ensure_control_manager_service_with_binary(None, &binary)
+        .map_err(|error| format!("repair native GitRun service definitions: {error}"))
 }
 
 #[cfg(not(any(kani, verus)))]

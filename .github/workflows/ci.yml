@@ -3,7 +3,7 @@ name: GitRun CI
 # ─────────────────────────────────────────────────────────────────────────────
 #  Pipeline map (needs):
 #    variables-verification ─┬─► environment
-#                            └─► detect ─► cargo-lock ─┬─ static checks · audits · Docker · systemd
+#                            └─► detect ─► cargo-lock ─┬─ static checks · audits · Docker · native service managers
 #                                                       └─ rust-lint
 #    rust-lint ─► rust-test ─► rust-build ─► platform-target-check ─► Server packages
 #        ├─ Rust source inventory ─┬─ Kani proofs ─┐
@@ -715,7 +715,7 @@ jobs:
       - *logs
 
   # ─────────────────────────────── native service-manager contract gate ──
-  systemd-verify:
+  service-manager-contracts:
     name: Service-manager contracts · systemd / OpenRC / runit
     needs: [cargo-lock, python-quality, workflows]
     if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
@@ -1976,7 +1976,7 @@ jobs:
       - security-hardening
       - gsr-watchdog
       - runtime-contracts
-      - systemd-verify
+      - service-manager-contracts
       - platform-target-check
       - release-package-certification
       - migration-package-certification
@@ -2037,8 +2037,7 @@ jobs:
       - security-hardening
       - gsr-watchdog
       - runtime-contracts
-      - systemd-verify
-      - native-service-manager-contracts
+      - service-manager-contracts
       - platform-target-check
       - release-package-certification
       - migration-package-certification

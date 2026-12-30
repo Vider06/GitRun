@@ -483,11 +483,14 @@ class ServiceManagerCase:
 
     def active_upgrade(self) -> None:
         self.replace_binary_for_upgrade()
+        self.exec_root("/usr/bin/gitrun-service-manager-install")
+        self.wait_for_socket()
+        self.assert_active(True)
         self.run_upgrade_hook()
         self.wait_for_socket()
         self.assert_active(True)
         self.probe()
-        print(f"{self.manager}: active-state package upgrade hook PASS")
+        print(f"{self.manager}: active-state native repair and package upgrade PASS")
 
     def disable_service(self) -> None:
         self.stop_service()
@@ -521,10 +524,13 @@ class ServiceManagerCase:
     def disabled_upgrade(self) -> None:
         self.disable_service()
         self.replace_binary_for_upgrade()
+        self.exec_root("/usr/bin/gitrun-service-manager-install")
+        self.assert_disabled()
         self.run_upgrade_hook()
         self.wait_for_socket(False)
         self.assert_active(False)
-        print(f"{self.manager}: disabled-state package upgrade preservation PASS")
+        self.assert_disabled()
+        print(f"{self.manager}: disabled-state native repair and package upgrade preservation PASS")
 
     def run_remove_hook(self) -> None:
         if self.manager == "systemd":

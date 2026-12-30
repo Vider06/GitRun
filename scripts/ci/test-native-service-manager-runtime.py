@@ -25,7 +25,7 @@ IMAGES = {
     "openrc": (
         "alpine:3.22",
         "openrc-init",
-        "apk add --no-cache openrc python3 shadow util-linux procps gcompat "
+        "apk add --no-cache openrc openrc-init python3 shadow util-linux procps gcompat "
         "&& rc-update add devfs sysinit "
         "&& rc-update add procfs sysinit "
         "&& rc-update add sysfs sysinit "
@@ -34,7 +34,11 @@ IMAGES = {
     "runit": (
         "voidlinux/voidlinux:latest",
         "runit",
-        "xbps-install -Sy runit-void python3 shadow util-linux procps",
+        "mkdir -p /etc/xbps.d "
+        "&& cp /usr/share/xbps.d/*-repository-*.conf /etc/xbps.d/ "
+        "&& sed -i 's|https://repo-default.voidlinux.org|"
+        "https://repo-fastly.voidlinux.org|g' /etc/xbps.d/*-repository-*.conf "
+        "&& xbps-install -Sy runit-void python3 shadow util-linux procps",
     ),
 }
 
@@ -180,6 +184,11 @@ class ServiceManagerCase:
     def __init__(self, manager: str, binary: Path, installer: Path) -> None:
         self.manager = manager
         self.image, self.init_name, self.prepare = IMAGES[manager]
+        self.init_binary = {
+            "systemd": "/sbin/init",
+            "openrc": "/sbin/openrc-init",
+            "runit": "/usr/bin/runit-init",
+        }[manager]
         self.binary = binary
         self.installer = installer
         self.container = f"gitrun-e2e-{manager}-{uuid.uuid4().hex[:8]}"
@@ -221,7 +230,8 @@ class ServiceManagerCase:
             self.image,
             "-ec",
             self.prepare
-            + " && mkdir -p /run /run/lock /sys/fs/cgroup && exec /sbin/init",
+            + " && mkdir -p /run /run/lock /sys/fs/cgroup "
+            + f"&& exec {self.init_binary}",
             timeout=180,
         )
         deadline = time.monotonic() + 180
@@ -273,7 +283,8 @@ class ServiceManagerCase:
         ):
             self.copy(self.directory / name, destination)
         self.exec_root(
-            "chmod 0755 /usr/bin/gitrun /usr/libexec/gitrun/gitrun-service "
+            "chown 0:0 /usr/bin/gitrun "
+            "&& chmod 0755 /usr/bin/gitrun /usr/libexec/gitrun/gitrun-service "
             "&& chmod 0755 /usr/bin/gitrun-service-manager-install "
             "&& ln -s /usr/bin/gitrun /usr/local/bin/gitrun "
             "&& printf 'GITRUN_REPOSITORIES=Vider06/GitRun\\n' "
@@ -476,7 +487,8 @@ class ServiceManagerCase:
     def replace_binary_for_upgrade(self) -> None:
         self.copy(self.directory / "binary", "/usr/bin/.gitrun-next")
         self.exec_root(
-            "chmod 0755 /usr/bin/.gitrun-next "
+            "chown 0:0 /usr/bin/.gitrun-next "
+            "&& chmod 0755 /usr/bin/.gitrun-next "
             "&& mv -f /usr/bin/.gitrun-next /usr/bin/gitrun"
         )
 

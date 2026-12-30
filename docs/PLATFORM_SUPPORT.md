@@ -65,19 +65,19 @@ For 1.9.1 only, the release workflow also built a one-time Debian migration pack
 - Built-in runner images retain Debian/x86_64 assumptions and must contain `/usr/local/bin/gitrun-gsr-agent` plus the exact supported supervisor-protocol image label. Custom images missing either contract fail closed.
 - GSR seccomp/ptrace supervision is implemented for Linux x86_64 runner containers. Building Server binaries for aarch64 or musl does not make the runner image, GSR agent or its kernel-supervision behavior multi-architecture or musl-compatible.
 - Runner-home storage defaults to tmpfs. XFS project-quota homes are supported only on a local Linux Docker host. Btrfs qgroup-backed runner homes are currently rejected until runner seccomp blocks subvolume-create ioctls. The storage layer also rejects XFS/Btrfs on non-local Docker hosts.
-- The `runner_home_storage_status` management action is exposed through the privileged Control Manager allowlist. The Control Manager service is systemd-only; on OpenRC/runit there is no equivalent non-root proxy, so direct status access may require root or the relevant state/configuration permissions.
+- The `runner_home_storage_status` management action is exposed through the same privileged Control Manager allowlist on systemd, OpenRC and runit. The service-manager adapter changes only supervision and lifecycle integration; the Control Manager process, IPC protocol, socket permissions and operation allowlist are shared.
 
 ## Native service-manager integration
 
 The Server packages and setup flow now have distinct service definitions for the supported Linux init systems:
 
 - **systemd:** GNU DEB/RPM/Arch packages carry the scheduler, GSR watchdog and Control Manager units. Setup installs, enables and starts the applicable units.
-- **OpenRC:** Alpine APK packages carry the scheduler and GSR service definitions plus the shared service launcher. Both long-running processes use OpenRC's `supervise-daemon` with bounded respawn settings and file logging; the log directory is prepared before service startup. Setup installs the definitions, registers them in the default runlevel and starts them. APK removal stops and unregisters GitRun services; APK upgrade restarts only services that were already active.
-- **runit:** Void XBPS packages carry the scheduler and GSR service trees, log-run scripts, shared service launcher, and XBPS `INSTALL`/`REMOVE` lifecycle hooks. Setup creates the `/var/service` links and starts the services. An XBPS upgrade restarts only services that were already running; package removal stops the services and removes only the GitRun supervision links created by setup.
+- **OpenRC:** Alpine APK packages carry the scheduler, GSR watchdog and Control Manager service definitions plus the shared service launcher. All three processes use OpenRC's `supervise-daemon` with bounded respawn settings and file logging. The Control Manager runs as `root:gitrun-control`; its start hook prepares the same root-owned, group-accessible runtime directory used by systemd and runit. Setup installs the definitions, registers them in the default runlevel and starts them. APK removal stops and unregisters GitRun services; APK upgrade restarts only services that were already active.
+- **runit:** Void XBPS packages carry the scheduler, GSR watchdog and Control Manager service trees, log-run scripts, shared service launcher, and XBPS `INSTALL`/`REMOVE` lifecycle hooks. The Control Manager runs as `root:gitrun-control` and prepares the same root-owned, group-accessible runtime directory used by systemd and OpenRC. Setup creates the `/var/service` links and starts the services. An XBPS upgrade restarts only services that were already running; package removal stops the services and removes only the GitRun supervision links created by setup.
 
 Package installation alone does not enable or start GitRun. Run `gitrun setup` after the first Server package installation to configure the host services and runtime. Package lifecycle hooks preserve configuration and state; use the explicit `gitrun uninstall` operation when destructive GitRun cleanup is intended.
 
-The privileged Control Manager service remains systemd-specific in this source line. OpenRC and runit provide the scheduler and GSR watchdog service lifecycle; they do not install a separate `gitrun-control.service` unit. Consequently, the allowlisted `runner_home_storage_status` proxy is unavailable on those init systems unless the caller has direct permission to read the relevant state.
+The privileged Control Manager is available on all three supported service managers. Each manager launches the same `gitrun control-manager` process and uses the same `/run/gitrun-control/manager.sock` Unix socket, `gitrun-control` group, message limits, authorization checks and fixed action allowlist. Only the native supervision definition and enable/start/stop commands differ. The Control Manager remains a single shared implementation; OpenRC and runit do not use a reduced pkexec-only feature set.
 
 ## What package production does not guarantee
 
@@ -86,7 +86,7 @@ The package and service-manager matrix is broader than the currently validated h
 - The automatic `gitrun reinstall` package-replacement path currently supports only x86_64 GNU/Linux with APT. On other hosts, use the distribution's native package manager for package installation and replacement.
 - The built-in signed archive update path and native package-manager update path are distinct operations. `gitrun update` does not replace the installed distro package.
 - The current Docker runner profiles and images retain Debian/x86_64-specific assumptions and the GSR agent/supervisor contract described above. Building an ARM64 or musl Server binary does not make the runner image multi-architecture or musl-compatible.
-- The Control Manager privileged service is currently systemd-specific; do not infer its availability from scheduler/GSR OpenRC or runit support.
+- A detected or installed service definition does not by itself prove a successful Control Manager runtime. Validate socket ownership, group access, restart recovery and client IPC on each native init system.
 - Package availability does not imply that every package has been installed and exercised on every distribution release. Validate dependency resolution, package ownership, upgrade/removal behavior, service startup, permissions and rollback on the target host.
 - Android, Termux and Android-based proot remain explicitly unsupported.
 
@@ -94,10 +94,10 @@ Do not advertise a distribution/architecture as fully supported for every worklo
 
 ## Follow-up work
 
-- Validate the native service lifecycle on representative Alpine/OpenRC and Void/runit installations, including interrupted upgrades and repeated setup/uninstall operations.
+- Validate the native service lifecycle and shared Control Manager on representative Alpine/OpenRC and Void/runit installations, including interrupted upgrades and repeated setup/uninstall operations.
 - Generalize automatic package reinstall beyond the currently supported Linux x86_64 APT path.
 - Remove Debian/x86_64 assumptions from runner profiles and build/publish compatible multi-architecture and musl runner images where intended.
-- Extend the privileged Control Manager service beyond systemd if that capability is required on OpenRC or runit hosts.
+- Validate the complete Control Manager runtime lifecycle on representative systemd, Alpine/OpenRC and Void/runit installations, including interrupted upgrades, repeated setup/uninstall, socket recreation, group permissions and dashboard/CLI IPC.
 - Add explicit GUI-only uninstall/reinstall commands if independent Desktop component lifecycle management is required; keep Server services, runner state and operator configuration untouched by those operations.
 - Add further Desktop targets only after frontend/runtime dependencies and target packaging are validated.
 

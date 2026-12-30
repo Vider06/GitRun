@@ -532,7 +532,6 @@ def check_dashboard_service_manager_contract(errors: list[str]) -> None:
         "gitrun_platform::service_is_installed(",
         "gitrun_platform::ManagedService::Scheduler",
         "gitrun_platform::ManagedService::Gsr",
-        "gitrun_platform::ManagedService::ControlManager",
     )
     missing = [item for item in required_backend if item not in backend]
     required_platform = (

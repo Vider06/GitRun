@@ -651,7 +651,7 @@ fn stop_gitrun_services() -> Result<(), SetupError> {
             }
         }
         gitrun_platform::ServiceManager::Runit => {
-            for service in ["gitrun-control", "gitrun-gsr", "gitrun"] {
+            for service in ["gitrun-gsr", "gitrun", "gitrun-control"] {
                 let path = format!("/var/service/{service}");
                 let _ = Command::new(&program).args(["down", &path]).status();
             }

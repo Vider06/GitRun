@@ -470,7 +470,7 @@ mod kani_verification {
         assert!(ascii_case_insensitive_equal("Linux", "linux"));
         assert!(ascii_case_insensitive_equal("GPU-CUDA", "gpu-cuda"));
         assert!(ascii_case_insensitive_equal("self-hosted", "SELF-HOSTED"));
-        assert!(!ascii_case_insensitive_equal("linux", "linux"));
+        assert!(ascii_case_insensitive_equal("linux", "linux"));
         assert!(!ascii_case_insensitive_equal("gpu", "gpu-cuda"));
         assert!(!ascii_case_insensitive_equal("", " "));
     }

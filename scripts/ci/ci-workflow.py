@@ -3900,7 +3900,9 @@ def native_service_runtime_e2e():
         raise SystemExit("missing canonical/gitrun artifact from platform-target-check")
     binary.chmod(0o755)
     if not os.access(binary, os.X_OK):
-        raise SystemExit("canonical/gitrun artifact is not executable after permission restoration")
+        raise SystemExit(
+            "canonical/gitrun artifact is not executable after permission restoration"
+        )
     if not run_logged(
         "Real PID-1 service-manager lifecycle tests",
         [

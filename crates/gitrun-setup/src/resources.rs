@@ -166,6 +166,15 @@ pub(crate) const OPENRC_GITRUN: &str = include_str!("../../../packaging/openrc/g
 #[cfg(not(any(kani, verus)))]
 pub(crate) const OPENRC_GITRUN_GSR: &str = include_str!("../../../packaging/openrc/gitrun-gsr");
 #[cfg(not(any(kani, verus)))]
+pub(crate) const OPENRC_GITRUN_CONTROL: &str =
+    include_str!("../../../packaging/openrc/gitrun-control");
+#[cfg(not(any(kani, verus)))]
+pub(crate) const RUNIT_GITRUN_CONTROL_RUN: &str =
+    include_str!("../../../packaging/runit/gitrun-control/run");
+#[cfg(not(any(kani, verus)))]
+pub(crate) const RUNIT_GITRUN_CONTROL_LOG_RUN: &str =
+    include_str!("../../../packaging/runit/gitrun-control/log/run");
+#[cfg(not(any(kani, verus)))]
 pub(crate) const RUNIT_GITRUN_RUN: &str = include_str!("../../../packaging/runit/gitrun/run");
 #[cfg(not(any(kani, verus)))]
 pub(crate) const RUNIT_GITRUN_LOG_RUN: &str =

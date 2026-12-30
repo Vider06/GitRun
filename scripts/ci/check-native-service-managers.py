@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Static and shell-level contracts for native Linux service managers.
 
-This check validates the OpenRC (Alpine) and runit (Void) resources shipped
-with GitRun, their setup integration, and their release-package wiring. It
-does not claim to replace distro-native lifecycle tests on real hosts.
+This check validates the shared service contract across systemd, OpenRC
+(Alpine) and runit (Void), their setup integration, and release-package wiring.
+It does not replace distro-native lifecycle tests on real hosts.
 """
 
 from __future__ import annotations
@@ -18,6 +18,9 @@ SHELL_FILES = (
     "packaging/gitrun-service",
     "packaging/openrc/gitrun",
     "packaging/openrc/gitrun-gsr",
+    "packaging/openrc/gitrun-control",
+    "packaging/runit/gitrun-control/run",
+    "packaging/runit/gitrun-control/log/run",
     "packaging/runit/gitrun/run",
     "packaging/runit/gitrun/log/run",
     "packaging/runit/gitrun-gsr/run",
@@ -46,6 +49,24 @@ REQUIRED = {
         "output_log=",
         "start_pre()",
         "need gitrun",
+    ),
+    "packaging/openrc/gitrun-control": (
+        "#!/sbin/openrc-run",
+        'command_args_foreground="control-manager"',
+        'command_user="root:gitrun-control"',
+        "supervisor=supervise-daemon",
+        "checkpath --directory --owner root:gitrun-control --mode 2750 /run/gitrun-control",
+        "before gitrun gitrun-gsr",
+    ),
+    "packaging/runit/gitrun-control/run": (
+        "chpst -u root:gitrun-control",
+        "/run/gitrun-control",
+        "chmod 2750",
+        "control-manager",
+    ),
+    "packaging/runit/gitrun-control/log/run": (
+        "exec svlogd",
+        "/var/log/gitrun/gitrun-control",
     ),
     "packaging/runit/gitrun/run": (
         "exec /usr/libexec/gitrun/gitrun-service scheduler",
@@ -134,6 +155,9 @@ def main() -> int:
         ("GITRUN_SERVICE", "packaging/gitrun-service"),
         ("OPENRC_GITRUN", "packaging/openrc/gitrun"),
         ("OPENRC_GITRUN_GSR", "packaging/openrc/gitrun-gsr"),
+        ("OPENRC_GITRUN_CONTROL", "packaging/openrc/gitrun-control"),
+        ("RUNIT_GITRUN_CONTROL_RUN", "packaging/runit/gitrun-control/run"),
+        ("RUNIT_GITRUN_CONTROL_LOG_RUN", "packaging/runit/gitrun-control/log/run"),
         ("RUNIT_GITRUN_RUN", "packaging/runit/gitrun/run"),
         ("RUNIT_GITRUN_LOG_RUN", "packaging/runit/gitrun/log/run"),
         ("RUNIT_GITRUN_GSR_RUN", "packaging/runit/gitrun-gsr/run"),
@@ -147,6 +171,9 @@ def main() -> int:
         "resources::GITRUN_SERVICE",
         "resources::OPENRC_GITRUN",
         "resources::OPENRC_GITRUN_GSR",
+        "resources::OPENRC_GITRUN_CONTROL",
+        "resources::RUNIT_GITRUN_CONTROL_RUN",
+        "resources::RUNIT_GITRUN_CONTROL_LOG_RUN",
         "resources::RUNIT_GITRUN_RUN",
         "resources::RUNIT_GITRUN_LOG_RUN",
         "resources::RUNIT_GITRUN_GSR_RUN",
@@ -201,6 +228,42 @@ def main() -> int:
         if f"ServiceAction::{action}" not in platform:
             fail(f"gitrun-platform: missing {action} service action", errors)
 
+    control_unit = read("systemd/gitrun-control.service", errors)
+    for marker in (
+        "ExecStart=/usr/local/bin/gitrun control-manager",
+        "Group=gitrun-control",
+        "RuntimeDirectory=gitrun-control",
+        "RuntimeDirectoryMode=2750",
+    ):
+        if marker not in control_unit:
+            fail(f"systemd Control Manager unit: missing contract {marker!r}", errors)
+
+    control_manager = read("crates/gitrun-management/src/control_manager.rs", errors)
+    for marker in (
+        '"/run/gitrun-control/manager.sock"',
+        '"/etc/init.d/gitrun-control"',
+        '"/var/service/gitrun-control"',
+        "ServiceManager::Systemd",
+        "ServiceManager::OpenRc",
+        "ServiceManager::Runit",
+    ):
+        if marker not in control_manager:
+            fail(f"Control Manager: missing cross-manager contract {marker!r}", errors)
+
+    for marker in (
+        '"/etc/init.d/gitrun-control"',
+        '"/etc/sv/gitrun-control"',
+        '"gitrun-control"',
+        "resources::OPENRC_GITRUN_CONTROL",
+        "resources::RUNIT_GITRUN_CONTROL_RUN",
+    ):
+        if marker not in setup:
+            fail(f"gitrun-setup: missing Control Manager lifecycle marker {marker!r}", errors)
+
+    for manager in ("OpenRc", "Runit"):
+        if f"ServiceManager::{manager} =>" not in setup:
+            fail(f"gitrun-setup: missing {manager} Control Manager setup branch", errors)
+
     launcher = read("packaging/gitrun-service", errors)
     if 'exec "$executable" "$@"' not in launcher:
         fail(
@@ -216,10 +279,13 @@ def main() -> int:
     for marker in (
         "packaging/openrc/gitrun",
         "packaging/openrc/gitrun-gsr",
+        "packaging/openrc/gitrun-control",
         "packaging/apk-post-upgrade",
         "packaging/apk-pre-remove",
         "packaging/runit/gitrun/run",
         "packaging/runit/gitrun-gsr/run",
+        "packaging/runit/gitrun-control/run",
+        "packaging/runit/gitrun-control/log/run",
         "packaging/xbps/INSTALL",
         "packaging/xbps/REMOVE",
     ):
@@ -232,7 +298,7 @@ def main() -> int:
             print(f"- {error}", file=sys.stderr)
         return 1
     print(
-        "Native service-manager contracts: PASS (OpenRC, runit, setup lifecycle and package wiring)"
+        "Native service-manager contracts: PASS (systemd, OpenRC, runit, setup lifecycle and package wiring)"
     )
     return 0
 

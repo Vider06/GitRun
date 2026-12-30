@@ -796,7 +796,7 @@ def check_platform_support_contract(errors: list[str]) -> None:
         "Runner-home storage defaults to tmpfs",
         "XFS project-quota homes are supported only on a local Linux Docker host",
         "Btrfs qgroup-backed runner homes are currently rejected",
-        "The privileged Control Manager service remains systemd-specific",
+        "The privileged Control Manager is available on all three supported service managers.",
         "runner_home_storage_status",
     )
     for marker in required:

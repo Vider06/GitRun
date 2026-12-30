@@ -17,6 +17,8 @@ REQUIRED_ARCHIVE_PATHS = (
     "./etc/sv/gitrun/log/run",
     "./etc/sv/gitrun-gsr/run",
     "./etc/sv/gitrun-gsr/log/run",
+    "./etc/sv/gitrun-control/run",
+    "./etc/sv/gitrun-control/log/run",
     "./INSTALL",
     "./REMOVE",
 )
@@ -57,13 +59,15 @@ def build_server_package(args: argparse.Namespace) -> Path:
         )
     if not install_hook.is_file() or not remove_hook.is_file():
         raise FileNotFoundError("XBPS lifecycle hook source is missing")
-    if "sv restart" not in install_hook.read_text(encoding="utf-8"):
+    install_hook_text = install_hook.read_text(encoding="utf-8")
+    remove_hook_text = remove_hook.read_text(encoding="utf-8")
+    if "sv restart" not in install_hook_text or "gitrun-control" not in install_hook_text:
         raise RuntimeError(
-            f"XBPS INSTALL hook for {args.package_id} does not restart active runit services on upgrade"
+            f"XBPS INSTALL hook for {args.package_id} does not restart the Control Manager and active runit services on upgrade"
         )
-    if "sv down" not in remove_hook.read_text(encoding="utf-8"):
+    if "sv down" not in remove_hook_text or "gitrun-control" not in remove_hook_text:
         raise RuntimeError(
-            f"XBPS REMOVE hook for {args.package_id} does not stop runit services before removal"
+            f"XBPS REMOVE hook for {args.package_id} does not stop the Control Manager and runit services before removal"
         )
 
     # xbps-create derives install-script/remove-script metadata from these

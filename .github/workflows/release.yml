@@ -672,6 +672,7 @@ jobs:
             install -m 0755 packaging/gitrun-service "$package_stage/usr/libexec/gitrun/gitrun-service"
             install -m 0755 packaging/openrc/gitrun "$package_stage/etc/init.d/gitrun"
             install -m 0755 packaging/openrc/gitrun-gsr "$package_stage/etc/init.d/gitrun-gsr"
+            install -m 0755 packaging/openrc/gitrun-control "$package_stage/etc/init.d/gitrun-control"
             init_contents="$(cat <<YAML
             - src: $package_stage/usr/libexec/gitrun/gitrun-service
               dst: /usr/libexec/gitrun/gitrun-service
@@ -683,6 +684,10 @@ jobs:
                 mode: 0755
             - src: $package_stage/etc/init.d/gitrun-gsr
               dst: /etc/init.d/gitrun-gsr
+              file_info:
+                mode: 0755
+            - src: $package_stage/etc/init.d/gitrun-control
+              dst: /etc/init.d/gitrun-control
               file_info:
                 mode: 0755
           YAML
@@ -791,7 +796,8 @@ jobs:
           rm -rf "$xbps_stage"
           cp -a "$stage" "$xbps_stage"
           mkdir -p "$xbps_stage/usr/libexec/gitrun" \
-            "$xbps_stage/etc/sv/gitrun/log" "$xbps_stage/etc/sv/gitrun-gsr/log"
+            "$xbps_stage/etc/sv/gitrun/log" "$xbps_stage/etc/sv/gitrun-gsr/log" \
+            "$xbps_stage/etc/sv/gitrun-control/log"
           install -m 0755 packaging/gitrun-service "$xbps_stage/usr/libexec/gitrun/gitrun-service"
           install -m 0755 packaging/xbps/INSTALL "$xbps_stage/INSTALL"
           install -m 0755 packaging/xbps/REMOVE "$xbps_stage/REMOVE"
@@ -799,6 +805,8 @@ jobs:
           install -m 0755 packaging/runit/gitrun/log/run "$xbps_stage/etc/sv/gitrun/log/run"
           install -m 0755 packaging/runit/gitrun-gsr/run "$xbps_stage/etc/sv/gitrun-gsr/run"
           install -m 0755 packaging/runit/gitrun-gsr/log/run "$xbps_stage/etc/sv/gitrun-gsr/log/run"
+          install -m 0755 packaging/runit/gitrun-control/run "$xbps_stage/etc/sv/gitrun-control/run"
+          install -m 0755 packaging/runit/gitrun-control/log/run "$xbps_stage/etc/sv/gitrun-control/log/run"
           xbps_root="$RUNNER_TEMP/xbps"
           mkdir -p "$xbps_root"
           curl --fail --silent --show-error --location \

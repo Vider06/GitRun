@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+runtime_dir=/run/gitrun-control
+if [ -L "$runtime_dir" ]; then
+    echo "gitrun-control: refusing symlink runtime directory" >&2
+    exit 1
+fi
+mkdir -p "$runtime_dir"
+chown root:gitrun-control "$runtime_dir"
+chmod 2750 "$runtime_dir"
+
+exec chpst -u root:gitrun-control /usr/libexec/gitrun/gitrun-service control-manager

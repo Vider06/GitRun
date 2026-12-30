@@ -597,11 +597,15 @@ class ServiceManagerCase:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
-    binary = parser.parse_args().binary.resolve()
+    parser.add_argument("--musl-binary", type=Path, required=True)
+    arguments = parser.parse_args()
+    gnu_binary = arguments.binary.resolve()
+    musl_binary = arguments.musl_binary.resolve()
     if sys.platform != "linux":
         raise SystemExit("Linux host required")
-    if not binary.is_file() or not os.access(binary, os.X_OK):
-        raise SystemExit(f"missing executable {binary}")
+    for binary in (gnu_binary, musl_binary):
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise SystemExit(f"missing executable {binary}")
     docker = shutil.which("docker")
     if (
         docker is None
@@ -613,6 +617,7 @@ def main() -> None:
 
     failures = []
     for manager in ("systemd", "openrc", "runit"):
+        binary = musl_binary if manager == "openrc" else gnu_binary
         case = ServiceManagerCase(manager, binary)
         try:
             print(f"=== {manager}: real PID-1 integration ===", flush=True)

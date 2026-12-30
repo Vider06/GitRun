@@ -3895,21 +3895,27 @@ def sync_markdown():
 
 
 def native_service_runtime_e2e():
-    binary = ROOT / "canonical" / "gitrun"
-    if not binary.is_file():
-        raise SystemExit("missing canonical/gitrun artifact from platform-target-check")
-    binary.chmod(0o755)
-    if not os.access(binary, os.X_OK):
-        raise SystemExit(
-            "canonical/gitrun artifact is not executable after permission restoration"
-        )
+    gnu_binary = ROOT / "canonical" / "gnu" / "gitrun"
+    musl_binary = ROOT / "canonical" / "musl" / "gitrun"
+    for binary in (gnu_binary, musl_binary):
+        if not binary.is_file():
+            raise SystemExit(
+                f"missing canonical service-manager test artifact: {binary}"
+            )
+        binary.chmod(0o755)
+        if not os.access(binary, os.X_OK):
+            raise SystemExit(
+                f"service-manager test artifact is not executable: {binary}"
+            )
     if not run_logged(
         "Real PID-1 service-manager lifecycle tests",
         [
             sys.executable,
             str(ROOT / "scripts/ci/test-native-service-manager-runtime.py"),
             "--binary",
-            str(binary),
+            str(gnu_binary),
+            "--musl-binary",
+            str(musl_binary),
         ],
         timeout=3500,
     ):

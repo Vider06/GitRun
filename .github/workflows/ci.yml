@@ -752,7 +752,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: server-build-x86_64-unknown-linux-gnu
-          path: canonical
+          path: canonical/gnu
+      - name: Download canonical musl Linux Server executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: server-build-x86_64-unknown-linux-musl
+          path: canonical/musl
       - name: Install and exercise all native service managers under real PID 1
         run: python3 scripts/ci/ci-workflow.py native-service-runtime-e2e
       - *report

@@ -61,7 +61,10 @@ def build_server_package(args: argparse.Namespace) -> Path:
         raise FileNotFoundError("XBPS lifecycle hook source is missing")
     install_hook_text = install_hook.read_text(encoding="utf-8")
     remove_hook_text = remove_hook.read_text(encoding="utf-8")
-    if "sv restart" not in install_hook_text or "gitrun-control" not in install_hook_text:
+    if (
+        "sv restart" not in install_hook_text
+        or "gitrun-control" not in install_hook_text
+    ):
         raise RuntimeError(
             f"XBPS INSTALL hook for {args.package_id} does not restart the Control Manager and active runit services on upgrade"
         )

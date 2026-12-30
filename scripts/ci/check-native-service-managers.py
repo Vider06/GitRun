@@ -55,7 +55,7 @@ REQUIRED = {
         'command_args_foreground="control-manager"',
         'command_user="root:gitrun-control"',
         "supervisor=supervise-daemon",
-        'if [ -L /run/gitrun-control ]',
+        "if [ -L /run/gitrun-control ]",
         "checkpath --directory --owner root:gitrun-control --mode 2750 /run/gitrun-control",
         "before gitrun gitrun-gsr",
     ),

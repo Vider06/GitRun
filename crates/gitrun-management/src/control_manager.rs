@@ -206,7 +206,6 @@ pub fn enabled() -> bool {
         gitrun_platform::ManagedService::ControlManager,
     )
 }
-}
 
 /// Send one bounded, structured request to the system control service.
 #[cfg(not(any(kani, verus)))]

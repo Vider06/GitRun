@@ -25,7 +25,7 @@ IMAGES = {
     "openrc": (
         "alpine:3.25",
         "openrc-init",
-        "apk add --no-cache openrc openrc-init python3 shadow util-linux procps "
+        "apk add --no-cache openrc openrc-init python3 shadow runuser procps "
         "&& mkdir -p /run/openrc /etc/runlevels/sysinit /etc/runlevels/boot "
         "/etc/runlevels/default /etc/runlevels/shutdown "
         "&& rc-update add devfs sysinit "

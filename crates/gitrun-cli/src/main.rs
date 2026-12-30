@@ -47,7 +47,7 @@ fn select_update_config_path(
 ) -> Option<PathBuf> {
     if system_install {
         // Installed system updates must never write to an environment-selected
-        // path. systemd's canonical EnvironmentFile is /etc/gitrun/gitrun.env.
+        // path. system installation's canonical environment file is /etc/gitrun/gitrun.env.
         Some(PathBuf::from(TRUSTED_SYSTEM_CONFIG_FILE))
     } else {
         configured_path
@@ -916,10 +916,10 @@ fn update_command(
             }
         }
 
-        // Reconcile systemd only after the target-version GTUU process has
+        // Reconcile the active native service manager only after the target-version GTUU process has
         // completed. This restarts and verifies the scheduler after the runner
         // image has been validated and permanent containers have been handled.
-        println!("GitRun update: reconciling systemd units, control group and GitRun services");
+        println!("GitRun update: reconciling native service definitions, control group and GitRun services");
         if let Err(error) =
             gitrun_setup::ensure_control_manager_service_with_binary(desktop_uid, &gitrun_binary)
         {
@@ -943,7 +943,7 @@ fn update_command(
         println!("GitRun update: scheduler and control services restarted and verified");
         if force {
             eprintln!(
-                "GitRun update: WARNING — --force requested; skipping only the post-update doctor gate. Manifest signature, artifact SHA-256, executable validation, systemd reconciliation, GTUU reconciliation and scheduler restart checks remain enforced."
+                "GitRun update: WARNING — --force requested; skipping only the post-update doctor gate. Manifest signature, artifact SHA-256, executable validation, native service-manager reconciliation, GTUU reconciliation and scheduler restart checks remain enforced."
             );
         } else if let Err(error) = verify_post_update_doctor(&gitrun_binary) {
             let rollback_result = rollback_installed_update_with_config(
@@ -1919,7 +1919,7 @@ fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("gsr-watchdog")) {
         std::process::exit(run_gsr_watchdog());
     }
-    // The persistent Control Manager is a systemd-only internal entry point. It
+    // The persistent Control Manager is a shared Linux service-manager entry point. It
     // bypasses the interactive presenter and refuses to run without root.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("control-manager")) {
         std::process::exit(gitrun_management::run_control_manager());
@@ -4166,7 +4166,7 @@ fn run_fix_update(presenter: &mut presenter::CatPresenter) -> i32 {
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|uid| *uid != 0);
 
-    println!("GitRun fix-update: reconciling systemd units, control group and GitRun services");
+    println!("GitRun fix-update: reconciling native service definitions, control group and GitRun services");
     if let Err(error) =
         gitrun_setup::ensure_control_manager_service_with_binary(desktop_uid, &installed_binary)
     {
@@ -4198,7 +4198,7 @@ fn run_fix_update(presenter: &mut presenter::CatPresenter) -> i32 {
             eprintln!("GitRun fix-update: final doctor verification failed: {error}");
             1
         } else {
-            println!("GitRun fix-update: PASS (systemd integration and doctor verified)");
+            println!("GitRun fix-update: PASS (native service-manager integration and doctor verified)");
             0
         };
     };
@@ -4235,7 +4235,7 @@ fn run_fix_update(presenter: &mut presenter::CatPresenter) -> i32 {
         eprintln!("GitRun fix-update: final doctor verification failed: {error}");
         return 1;
     }
-    println!("GitRun fix-update: PASS (systemd integration and doctor verified)");
+    println!("GitRun fix-update: PASS (native service-manager integration and doctor verified)");
     0
 }
 

@@ -404,7 +404,9 @@ def run_cargo_group(commands):
             with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as stream:
                 stream.write(
                     f"### {label} (exit {return_code})\n"
-                    + "\n".join(cargo_console_text(data).splitlines()[-25:])
+                    + "\n".join(
+                        (cargo_console_text(data) if args and Path(str(args[0])).name == "cargo" else data).splitlines()[-25:]
+                    )
                     + "\n"
                 )
     return not failed
@@ -1281,7 +1283,8 @@ def selftest():
     cargo_fixture = (
         "\n".join(
             (
-                "Running `/opt/rust/bin/rustc --crate-name fixture`",
+                "Compiling fixture v0.1.0",
+                "Running `/opt/rust/bin/rustc --crate-name fixture`,
                 '{"reason":"compiler-artifact","target":{"name":"fixture"}}',
                 '{"reason":"compiler-message","message":{"rendered":"warning: keep this diagnostic\\n"}}',
                 '{"reason":"build-finished","success":true}',
@@ -3795,7 +3798,8 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             output = output.decode("utf-8", errors="replace")
         returncode = 124
     (logdir / (slug + ".log")).write_text(output, encoding="utf-8")
-    display_output = cargo_console_text(output)
+    is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
+    display_output = cargo_console_text(output) if is_cargo else output
     print(
         display_output,
         end="" if display_output.endswith("\n") or not display_output else "\n",
@@ -3809,7 +3813,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
                 f"{label}\t{'ok' if returncode == 0 else ('warn' if advisory else 'fail')}\t{elapsed}\n"
             )
     if returncode:
-        tail = cargo_console_text(output).splitlines()[-40:]
+        tail = display_output.splitlines()[-40:]
         print("\n".join(tail))
         detail = (
             f"timed out after {timeout}s" if timed_out else f"exit code {returncode}"

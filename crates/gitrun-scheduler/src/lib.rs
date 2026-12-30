@@ -574,7 +574,7 @@ fn managed_containers_for_reconcile(
     _vm_registry: &VmResolutionRegistry,
     repo: &str,
 ) -> Result<Vec<docker::ManagedContainer>, Box<dyn std::error::Error>> {
-    let mut containers =
+    let containers =
         docker::managed_containers_on_backend(&docker::DockerHost::Local, "local", repo)?;
     let rules = logic_containers::load_rules(&state_dir.join("logic-containers.json")).map_err(
         |error| {

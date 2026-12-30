@@ -35,8 +35,8 @@ class XbpsServerPackageTests(unittest.TestCase):
 
         self.install_hook = self.root / "INSTALL"
         self.remove_hook = self.root / "REMOVE"
-        self.install_hook.write_text("sv restart gitrun\n", encoding="utf-8")
-        self.remove_hook.write_text("sv down gitrun\n", encoding="utf-8")
+        self.install_hook.write_text("sv restart gitrun-control gitrun gitrun-gsr\n", encoding="utf-8")
+        self.remove_hook.write_text("sv down gitrun-gsr gitrun gitrun-control\n", encoding="utf-8")
 
         self.args = SimpleNamespace(
             output=self.output,
@@ -89,7 +89,9 @@ class XbpsServerPackageTests(unittest.TestCase):
             if command[0] == "tar" and "-xOf" in command:
                 hook = command[-1]
                 body = (
-                    "sv restart gitrun\n" if hook == "./INSTALL" else "sv down gitrun\n"
+                    "sv restart gitrun-control gitrun gitrun-gsr\n"
+                    if hook == "./INSTALL"
+                    else "sv down gitrun-gsr gitrun gitrun-control\n"
                 )
                 return SimpleNamespace(returncode=0, stdout=body, stderr="")
             if command[0] == self.args.rindex:
@@ -138,6 +140,8 @@ class XbpsServerPackageTests(unittest.TestCase):
                             "./etc/sv/gitrun/log/run",
                             "./etc/sv/gitrun-gsr/run",
                             "./etc/sv/gitrun-gsr/log/run",
+                            "./etc/sv/gitrun-control/run",
+                            "./etc/sv/gitrun-control/log/run",
                             "./INSTALL",
                             "./REMOVE",
                         )
@@ -145,7 +149,11 @@ class XbpsServerPackageTests(unittest.TestCase):
                     stderr="",
                 )
             if command[0] == "tar" and "-xOf" in command:
-                body = "sv restart gitrun\n" if command[-1] == "./INSTALL" else ""
+                body = (
+                    "sv restart gitrun-control gitrun gitrun-gsr\n"
+                    if command[-1] == "./INSTALL"
+                    else ""
+                )
                 return SimpleNamespace(returncode=0, stdout=body, stderr="")
             if command[0] == self.args.rindex:
                 return SimpleNamespace(returncode=0, stdout="", stderr="")

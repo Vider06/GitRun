@@ -12,6 +12,10 @@ output_log="/var/log/gitrun/control-manager.log"
 error_log="/var/log/gitrun/control-manager.log"
 
 start_pre() {
+    if [ -L /run/gitrun-control ]; then
+        eerror "refusing symlink Control Manager runtime directory"
+        return 1
+    fi
     checkpath --directory --owner root:gitrun-control --mode 2750 /run/gitrun-control
     checkpath --directory --owner root:root --mode 0750 /var/log/gitrun
 }

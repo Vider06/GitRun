@@ -748,8 +748,7 @@ fn package_abi(target: &str) -> String {
 #[cfg(not(any(kani, verus)))]
 fn service_snapshot() -> Vec<UpdateServiceStatus> {
     let (scheduler_installed, scheduler_active, _) = service_status(ManagedService::Scheduler);
-    let (control_installed, control_active, _) =
-        service_status(ManagedService::ControlManager);
+    let (control_installed, control_active, _) = service_status(ManagedService::ControlManager);
     vec![
         UpdateServiceStatus {
             name: "Scheduler".into(),
@@ -872,10 +871,7 @@ fn control_manager_enabled() -> bool {
             return false;
         };
         Path::new("/etc/gitrun/gitrun.env").is_file()
-            && gitrun_platform::service_is_installed(
-                manager,
-                ManagedService::ControlManager,
-            )
+            && gitrun_platform::service_is_installed(manager, ManagedService::ControlManager)
             && std::fs::symlink_metadata(CONTROL_MANAGER_SOCKET)
                 .is_ok_and(|metadata| metadata.file_type().is_socket())
     }

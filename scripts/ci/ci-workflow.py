@@ -3896,7 +3896,7 @@ def sync_markdown():
 
 def native_service_contracts():
     if not run_logged(
-        "Validate OpenRC, runit and native package lifecycle resources",
+        "Validate all native service-manager and package lifecycle resources",
         [sys.executable, "scripts/ci/check-native-service-managers.py"],
     ):
         raise SystemExit(1)

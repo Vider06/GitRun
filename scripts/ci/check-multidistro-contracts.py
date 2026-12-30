@@ -669,8 +669,28 @@ def check_recovery_service_manager_contract(errors: list[str]) -> None:
             "missing: " + ", ".join(missing)
         )
 
+    recovery_service = (ROOT / "crates/gitrun-recovery/src/lib.rs").read_text(
+        encoding="utf-8"
+    )
+    service_markers = (
+        "ManagedService::ControlManager",
+        "ServiceManager::Systemd",
+        "ServiceManager::OpenRc",
+        "ServiceManager::Runit",
+        "installed_service_resource_matches",
+        "ensure_control_manager_service_with_binary",
+        "OPENRC_GITRUN_CONTROL",
+        "RUNIT_GITRUN_CONTROL_RUN",
+    )
+    missing = [item for item in service_markers if item not in recovery_service]
+    if missing:
+        errors.append(
+            "Recovery service validation/repair must cover all native managers; "
+            "missing: " + ", ".join(missing)
+        )
 
-def strip_rust_comments(source: str) -> str:
+
+def strip_rust_comments(source: str):
     """Remove Rust comments without deleting text inside normal/raw strings."""
     chars = list(source)
     index = 0

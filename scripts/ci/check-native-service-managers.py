@@ -364,6 +364,7 @@ def main() -> int:
         "packaging/openrc/gitrun",
         "packaging/openrc/gitrun-gsr",
         "packaging/openrc/gitrun-control",
+        "etc/init.d/gitrun-control",
         "packaging/apk-post-upgrade",
         "packaging/apk-pre-remove",
         "packaging/runit/gitrun/run",

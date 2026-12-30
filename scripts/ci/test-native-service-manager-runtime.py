@@ -574,17 +574,18 @@ class ServiceManagerCase:
             "/run/gitrun-control",
         )
         for path in remaining:
-            result = self.exec_root(
-                f"test -e {path} || test -L {path}", check=False
-            )
+            result = self.exec_root(f"test -e {path} || test -L {path}", check=False)
             if result.returncode == 0:
                 raise RuntimeError(f"native uninstall left managed resource {path}")
 
         for account in ("gitrun-ci", "gitrun-outsider", "gitrun-control"):
-            if self.exec_root(
-                f"getent passwd {account} || getent group {account}",
-                check=False,
-            ).returncode == 0:
+            if (
+                self.exec_root(
+                    f"getent passwd {account} || getent group {account}",
+                    check=False,
+                ).returncode
+                == 0
+            ):
                 raise RuntimeError(f"test cleanup left account or group {account}")
         print(f"{self.manager}: native GitRun uninstall and cleanup PASS")
 

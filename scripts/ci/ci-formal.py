@@ -197,7 +197,7 @@ VERUS_SOURCES = [
 
 def cargo_console_line(line):
     """Render one Cargo output line without verbose compiler/build events."""
-    if re.match(r"^Running .*/rustc(?:\\s|$)", line):
+    if re.match(r"^Running .*/rustc(?:\s|$)", line):
         return ""
     try:
         item = __import__("json").loads(line)
@@ -206,7 +206,7 @@ def cargo_console_line(line):
     if item.get("reason") == "compiler-message":
         rendered = (item.get("message") or {}).get("rendered") or ""
         if rendered:
-            return rendered if rendered.endswith("\\n") else rendered + "\\n"
+            return rendered if rendered.endswith("\n") else rendered + "\n"
         return ""
     if item.get("reason") in (
         "compiler-artifact",
@@ -244,9 +244,9 @@ def run_stream(args, label, timeout_seconds=2700, env=None):
                 print(chunk, end="", flush=True)
             return
         pending_console_line += chunk
-        while "\\n" in pending_console_line:
-            line, pending_console_line = pending_console_line.split("\\n", 1)
-            rendered = cargo_console_line(line + "\\n")
+        while "\n" in pending_console_line:
+            line, pending_console_line = pending_console_line.split("\n", 1)
+            rendered = cargo_console_line(line + "\n")
             if rendered:
                 print(rendered, end="", flush=True)
         if final and pending_console_line:

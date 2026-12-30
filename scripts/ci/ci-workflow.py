@@ -327,7 +327,7 @@ def cargo_console_text(output):
     """Return useful Cargo output while excluding verbose compiler/build events."""
     rendered_lines = []
     for line in output.splitlines(keepends=True):
-        if re.match(r"^Running .*/rustc(?:\\s|$)", line):
+        if re.match(r"^Running .*/rustc(?:\s|$)", line):
             continue
         try:
             item = json.loads(line)
@@ -338,7 +338,7 @@ def cargo_console_text(output):
             rendered = (item.get("message") or {}).get("rendered") or ""
             if rendered:
                 rendered_lines.append(
-                    rendered if rendered.endswith("\\n") else rendered + "\\n"
+                    rendered if rendered.endswith("\n") else rendered + "\n"
                 )
         elif item.get("reason") not in (
             "compiler-artifact",
@@ -1278,24 +1278,24 @@ def selftest():
         raise RuntimeError("target cache GC family normalization is unsafe")
     print("PASS target cache GC family normalization")
     cargo_fixture = (
-        "\\n".join(
+        "\n".join(
             (
                 "Running `/opt/rust/bin/rustc --crate-name fixture`",
                 '{"reason":"compiler-artifact","target":{"name":"fixture"}}',
-                '{"reason":"compiler-message","message":{"rendered":"warning: keep this diagnostic\\\\n"}}',
+                '{"reason":"compiler-message","message":{"rendered":"warning: keep this diagnostic\\n"}}',
                 '{"reason":"build-finished","success":true}',
                 '{"reason":"future-incompat-report","message":"keep structured reports"}',
                 "Finished `release` profile [optimized] target(s) in 1.23s",
             )
         )
-        + "\\n"
+        + "\n"
     )
     cargo_rendered = cargo_console_text(cargo_fixture)
     if (
         "Running `/opt/rust/bin/rustc" in cargo_rendered
         or '"compiler-artifact"' in cargo_rendered
         or '"build-finished"' in cargo_rendered
-        or "warning: keep this diagnostic\\n" not in cargo_rendered
+        or "warning: keep this diagnostic\n" not in cargo_rendered
         or '"future-incompat-report"' not in cargo_rendered
         or "Finished `release`" not in cargo_rendered
     ):

@@ -27,7 +27,7 @@ IMAGES = {
         "openrc-init",
         "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
         "openrc python3 passwd util-linux procps "
-        "&& rc-update add local default",
+        "&& mkdir -p /etc/runlevels/default /etc/runlevels/sysinit /run/openrc",
     ),
     "runit": (
         "voidlinux/voidlinux:latest",
@@ -422,7 +422,8 @@ class ServiceManagerCase:
                 check=False,
                 capture=True,
             )
-            details = f"\\n{diagnostic.stdout or ''}"
+            details = f"
+{diagnostic.stdout or ''}"
         raise RuntimeError(
             f"{self.manager}: Control Manager socket did not become {state} "
             f"during {context}{details}"
@@ -475,7 +476,7 @@ class ServiceManagerCase:
 
     def restart(self) -> None:
         self.stop_service()
-        self.wait_for_socket(False)
+        self.wait_for_socket(False, "explicit stop before restart")
         self.assert_active(False)
         self.start_service()
         self.wait_for_socket()
@@ -562,7 +563,7 @@ class ServiceManagerCase:
         self.exec_root("/usr/bin/gitrun-service-manager-install")
         self.assert_disabled()
         self.run_upgrade_hook()
-        self.wait_for_socket(False)
+        self.wait_for_socket(False, "disabled package upgrade")
         self.assert_active(False)
         self.assert_disabled()
         print(
@@ -579,7 +580,7 @@ class ServiceManagerCase:
 
     def uninstall(self) -> None:
         self.run_remove_hook()
-        self.wait_for_socket(False)
+        self.wait_for_socket(False, "package pre-remove hook")
         self.assert_active(False)
 
         if self.manager == "systemd":
@@ -607,7 +608,7 @@ class ServiceManagerCase:
         if "GitRun uninstall: PASS" not in result.stdout:
             raise RuntimeError("native GitRun uninstaller did not confirm completion")
 
-        self.wait_for_socket(False)
+        self.wait_for_socket(False, "native uninstaller")
         self.exec_root(
             "userdel gitrun-ci 2>/dev/null || true; "
             "userdel gitrun-outsider 2>/dev/null || true; "
@@ -699,7 +700,7 @@ def main() -> None:
             case.start_container()
             case.install_fixture()
             case.assert_active(False)
-            case.wait_for_socket(False)
+            case.wait_for_socket(False, "fresh install must remain stopped")
             case.start_service()
             case.wait_for_socket()
             case.assert_active(True)

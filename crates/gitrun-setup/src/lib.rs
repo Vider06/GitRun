@@ -2749,10 +2749,18 @@ fn ensure_control_manager_group() -> Result<(), SetupError> {
 
     // Debian/Fedora-style shadow-utils and Alpine's BusyBox addgroup are both
     // supported. Do not rely on getent being installed in minimal Alpine hosts.
-    if Path::new("/usr/sbin/groupadd").is_file() {
-        run_command(Command::new("/usr/sbin/groupadd").args(["--system", "gitrun-control"]))?;
+    if let Some(groupadd) = [
+        "/usr/sbin/groupadd",
+        "/usr/bin/groupadd",
+        "/sbin/groupadd",
+        "/bin/groupadd",
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).is_file())
+    {
+        run_command(Command::new(groupadd).args(["--system", "gitrun-control"]))?;
     } else {
-        let addgroup = ["/usr/sbin/addgroup", "/usr/bin/addgroup", "/bin/addgroup"]
+        let addgroup = ["/usr/sbin/addgroup", "/usr/bin/addgroup", "/sbin/addgroup", "/bin/addgroup"]
             .into_iter()
             .find(|path| Path::new(path).is_file())
             .ok_or_else(|| SetupError::Command("no supported group-management utility was found".into()))?;
@@ -2774,17 +2782,25 @@ fn add_user_to_control_group(uid: u32) -> Result<(), SetupError> {
         return Ok(());
     }
     let passwd = fs::read_to_string("/etc/passwd")?;
-    let user = passwd
+    let account = passwd
         .lines()
         .filter_map(|line| {
             let fields = line.split(':').collect::<Vec<_>>();
             (fields.len() >= 4 && fields[2].parse::<u32>().ok() == Some(uid))
-                .then(|| fields[0].to_owned())
+                .then(|| (fields[0].to_owned(), fields[3].to_owned()))
         })
         .next()
         .ok_or_else(|| SetupError::Command(format!("unable to resolve username for uid {uid}")))?;
+    let user = account.0;
 
     let groups = fs::read_to_string("/etc/group")?;
+    let primary_group = groups.lines().any(|line| {
+        let fields = line.split(':').collect::<Vec<_>>();
+        fields.len() >= 3 && fields[0] == "gitrun-control" && fields[2] == account.1
+    });
+    if primary_group {
+        return Ok(());
+    }
     let already_member = groups.lines().any(|line| {
         let fields = line.split(':').collect::<Vec<_>>();
         fields.len() >= 4
@@ -2795,10 +2811,18 @@ fn add_user_to_control_group(uid: u32) -> Result<(), SetupError> {
         return Ok(());
     }
 
-    if Path::new("/usr/sbin/usermod").is_file() {
-        run_command(Command::new("/usr/sbin/usermod").args(["-aG", "gitrun-control", &user]))
+    if let Some(usermod) = [
+        "/usr/sbin/usermod",
+        "/usr/bin/usermod",
+        "/sbin/usermod",
+        "/bin/usermod",
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).is_file())
+    {
+        run_command(Command::new(usermod).args(["-aG", "gitrun-control", &user]))
     } else {
-        let addgroup = ["/usr/sbin/addgroup", "/usr/bin/addgroup", "/bin/addgroup"]
+        let addgroup = ["/usr/sbin/addgroup", "/usr/bin/addgroup", "/sbin/addgroup", "/bin/addgroup"]
             .into_iter()
             .find(|path| Path::new(path).is_file())
             .ok_or_else(|| SetupError::Command("no supported user/group utility was found".into()))?;

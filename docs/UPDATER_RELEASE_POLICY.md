@@ -83,7 +83,7 @@ gitrun update
 - `gitrun update --check` is the concise policy-aware check.
 - `--no-cat` suppresses the normal mascot output for scripts and embedded callers.
 
-Update history is bounded and stored in the protected GitRun state directory by `gitrun-updater`. The CLI calls the updater directly. The GUI and TUI use `gitrun-management` as an adapter; on supported systemd installations the updater state API uses the fixed Control Manager IPC actions, while other protected Linux installations use fixed-purpose CLI helpers.
+Update history is bounded and stored in the protected GitRun state directory by `gitrun-updater`. The CLI calls the updater directly. The GUI and TUI use `gitrun-management` as an adapter; on supported Linux installations using systemd, OpenRC or runit the updater state API uses the same fixed Control Manager IPC actions; fixed-purpose CLI helpers are only a fallback when the service is unavailable.
 
 ## Reclassifying a published release
 

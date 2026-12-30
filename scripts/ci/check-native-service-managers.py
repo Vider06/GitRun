@@ -246,6 +246,11 @@ def main() -> int:
         "ManagedService::ControlManager",
         "PR_SET_NO_NEW_PRIVS",
         "libc::umask(0o007)",
+        "schedule_detached_maintenance_task(",
+        "libc::flock(",
+        "libc::setsid()",
+        '"/run/gitrun-control-maintenance.lock"',
+        '"/var/log/gitrun/control-maintenance.log"',
     ):
         if marker not in control_manager:
             fail(f"Control Manager: missing shared service contract {marker!r}", errors)

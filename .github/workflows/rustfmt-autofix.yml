@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   format:
@@ -227,7 +227,9 @@ jobs:
           [[ -f "$manifest" ]] || { echo "Missing executable-mode manifest: $manifest" >&2; exit 1; }
 
           while IFS= read -r path || [[ -n "$path" ]]; do
-            [[ -z "$path" || "$path" == \\#* ]] && continue
+            case "$path" in
+              ""|\#*) continue ;;
+            esac
             git ls-files --error-unmatch -- "$path" >/dev/null
             [[ -f "$path" && ! -L "$path" ]] || {
               echo "Required executable is missing or is a symlink: $path" >&2

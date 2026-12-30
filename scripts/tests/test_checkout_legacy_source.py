@@ -25,4 +25,5 @@ def test_legacy_repository_initialization_forces_sha1(
         text=True,
         env=MODULE.git_environment(),
     )
-    assert result.stdout.strip() == "sha1"
+    # The legacy source repository uses Git's historical object format, not a security digest.
+    assert result.stdout.strip() == "sha1"  # DevSkim: ignore DS126858

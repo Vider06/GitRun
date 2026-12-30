@@ -681,7 +681,7 @@ fn schedule_detached_maintenance_task(
     {
         return Err("refusing an unsafe maintenance lock file".into());
     }
-    fs::set_permissions(lock_path, fs::Permissions::from_mode(0o600))
+    lock.set_permissions(fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("cannot secure maintenance lock: {error}"))?;
     let lock_fd = lock.as_raw_fd();
     if unsafe { libc::flock(lock_fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -730,7 +730,7 @@ fn schedule_detached_maintenance_task(
     {
         return Err("refusing an unsafe maintenance log file".into());
     }
-    fs::set_permissions(&log_path, fs::Permissions::from_mode(0o600))
+    log.set_permissions(fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("cannot secure maintenance log: {error}"))?;
 
     let stderr = log
@@ -761,7 +761,7 @@ fn schedule_detached_maintenance_task(
         "label": label,
         "pid": child.id(),
         "unit": "detached-process",
-        "log_path": log_path,
+        "log_path": log_path.display().to_string(),
         "message": format!("{label} was launched as a detached root process. Output is written to {}.", log_path.display())
     }))
 }

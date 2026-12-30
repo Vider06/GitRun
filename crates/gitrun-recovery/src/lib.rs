@@ -31,6 +31,25 @@ const SYSTEMD_UNIT: &str = include_str!("../../../systemd/gitrun.service");
 const GSR_SYSTEMD_UNIT: &str = include_str!("../../../systemd/gitrun-gsr.service");
 #[cfg(not(any(kani, verus)))]
 const CONTROL_SYSTEMD_UNIT: &str = include_str!("../../../systemd/gitrun-control.service");
+#[cfg(not(any(kani, verus)))]
+const OPENRC_GITRUN: &str = include_str!("../../../packaging/openrc/gitrun");
+#[cfg(not(any(kani, verus)))]
+const OPENRC_GITRUN_GSR: &str = include_str!("../../../packaging/openrc/gitrun-gsr");
+#[cfg(not(any(kani, verus)))]
+const OPENRC_GITRUN_CONTROL: &str = include_str!("../../../packaging/openrc/gitrun-control");
+#[cfg(not(any(kani, verus)))]
+const RUNIT_GITRUN_RUN: &str = include_str!("../../../packaging/runit/gitrun/run");
+#[cfg(not(any(kani, verus)))]
+const RUNIT_GITRUN_LOG_RUN: &str = include_str!("../../../packaging/runit/gitrun/log/run");
+#[cfg(not(any(kani, verus)))]
+const RUNIT_GITRUN_GSR_RUN: &str = include_str!("../../../packaging/runit/gitrun-gsr/run");
+#[cfg(not(any(kani, verus)))]
+const RUNIT_GITRUN_GSR_LOG_RUN: &str = include_str!("../../../packaging/runit/gitrun-gsr/log/run");
+#[cfg(not(any(kani, verus)))]
+const RUNIT_GITRUN_CONTROL_RUN: &str = include_str!("../../../packaging/runit/gitrun-control/run");
+#[cfg(not(any(kani, verus)))]
+const RUNIT_GITRUN_CONTROL_LOG_RUN: &str =
+    include_str!("../../../packaging/runit/gitrun-control/log/run");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(any(kani, verus)), derive(Serialize, Deserialize))]
@@ -520,16 +539,72 @@ fn unit_matches_contract(installed: &str, packaged: &str) -> bool {
 
 #[cfg(not(any(kani, verus)))]
 pub fn service_unit_is_valid() -> bool {
-    let scheduler_valid = fs::read_to_string("/etc/systemd/system/gitrun.service")
-        .map(|content| unit_matches_contract(&content, SYSTEMD_UNIT))
-        .unwrap_or(false);
-    let gsr_valid = fs::read_to_string("/etc/systemd/system/gitrun-gsr.service")
-        .map(|content| unit_matches_contract(&content, GSR_SYSTEMD_UNIT))
-        .unwrap_or(false);
-    let control_valid = fs::read_to_string("/etc/systemd/system/gitrun-control.service")
-        .map(|content| unit_matches_contract(&content, CONTROL_SYSTEMD_UNIT))
-        .unwrap_or(false);
-    scheduler_valid && gsr_valid && control_valid
+    use gitrun_platform::{ManagedService, ServiceManager};
+
+    let Some(manager) = gitrun_platform::detect_service_manager() else {
+        return false;
+    };
+    if ![
+        ManagedService::Scheduler,
+        ManagedService::Gsr,
+        ManagedService::ControlManager,
+    ]
+    .into_iter()
+    .all(|service| gitrun_platform::service_is_installed(manager, service))
+    {
+        return false;
+    }
+
+    match manager {
+        ServiceManager::Systemd => {
+            let scheduler_valid = fs::read_to_string("/etc/systemd/system/gitrun.service")
+                .map(|content| unit_matches_contract(&content, SYSTEMD_UNIT))
+                .unwrap_or(false);
+            let gsr_valid = fs::read_to_string("/etc/systemd/system/gitrun-gsr.service")
+                .map(|content| unit_matches_contract(&content, GSR_SYSTEMD_UNIT))
+                .unwrap_or(false);
+            let control_valid =
+                fs::read_to_string("/etc/systemd/system/gitrun-control.service")
+                    .map(|content| unit_matches_contract(&content, CONTROL_SYSTEMD_UNIT))
+                    .unwrap_or(false);
+            scheduler_valid && gsr_valid && control_valid
+        }
+        ServiceManager::OpenRc => [
+            ("/etc/init.d/gitrun", OPENRC_GITRUN),
+            ("/etc/init.d/gitrun-gsr", OPENRC_GITRUN_GSR),
+            ("/etc/init.d/gitrun-control", OPENRC_GITRUN_CONTROL),
+        ]
+        .into_iter()
+        .all(|(path, expected)| installed_service_resource_matches(path, expected)),
+        ServiceManager::Runit => [
+            ("/etc/sv/gitrun/run", RUNIT_GITRUN_RUN),
+            ("/etc/sv/gitrun/log/run", RUNIT_GITRUN_LOG_RUN),
+            ("/etc/sv/gitrun-gsr/run", RUNIT_GITRUN_GSR_RUN),
+            ("/etc/sv/gitrun-gsr/log/run", RUNIT_GITRUN_GSR_LOG_RUN),
+            ("/etc/sv/gitrun-control/run", RUNIT_GITRUN_CONTROL_RUN),
+            (
+                "/etc/sv/gitrun-control/log/run",
+                RUNIT_GITRUN_CONTROL_LOG_RUN,
+            ),
+        ]
+        .into_iter()
+        .all(|(path, expected)| installed_service_resource_matches(path, expected)),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn installed_service_resource_matches(path: &str, expected: &str) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let path = Path::new(path);
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    !metadata.file_type().is_symlink()
+        && metadata.is_file()
+        && metadata.uid() == 0
+        && metadata.permissions().mode() & 0o022 == 0
+        && fs::read_to_string(path).is_ok_and(|content| content == expected)
 }
 
 #[cfg(not(any(kani, verus)))]

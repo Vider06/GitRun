@@ -25,7 +25,7 @@ IMAGES = {
     "openrc": (
         "alpine:3.22",
         "openrc-init",
-        "apk add --no-cache openrc python3 shadow util-linux procps "
+        "apk add --no-cache openrc python3 shadow util-linux procps gcompat "
         "&& rc-update add devfs sysinit "
         "&& rc-update add procfs sysinit "
         "&& rc-update add sysfs sysinit "
@@ -177,10 +177,11 @@ def shell_quote(value: str) -> str:
 
 
 class ServiceManagerCase:
-    def __init__(self, manager: str, binary: Path) -> None:
+    def __init__(self, manager: str, binary: Path, installer: Path) -> None:
         self.manager = manager
         self.image, self.init_name, self.prepare = IMAGES[manager]
         self.binary = binary
+        self.installer = installer
         self.container = f"gitrun-e2e-{manager}-{uuid.uuid4().hex[:8]}"
         self.temporary = tempfile.TemporaryDirectory()
         self.directory = Path(self.temporary.name)
@@ -241,10 +242,6 @@ class ServiceManagerCase:
         resources = {
             "binary": self.binary,
             "launcher": ROOT / "packaging/gitrun-service",
-            "systemd_unit": ROOT / "systemd/gitrun-control.service",
-            "openrc_service": ROOT / "packaging/openrc/gitrun-control",
-            "runit_run": ROOT / "packaging/runit/gitrun-control/run",
-            "runit_log": ROOT / "packaging/runit/gitrun-control/log/run",
             "deb_postinst": ROOT / "packaging/gitrun-postinst",
             "deb_prerm": ROOT / "packaging/gitrun-prerm",
             "apk_post_upgrade": ROOT / "packaging/apk-post-upgrade",
@@ -261,10 +258,11 @@ class ServiceManagerCase:
         self.stage_resources()
         self.exec_root(
             "mkdir -p /usr/bin /usr/local/bin /usr/libexec/gitrun "
-            "/etc/gitrun /var/log/gitrun"
+            "/etc/gitrun /var/log/gitrun /var/service"
         )
         self.copy(self.directory / "binary", "/usr/bin/gitrun")
         self.copy(self.directory / "launcher", "/usr/libexec/gitrun/gitrun-service")
+        self.copy(self.installer, "/usr/bin/gitrun-service-manager-install")
         for name, destination in (
             ("deb_postinst", "/tmp/gitrun-deb-postinst"),
             ("deb_prerm", "/tmp/gitrun-deb-prerm"),
@@ -276,37 +274,68 @@ class ServiceManagerCase:
             self.copy(self.directory / name, destination)
         self.exec_root(
             "chmod 0755 /usr/bin/gitrun /usr/libexec/gitrun/gitrun-service "
+            "&& chmod 0755 /usr/bin/gitrun-service-manager-install "
             "&& ln -s /usr/bin/gitrun /usr/local/bin/gitrun "
-            "&& groupadd -f gitrun-control "
-            "&& (id gitrun-ci >/dev/null 2>&1 || "
-            "useradd -M -s /bin/sh -G gitrun-control gitrun-ci) "
-            "&& (id gitrun-outsider >/dev/null 2>&1 || "
-            "useradd -M -s /bin/sh gitrun-outsider) "
             "&& printf 'GITRUN_REPOSITORIES=Vider06/GitRun\\n' "
             ">/etc/gitrun/gitrun.env "
             "&& chmod 0600 /etc/gitrun/gitrun.env "
             "&& chmod 0750 /var/log/gitrun"
         )
+        self.exec_root("/usr/bin/gitrun-service-manager-install")
+        self.exec_root(
+            "(id gitrun-ci >/dev/null 2>&1 || "
+            "useradd -M -s /bin/sh -G gitrun-control gitrun-ci) "
+            "&& (id gitrun-outsider >/dev/null 2>&1 || "
+            "useradd -M -s /bin/sh gitrun-outsider)"
+        )
+        self.assert_service_definitions_installed()
+        self.assert_disabled()
 
+    def assert_service_definitions_installed(self) -> None:
         if self.manager == "systemd":
-            self.copy(
-                self.directory / "systemd_unit",
+            paths = (
+                "/etc/systemd/system/gitrun.service",
+                "/etc/systemd/system/gitrun-gsr.service",
                 "/etc/systemd/system/gitrun-control.service",
             )
-            self.exec_root(
-                "chmod 0644 /etc/systemd/system/gitrun-control.service "
-                "&& systemctl daemon-reload"
-            )
         elif self.manager == "openrc":
-            self.copy(self.directory / "openrc_service", "/etc/init.d/gitrun-control")
-            self.exec_root("chmod 0755 /etc/init.d/gitrun-control")
-        else:
-            self.exec_root("mkdir -p /etc/sv/gitrun-control/log /var/service")
-            self.copy(self.directory / "runit_run", "/etc/sv/gitrun-control/run")
-            self.copy(self.directory / "runit_log", "/etc/sv/gitrun-control/log/run")
-            self.exec_root(
-                "chmod 0755 /etc/sv/gitrun-control/run /etc/sv/gitrun-control/log/run"
+            paths = (
+                "/etc/init.d/gitrun",
+                "/etc/init.d/gitrun-gsr",
+                "/etc/init.d/gitrun-control",
             )
+        else:
+            paths = (
+                "/etc/sv/gitrun",
+                "/etc/sv/gitrun-gsr",
+                "/etc/sv/gitrun-control",
+            )
+        for path in paths:
+            if self.exec_root(f"test -e {path}", check=False).returncode:
+                raise RuntimeError(
+                    f"{self.manager}: native installer did not create {path}"
+                )
+
+    def assert_disabled(self) -> None:
+        if self.manager == "systemd":
+            result = self.exec_root(
+                "systemctl is-enabled gitrun-control.service",
+                check=False,
+                capture=True,
+            )
+            if result.returncode == 0:
+                raise RuntimeError("native installer unexpectedly enabled systemd service")
+        elif self.manager == "openrc":
+            result = self.exec_root(
+                "rc-update show default | grep -F gitrun-control",
+                check=False,
+            )
+            if result.returncode == 0:
+                raise RuntimeError("native installer unexpectedly enabled OpenRC service")
+        elif self.exec_root(
+            "test -L /var/service/gitrun-control", check=False
+        ).returncode == 0:
+            raise RuntimeError("native installer unexpectedly enabled runit service")
 
     def start_service(self) -> None:
         if self.manager == "systemd":
@@ -437,22 +466,12 @@ class ServiceManagerCase:
             f"{self.manager}: service manager did not recover the Control Manager"
         )
 
-    def replace_binary_and_definition(self) -> None:
+    def replace_binary_for_upgrade(self) -> None:
         self.copy(self.directory / "binary", "/usr/bin/.gitrun-next")
         self.exec_root(
             "chmod 0755 /usr/bin/.gitrun-next "
             "&& mv -f /usr/bin/.gitrun-next /usr/bin/gitrun"
         )
-        if self.manager == "systemd":
-            self.copy(
-                self.directory / "systemd_unit",
-                "/etc/systemd/system/gitrun-control.service",
-            )
-        elif self.manager == "openrc":
-            self.copy(self.directory / "openrc_service", "/etc/init.d/gitrun-control")
-        else:
-            self.copy(self.directory / "runit_run", "/etc/sv/gitrun-control/run")
-            self.copy(self.directory / "runit_log", "/etc/sv/gitrun-control/log/run")
 
     def run_upgrade_hook(self) -> None:
         if self.manager == "systemd":
@@ -463,7 +482,7 @@ class ServiceManagerCase:
             self.exec_root("ACTION=post UPDATE=yes sh /tmp/gitrun-xbps-install")
 
     def active_upgrade(self) -> None:
-        self.replace_binary_and_definition()
+        self.replace_binary_for_upgrade()
         self.run_upgrade_hook()
         self.wait_for_socket()
         self.assert_active(True)
@@ -501,7 +520,7 @@ class ServiceManagerCase:
 
     def disabled_upgrade(self) -> None:
         self.disable_service()
-        self.replace_binary_and_definition()
+        self.replace_binary_for_upgrade()
         self.run_upgrade_hook()
         self.wait_for_socket(False)
         self.assert_active(False)
@@ -549,10 +568,11 @@ class ServiceManagerCase:
         self.exec_root(
             "userdel gitrun-ci 2>/dev/null || true; "
             "userdel gitrun-outsider 2>/dev/null || true; "
-            "groupdel gitrun-control 2>/dev/null || true; "
             "rm -f /tmp/gitrun-deb-postinst /tmp/gitrun-deb-prerm "
             "/tmp/gitrun-apk-post-upgrade /tmp/gitrun-apk-pre-remove "
-            "/tmp/gitrun-xbps-install /tmp/gitrun-xbps-remove"
+            "/tmp/gitrun-xbps-install /tmp/gitrun-xbps-remove "
+            "/usr/bin/gitrun-service-manager-install; "
+            "groupdel gitrun-control 2>/dev/null || true"
         )
 
         remaining = (
@@ -598,12 +618,14 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--musl-binary", type=Path, required=True)
+    parser.add_argument("--installer", type=Path, required=True)
     arguments = parser.parse_args()
     gnu_binary = arguments.binary.resolve()
     musl_binary = arguments.musl_binary.resolve()
+    installer = arguments.installer.resolve()
     if sys.platform != "linux":
         raise SystemExit("Linux host required")
-    for binary in (gnu_binary, musl_binary):
+    for binary in (gnu_binary, musl_binary, installer):
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise SystemExit(f"missing executable {binary}")
     docker = shutil.which("docker")
@@ -618,7 +640,7 @@ def main() -> None:
     failures = []
     for manager in ("systemd", "openrc", "runit"):
         binary = musl_binary if manager == "openrc" else gnu_binary
-        case = ServiceManagerCase(manager, binary)
+        case = ServiceManagerCase(manager, binary, installer)
         try:
             print(f"=== {manager}: real PID-1 integration ===", flush=True)
             case.start_container()

@@ -3897,6 +3897,24 @@ def sync_markdown():
 def native_service_runtime_e2e():
     gnu_binary = ROOT / "canonical" / "gnu" / "gitrun"
     musl_binary = ROOT / "canonical" / "musl" / "gitrun"
+    if not run_logged(
+        "Build native service-manager installer test driver",
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "gitrun-setup",
+            "--example",
+            "native-service-manager-e2e",
+        ],
+        timeout=1800,
+    ):
+        raise SystemExit(1)
+    installer = ROOT / "target" / "debug" / "examples" / "native-service-manager-e2e"
+    if not installer.is_file():
+        raise SystemExit("native service-manager installer test driver was not built")
+    installer.chmod(0o755)
     for binary in (gnu_binary, musl_binary):
         if not binary.is_file():
             raise SystemExit(
@@ -3916,6 +3934,8 @@ def native_service_runtime_e2e():
             str(gnu_binary),
             "--musl-binary",
             str(musl_binary),
+            "--installer",
+            str(installer),
         ],
         timeout=3500,
     ):

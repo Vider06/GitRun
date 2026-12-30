@@ -8,8 +8,11 @@ packaging/gitrun-migration-prerm
 packaging/gitrun-service
 packaging/openrc/gitrun
 packaging/openrc/gitrun-gsr
+packaging/openrc/gitrun-control
 packaging/runit/gitrun-gsr/log/run
+packaging/runit/gitrun-control/log/run
 packaging/runit/gitrun-gsr/run
+packaging/runit/gitrun-control/run
 packaging/runit/gitrun/log/run
 packaging/runit/gitrun/run
 packaging/xbps/INSTALL

@@ -519,48 +519,74 @@ class ServiceManagerCase:
         self.run_remove_hook()
         self.wait_for_socket(False)
         self.assert_active(False)
+
         if self.manager == "systemd":
-            self.exec_root(
-                "rm -f /etc/systemd/system/gitrun-control.service "
-                "&& systemctl daemon-reload"
-            )
+            service_definition = "/etc/systemd/system/gitrun-control.service"
         elif self.manager == "openrc":
-            self.exec_root("rm -f /etc/init.d/gitrun-control")
+            service_definition = "/etc/init.d/gitrun-control"
         else:
-            self.exec_root("rm -rf /etc/sv/gitrun-control")
+            service_definition = "/etc/sv/gitrun-control/run"
+
+        # Native package hooks stop/unregister services but must preserve
+        # package-owned files and the operator's configuration for package tools.
+        self.exec_root(
+            "test -x /usr/bin/gitrun "
+            "&& test -f /etc/gitrun/gitrun.env "
+            f"&& test -f {service_definition}"
+        )
+
+        # Exercise the actual destructive GitRun uninstaller, not a Python
+        # imitation of its cleanup behavior.
+        result = self.exec_root(
+            "/usr/bin/gitrun --no-cat --uninstall-root",
+            capture=True,
+            timeout=180,
+        )
+        if "GitRun uninstall: PASS" not in result.stdout:
+            raise RuntimeError("native GitRun uninstaller did not confirm completion")
+
+        self.wait_for_socket(False)
         self.exec_root(
             "userdel gitrun-ci 2>/dev/null || true; "
             "userdel gitrun-outsider 2>/dev/null || true; "
             "groupdel gitrun-control 2>/dev/null || true; "
-            "rm -f /usr/bin/gitrun /usr/local/bin/gitrun "
-            "/usr/libexec/gitrun/gitrun-service /etc/gitrun/gitrun.env; "
-            "rm -rf /var/log/gitrun /run/gitrun-control; "
-            "rmdir /usr/libexec/gitrun /etc/gitrun 2>/dev/null || true"
+            "rm -f /tmp/gitrun-deb-postinst /tmp/gitrun-deb-prerm "
+            "/tmp/gitrun-apk-post-upgrade /tmp/gitrun-apk-pre-remove "
+            "/tmp/gitrun-xbps-install /tmp/gitrun-xbps-remove"
         )
+
         remaining = (
             "/usr/bin/gitrun",
             "/usr/local/bin/gitrun",
-            "/usr/libexec/gitrun/gitrun-service",
-            "/etc/gitrun/gitrun.env",
+            "/usr/libexec/gitrun",
+            "/etc/gitrun",
+            "/var/lib/gitrun",
+            "/var/log/gitrun",
+            "/var/cache/gitrun",
+            "/opt/gitrun",
+            "/usr/share/gitrun",
             "/etc/systemd/system/gitrun-control.service",
+            "/etc/systemd/system/multi-user.target.wants/gitrun-control.service",
             "/etc/init.d/gitrun-control",
-            "/etc/sv/gitrun-control/run",
+            "/etc/runlevels/default/gitrun-control",
+            "/etc/sv/gitrun-control",
             "/var/service/gitrun-control",
+            "/run/gitrun-control",
         )
         for path in remaining:
-            result = self.exec_root(f"test -e {path} || test -L {path}", check=False)
+            result = self.exec_root(
+                f"test -e {path} || test -L {path}", check=False
+            )
             if result.returncode == 0:
-                raise RuntimeError(f"uninstall left managed resource {path}")
+                raise RuntimeError(f"native uninstall left managed resource {path}")
+
         for account in ("gitrun-ci", "gitrun-outsider", "gitrun-control"):
-            if (
-                self.exec_root(
-                    f"getent passwd {account} || getent group {account}",
-                    check=False,
-                ).returncode
-                == 0
-            ):
-                raise RuntimeError(f"uninstall left test account {account}")
-        print(f"{self.manager}: package removal and cleanup hooks PASS")
+            if self.exec_root(
+                f"getent passwd {account} || getent group {account}",
+                check=False,
+            ).returncode == 0:
+                raise RuntimeError(f"test cleanup left account or group {account}")
+        print(f"{self.manager}: native GitRun uninstall and cleanup PASS")
 
     def close(self) -> None:
         self.docker("rm", "-f", self.container, check=False)
@@ -602,6 +628,9 @@ def main() -> None:
             case.crash_recovery()
             case.active_upgrade()
             case.disabled_upgrade()
+            case.start_service()
+            case.wait_for_socket()
+            case.assert_active(True)
             case.uninstall()
         except Exception as error:
             failures.append(f"{manager}: {error}")

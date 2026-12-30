@@ -557,16 +557,20 @@ pub fn service_unit_is_valid() -> bool {
 
     match manager {
         ServiceManager::Systemd => {
-            let scheduler_valid = fs::read_to_string("/etc/systemd/system/gitrun.service")
-                .map(|content| unit_matches_contract(&content, SYSTEMD_UNIT))
-                .unwrap_or(false);
-            let gsr_valid = fs::read_to_string("/etc/systemd/system/gitrun-gsr.service")
-                .map(|content| unit_matches_contract(&content, GSR_SYSTEMD_UNIT))
-                .unwrap_or(false);
-            let control_valid =
-                fs::read_to_string("/etc/systemd/system/gitrun-control.service")
-                    .map(|content| unit_matches_contract(&content, CONTROL_SYSTEMD_UNIT))
-                    .unwrap_or(false);
+            use gitrun_platform::ManagedService;
+
+            let scheduler_valid = ManagedService::Scheduler
+                .systemd_unit_paths()
+                .iter()
+                .any(|path| trusted_systemd_unit_matches(path, SYSTEMD_UNIT));
+            let gsr_valid = ManagedService::Gsr
+                .systemd_unit_paths()
+                .iter()
+                .any(|path| trusted_systemd_unit_matches(path, GSR_SYSTEMD_UNIT));
+            let control_valid = ManagedService::ControlManager
+                .systemd_unit_paths()
+                .iter()
+                .any(|path| trusted_systemd_unit_matches(path, CONTROL_SYSTEMD_UNIT));
             scheduler_valid && gsr_valid && control_valid
         }
         ServiceManager::OpenRc => [
@@ -590,6 +594,22 @@ pub fn service_unit_is_valid() -> bool {
         .into_iter()
         .all(|(path, expected)| installed_service_resource_matches(path, expected)),
     }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn trusted_systemd_unit_matches(path: &str, expected: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let path = Path::new(path);
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    !metadata.file_type().is_symlink()
+        && metadata.is_file()
+        && metadata.uid() == 0
+        && metadata.permissions().mode() & 0o022 == 0
+        && fs::read_to_string(path)
+            .is_ok_and(|content| unit_matches_contract(&content, expected))
 }
 
 #[cfg(not(any(kani, verus)))]

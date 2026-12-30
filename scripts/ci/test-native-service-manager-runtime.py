@@ -422,8 +422,7 @@ class ServiceManagerCase:
                 check=False,
                 capture=True,
             )
-            details = f"
-{diagnostic.stdout or ''}"
+            details = f"\n{diagnostic.stdout or ''}"
         raise RuntimeError(
             f"{self.manager}: Control Manager socket did not become {state} "
             f"during {context}{details}"

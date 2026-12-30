@@ -3794,7 +3794,10 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
     (logdir / (slug + ".log")).write_text(output, encoding="utf-8")
     is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
     display_output = cargo_console_text(output) if is_cargo else output
-    print(display_output, end="" if display_output.endswith("\n") or not display_output else "\n")
+    print(
+        display_output,
+        end="" if display_output.endswith("\n") or not display_output else "\n",
+    )
     elapsed = int(time.monotonic() - started)
     print("::endgroup::")
     steps = os.getenv("CI_STEPS")

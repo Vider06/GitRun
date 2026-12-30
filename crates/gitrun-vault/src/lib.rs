@@ -1711,6 +1711,63 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         let _ = fs::remove_dir_all(&dir);
     }
+    
+    struct ReentrantVaultEventSink {
+        dir: PathBuf,
+        sender: std::sync::mpsc::Sender<bool>,
+    }
+
+    impl ReentrantVaultEventSink {
+        fn verify_reentry(&self) {
+            let dir = self.dir.clone();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(Vault::open(dir).is_ok());
+            });
+            let opened = receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or(false);
+            let _ = self.sender.send(opened);
+        }
+    }
+
+    impl VaultEventSink for ReentrantVaultEventSink {
+        fn on_secret_write(&self, _secret_name: &str, _scope: &Scope) {
+            self.verify_reentry();
+        }
+
+        fn on_secret_delete(&self, _secret_name: &str, _scope: &Scope) {
+            self.verify_reentry();
+        }
+    }
+
+    #[test]
+    fn write_and_delete_callbacks_run_after_transaction_lock_is_released() {
+        let dir = temp_dir("reentrant");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let sink = ReentrantVaultEventSink {
+            dir: dir.clone(),
+            sender,
+        };
+        let mut vault = Vault::open_with_sink(dir.clone(), Box::new(sink)).unwrap();
+
+        vault.set("REENTRANT", "value").unwrap();
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(6))
+                .unwrap(),
+            "write callback could not re-open the vault"
+        );
+        vault.delete("REENTRANT").unwrap();
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(6))
+                .unwrap(),
+            "delete callback could not re-open the vault"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(kani)]
@@ -1757,62 +1814,7 @@ mod verus_verification {
         }
     }
 
-    struct ReentrantVaultEventSink {
-        dir: std::path::PathBuf,
-        sender: std::sync::mpsc::Sender<bool>,
-    }
 
-    impl ReentrantVaultEventSink {
-        fn verify_reentry(&self) {
-            let dir = self.dir.clone();
-            let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = sender.send(Vault::open(dir).is_ok());
-            });
-            let opened = receiver
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap_or(false);
-            let _ = self.sender.send(opened);
-        }
-    }
-
-    impl VaultEventSink for ReentrantVaultEventSink {
-        fn on_secret_write(&self, _secret_name: &str, _scope: &Scope) {
-            self.verify_reentry();
-        }
-
-        fn on_secret_delete(&self, _secret_name: &str, _scope: &Scope) {
-            self.verify_reentry();
-        }
-    }
-
-    #[test]
-    fn write_and_delete_callbacks_run_after_transaction_lock_is_released() {
-        let dir = temp_vault_dir();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let sink = ReentrantVaultEventSink {
-            dir: dir.clone(),
-            sender,
-        };
-        let mut vault = Vault::open_with_sink(dir.clone(), Box::new(sink)).unwrap();
-
-        vault.set("REENTRANT", "value").unwrap();
-        assert!(
-            receiver
-                .recv_timeout(std::time::Duration::from_secs(6))
-                .unwrap(),
-            "write callback could not re-open the vault"
-        );
-        vault.delete("REENTRANT").unwrap();
-        assert!(
-            receiver
-                .recv_timeout(std::time::Duration::from_secs(6))
-                .unwrap(),
-            "delete callback could not re-open the vault"
-        );
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
 }
 
 #[cfg(kani)]

@@ -608,8 +608,7 @@ fn trusted_systemd_unit_matches(path: &str, expected: &str) -> bool {
         && metadata.is_file()
         && metadata.uid() == 0
         && metadata.permissions().mode() & 0o022 == 0
-        && fs::read_to_string(path)
-            .is_ok_and(|content| unit_matches_contract(&content, expected))
+        && fs::read_to_string(path).is_ok_and(|content| unit_matches_contract(&content, expected))
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -705,7 +704,6 @@ pub fn restart_service() -> Result<(), String> {
         Err(format!("privileged service repair exited with {status}"))
     }
 }
-
 
 #[cfg(not(any(kani, verus)))]
 fn command_succeeds(program: &str, args: &[&str]) -> bool {

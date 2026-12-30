@@ -430,9 +430,7 @@ pub fn serve() -> i32 {
                 )
             };
             if previous == libc::SIG_ERR {
-                eprintln!(
-                    "gitrun control-manager: unable to install signal handler for {signal}"
-                );
+                eprintln!("gitrun control-manager: unable to install signal handler for {signal}");
                 return 1;
             }
         }
@@ -467,7 +465,9 @@ pub fn serve() -> i32 {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
             Err(error) => {
-                eprintln!("gitrun control-manager: cannot remove IPC socket during shutdown: {error}");
+                eprintln!(
+                    "gitrun control-manager: cannot remove IPC socket during shutdown: {error}"
+                );
                 1
             }
         }

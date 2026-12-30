@@ -2859,8 +2859,8 @@ pub fn ensure_control_manager_service(desktop_uid: Option<u32>) -> Result<(), Se
     ensure_control_manager_service_with_binary(desktop_uid, &binary)
 }
 
-/// Repair systemd integration using the exact, trusted binary path that the
-/// privileged CLI is updating. Supports both /usr/local and Debian /usr/bin.
+/// Repair native service-manager integration using the exact trusted binary
+/// path that the privileged CLI is updating. Supports /usr/local and /usr/bin.
 #[cfg(not(any(kani, verus)))]
 pub fn ensure_control_manager_service_with_binary(
     desktop_uid: Option<u32>,

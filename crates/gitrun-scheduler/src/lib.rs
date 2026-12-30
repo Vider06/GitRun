@@ -5050,7 +5050,7 @@ mod resource_pressure_reconciliation_tests {
     }
 
     #[test]
-    fn adaptive_resource_backend_guard_defers_vm_targets() {
+    fn adaptive_resource_backend_guard_rejects_legacy_vm_targets() {
         use std::time::{SystemTime, UNIX_EPOCH};
         let path = std::env::temp_dir().join(format!(
             "gitrun-adaptive-vm-guard-{}",
@@ -5059,6 +5059,7 @@ mod resource_pressure_reconciliation_tests {
                 .unwrap()
                 .as_nanos()
         ));
+        std::fs::create_dir_all(&path).unwrap();
         let rules = vec![logic_containers::LogicRule {
             name: "linux-vm".into(),
             match_labels: vec!["linux".into()],
@@ -5067,26 +5068,42 @@ mod resource_pressure_reconciliation_tests {
             },
             image: "gitrun-runner:linux".into(),
         }];
-        logic_containers::save_rules(&path.join("logic-containers.json"), &rules).unwrap();
+        let rules_path = path.join("logic-containers.json");
+        // Preserve a legacy VM rule as raw JSON: the public save/load APIs
+        // correctly reject it now, but the runtime guard must still fail
+        // closed when an old configuration is encountered on disk.
+        std::fs::write(&rules_path, serde_json::to_vec(&rules).unwrap()).unwrap();
+
         let vm_labels = vec!["self-hosted".into(), "Linux".into()];
         let empty_profiles = std::collections::HashMap::new();
         let error = ensure_adaptive_resource_backend_is_local(&path, &vm_labels, &empty_profiles)
             .unwrap_err();
-        assert!(error.contains("per-VM resource probe"));
-        let local_labels = vec!["self-hosted".into(), "docker".into()];
-        assert!(
-            ensure_adaptive_resource_backend_is_local(&path, &local_labels, &empty_profiles,)
-                .is_ok()
-        );
+        assert!(error.contains("could not verify Logic Containers backend"));
+        assert!(error.contains("remote VM runner routing is unsupported"));
+
         let workload_id = "wk-0123456789abcdef".to_owned();
         let routed_label = format!("gitrun-job-{workload_id}");
         let mut profiles = std::collections::HashMap::new();
-        profiles.insert(workload_id, vm_labels.clone());
-        assert!(
+        profiles.insert(workload_id, vm_labels);
+        let routed_error =
             ensure_adaptive_resource_backend_is_local(&path, &[routed_label], &profiles)
-                .unwrap_err()
-                .contains("per-VM resource probe")
+                .unwrap_err();
+        assert!(routed_error.contains("could not verify Logic Containers backend"));
+        assert!(routed_error.contains("remote VM runner routing is unsupported"));
+
+        let local_rules = vec![logic_containers::LogicRule {
+            name: "linux-local".into(),
+            match_labels: vec!["docker".into()],
+            backend: logic_containers::Backend::LocalLinux,
+            image: "gitrun-runner:linux".into(),
+        }];
+        logic_containers::save_rules(&rules_path, &local_rules).unwrap();
+        let local_labels = vec!["self-hosted".into(), "docker".into()];
+        assert!(
+            ensure_adaptive_resource_backend_is_local(&path, &local_labels, &empty_profiles)
+                .is_ok()
         );
+
         std::fs::remove_dir_all(path).unwrap();
     }
 

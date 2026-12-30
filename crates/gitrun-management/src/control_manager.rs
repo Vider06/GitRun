@@ -335,6 +335,16 @@ pub fn serve() -> i32 {
             return 77;
         }
 
+        // Apply the same no-new-privileges and restrictive umask baseline
+        // regardless of whether systemd, OpenRC or runit launched the process.
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            eprintln!("gitrun control-manager: unable to enforce no-new-privileges");
+            return 1;
+        }
+        unsafe {
+            libc::umask(0o007);
+        }
+
         let directory = Path::new("/run/gitrun-control");
         let directory_meta = match std::fs::symlink_metadata(directory) {
             Ok(metadata) => metadata,

@@ -9,10 +9,12 @@ permissions:
 
 jobs:
   format:
-    name: Detect and format repository languages
+    name: Format, restore executable modes, and push
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -176,49 +178,6 @@ jobs:
             }
           }
 
-      - name: Export formatting changes
-        shell: bash
-        run: |
-          set -euo pipefail
-          git diff --binary HEAD > "$RUNNER_TEMP/formatting.patch"
-
-      - name: Upload formatting patch
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: repository-formatting-patch
-          path: ${{ runner.temp }}/formatting.patch
-          if-no-files-found: error
-
-  finalize:
-    name: Restore executable modes, commit, and push
-    needs: format
-    if: ${{ needs.format.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout formatted branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Download formatting patch
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: repository-formatting-patch
-          path: ${{ runner.temp }}/formatting
-
-      - name: Apply formatting changes
-        shell: bash
-        run: |
-          set -euo pipefail
-          patch="$RUNNER_TEMP/formatting/formatting.patch"
-          if [[ -s "$patch" ]]; then
-            git apply --index "$patch"
-          fi
-
       - name: Restore required executable modes
         shell: bash
         run: |
@@ -239,6 +198,12 @@ jobs:
             git update-index --chmod=+x -- "$path"
             [[ -x "$path" ]] || { echo "Failed to restore executable mode: $path" >&2; exit 1; }
           done < "$manifest"
+
+      - name: Stage formatting and executable-mode changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add -u -- .
 
       - name: Commit and push formatting changes
         shell: bash

@@ -841,6 +841,34 @@ mod tests {
             ManagedService::Scheduler,
         );
         assert_eq!(runit.args, ["down", "/var/service/gitrun"]);
+
+        assert_eq!(
+            service_command(
+                ServiceManager::Systemd,
+                ServiceAction::Restart,
+                ManagedService::ControlManager,
+            )
+            .args,
+            ["restart", "gitrun-control.service"]
+        );
+        assert_eq!(
+            service_command(
+                ServiceManager::OpenRc,
+                ServiceAction::Restart,
+                ManagedService::ControlManager,
+            )
+            .args,
+            ["gitrun-control", "restart"]
+        );
+        assert_eq!(
+            service_command(
+                ServiceManager::Runit,
+                ServiceAction::Restart,
+                ManagedService::ControlManager,
+            )
+            .args,
+            ["restart", "/var/service/gitrun-control"]
+        );
     }
 
     #[test]
@@ -887,8 +915,10 @@ mod tests {
     fn managed_service_definitions_match_each_init_system() {
         assert_eq!(ManagedService::Scheduler.systemd_unit(), "gitrun.service");
         assert_eq!(ManagedService::Gsr.systemd_unit(), "gitrun-gsr.service");
+        assert_eq!(ManagedService::ControlManager.systemd_unit(), "gitrun-control.service");
         assert_eq!(ManagedService::Scheduler.openrc_service(), "gitrun");
         assert_eq!(ManagedService::Gsr.openrc_service(), "gitrun-gsr");
+        assert_eq!(ManagedService::ControlManager.openrc_service(), "gitrun-control");
         assert_eq!(
             ManagedService::Scheduler.runit_service_path(),
             "/var/service/gitrun"
@@ -897,6 +927,22 @@ mod tests {
             ManagedService::Gsr.runit_service_path(),
             "/var/service/gitrun-gsr"
         );
+        assert_eq!(
+            ManagedService::ControlManager.runit_service_path(),
+            "/var/service/gitrun-control"
+        );
+        assert!(ManagedService::ControlManager
+            .systemd_unit_paths()
+            .iter()
+            .any(|path| path.ends_with("gitrun-control.service")));
+        assert!(ManagedService::ControlManager
+            .openrc_service_paths()
+            .iter()
+            .any(|path| path.ends_with("gitrun-control")));
+        assert!(ManagedService::ControlManager
+            .runit_service_paths()
+            .iter()
+            .any(|path| path.ends_with("gitrun-control/run")));
 
         assert!(ManagedService::Scheduler
             .systemd_unit_paths()

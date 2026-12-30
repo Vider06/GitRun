@@ -426,7 +426,7 @@ pub fn serve() -> i32 {
             let previous = unsafe {
                 libc::signal(
                     signal,
-                    request_control_manager_shutdown as libc::sighandler_t,
+                    request_control_manager_shutdown as *const () as libc::sighandler_t,
                 )
             };
             if previous == libc::SIG_ERR {

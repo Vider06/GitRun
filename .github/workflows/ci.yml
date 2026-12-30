@@ -714,11 +714,11 @@ jobs:
       - *job_result
       - *logs
 
-  # ───────────────────────────────────────── standalone systemd unit gate ──
+  # ─────────────────────────────── native service-manager contract gate ──
   systemd-verify:
-    name: systemd-analyze unit verification
+    name: Service-manager contracts · systemd / OpenRC / runit
     needs: [cargo-lock, python-quality, workflows]
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
+    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
     runs-on: *runner
     timeout-minutes: 60
     permissions:
@@ -727,8 +727,10 @@ jobs:
     steps:
       - *checkout
       - *boot
-      - name: Verify scheduler, watchdog and Control Manager units with systemd-analyze
+      - name: Verify systemd units with systemd-analyze
         run: python3 scripts/ci/check-systemd-unit-isolated.py
+      - name: Validate shared contracts, OpenRC, runit and package lifecycle
+        run: python3 scripts/ci/ci-workflow.py native-service-contracts
       - *report
       - *job_result
       - *logs
@@ -1285,25 +1287,6 @@ jobs:
       - *s_reg
       - *s_tgt
       - *cache_save_report
-      - *report
-      - *job_result
-      - *logs
-
-  # ───────────────────────────────────────────── multi-distro contracts ──
-  native-service-manager-contracts:
-    name: systemd, OpenRC and runit service-manager contracts
-    needs: [cargo-lock, python-quality, workflows]
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
-    runs-on: *runner
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    outputs: *job_outputs
-    steps:
-      - *checkout
-      - *boot
-      - name: Validate OpenRC, runit and native package lifecycle resources
-        run: python3 scripts/ci/ci-workflow.py native-service-contracts
       - *report
       - *job_result
       - *logs
@@ -1994,7 +1977,6 @@ jobs:
       - gsr-watchdog
       - runtime-contracts
       - systemd-verify
-      - native-service-manager-contracts
       - platform-target-check
       - release-package-certification
       - migration-package-certification

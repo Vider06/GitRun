@@ -383,11 +383,9 @@ def run_cargo_group(commands):
         return_code = process.wait()
         data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
+        cargo_console_output(data)
         if any("message-format=json" in arg for arg in args):
-            cargo_console_output(data)
             cargo_json_annotations(data, render=False)
-        else:
-            print(data, end="")
         elapsed = int(time.monotonic() - started)
         succeeded = return_code == 0
         if not succeeded:
@@ -3621,7 +3619,6 @@ def rust_test():
         output = []
         assert p.stdout is not None
         for line in p.stdout:
-            print(line, end="")
             output.append(line)
             if label == "cargo test" and line.startswith("test result: "):
                 m = re.search(r"(\d+) passed; (\d+) failed; (\d+) ignored", line)
@@ -3631,8 +3628,12 @@ def rust_test():
         rc = p.wait()
         data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
+        if args and Path(str(args[0])).name == "cargo":
+            cargo_console_output(data)
+        else:
+            print(data, end="")
         if label == "cargo test":
-            cargo_json_annotations(data)
+            cargo_json_annotations(data, render=False)
         elapsed = int(time.monotonic() - started)
         ok = rc == 0
         failed |= not ok
@@ -3707,7 +3708,7 @@ def rust_build():
     data = "".join(out)
     (logdir / "cargo_build_release.log").write_text(data, encoding="utf-8")
     cargo_console_output(data)
-    cargo_json_annotations(data)
+    cargo_json_annotations(data, render=False)
     elapsed = int(time.monotonic() - started)
     if os.getenv("CI_STEPS"):
         with open(os.environ["CI_STEPS"], "a", encoding="utf-8") as f:
@@ -3790,8 +3791,10 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
         if isinstance(output, bytes):
             output = output.decode("utf-8", errors="replace")
         returncode = 124
-    print(output, end="" if output.endswith("\n") or not output else "\n")
     (logdir / (slug + ".log")).write_text(output, encoding="utf-8")
+    is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
+    display_output = cargo_console_text(output) if is_cargo else output
+    print(display_output, end="" if display_output.endswith("\n") or not display_output else "\n")
     elapsed = int(time.monotonic() - started)
     print("::endgroup::")
     steps = os.getenv("CI_STEPS")
@@ -3801,7 +3804,8 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
                 f"{label}\t{'ok' if returncode == 0 else ('warn' if advisory else 'fail')}\t{elapsed}\n"
             )
     if returncode:
-        tail = output.splitlines()[-40:]
+        tail_source = cargo_console_text(output) if is_cargo else output
+        tail = tail_source.splitlines()[-40:]
         print("\n".join(tail))
         detail = (
             f"timed out after {timeout}s" if timed_out else f"exit code {returncode}"

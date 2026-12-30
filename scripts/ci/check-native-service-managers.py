@@ -282,7 +282,7 @@ def main() -> int:
 
     stop_block = setup.split("fn stop_gitrun_services", 1)
     stop_body = (
-        stop_block[1].split("fn cleanup_uninstall_resources", 1)[0]
+        stop_block[1].split("fn cleanup_residual_paths", 1)[0]
         if len(stop_block) == 2
         else ""
     )

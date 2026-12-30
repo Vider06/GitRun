@@ -1,132 +1,642 @@
 #!/usr/bin/env python3
-"""Real PID-1 integration tests for GitRun's systemd, OpenRC and runit Control Manager."""
-import argparse, os, shutil, subprocess, sys, tempfile, time, uuid
+"""Real PID-1 integration tests for GitRun's native service managers."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[2]; SOCK="/run/gitrun-control/manager.sock"
-S={
-"systemd":("ubuntu:24.04","systemd","apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y systemd systemd-sysv python3 util-linux passwd procps"),
-"openrc":("alpine:3.22","openrc-init","apk add --no-cache openrc python3 shadow util-linux procps && rc-update add devfs sysinit && rc-update add procfs sysinit && rc-update add sysfs sysinit && rc-update add local default"),
-"runit":("voidlinux/voidlinux:latest","runit","xbps-install -Sy runit-void python3 shadow util-linux procps")}
-PROBE=r'''import json,socket
-q={"operation":"read","action":"first_run","args":{}}
-with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
- s.settimeout(8);s.connect("/run/gitrun-control/manager.sock");s.sendall(json.dumps(q).encode()+b"\n");b=b""
- while b"\n" not in b:b+=s.recv(65536)
-r=json.loads(b.split(b"\n",1)[0])
-if r.get("ok") is not True or "result" not in r:raise SystemExit(repr(r))
+
+ROOT = Path(__file__).resolve().parents[2]
+SOCKET = "/run/gitrun-control/manager.sock"
+SERVICE = "gitrun-control"
+
+IMAGES = {
+    "systemd": (
+        "ubuntu:24.04",
+        "systemd",
+        "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
+        "systemd systemd-sysv python3 util-linux passwd procps",
+    ),
+    "openrc": (
+        "alpine:3.22",
+        "openrc-init",
+        "apk add --no-cache openrc python3 shadow util-linux procps "
+        "&& rc-update add devfs sysinit "
+        "&& rc-update add procfs sysinit "
+        "&& rc-update add sysfs sysinit "
+        "&& rc-update add local default",
+    ),
+    "runit": (
+        "voidlinux/voidlinux:latest",
+        "runit",
+        "xbps-install -Sy runit-void python3 shadow util-linux procps",
+    ),
+}
+
+IPC_PROBE = r'''
+import grp
+import os
+import socket
+import stat
+
+socket_dir = os.lstat("/run/gitrun-control")
+socket_meta = os.lstat("/run/gitrun-control/manager.sock")
+expected_gid = grp.getgrnam("gitrun-control").gr_gid
+if not stat.S_ISDIR(socket_dir.st_mode) or socket_dir.st_uid != 0:
+    raise SystemExit("runtime directory ownership or type is incorrect")
+if socket_dir.st_gid != expected_gid or stat.S_IMODE(socket_dir.st_mode) != 0o2750:
+    raise SystemExit("runtime directory group or mode is incorrect")
+if not stat.S_ISSOCK(socket_meta.st_mode):
+    raise SystemExit("IPC endpoint is not a Unix socket")
+if socket_meta.st_uid != 0 or socket_meta.st_gid != expected_gid:
+    raise SystemExit("IPC socket ownership is incorrect")
+if stat.S_IMODE(socket_meta.st_mode) != 0o660:
+    raise SystemExit("IPC socket mode is not 0660")
+
+request = {"operation": "read", "action": "first_run", "args": {}}
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+    stream.settimeout(8)
+    stream.connect("/run/gitrun-control/manager.sock")
+    import json
+    stream.sendall(json.dumps(request).encode() + b"\n")
+    response = b""
+    while b"\n" not in response:
+        chunk = stream.recv(65536)
+        if not chunk:
+            raise SystemExit("Control Manager closed the IPC connection")
+        response += chunk
+
+reply = json.loads(response.split(b"\n", 1)[0])
+if reply.get("ok") is not True or "result" not in reply:
+    raise SystemExit("authorized IPC request was rejected")
 print("IPC_OK")
 '''
-DENY=r'''import socket
-s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-try:s.connect("/run/gitrun-control/manager.sock")
-except PermissionError:print("DENIED")
-else:raise SystemExit("outsider connected")
-finally:s.close()
+
+IPC_DENY = r'''
+import socket
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+    try:
+        stream.connect("/run/gitrun-control/manager.sock")
+    except PermissionError:
+        print("DENIED")
+    else:
+        raise SystemExit("unprivileged outsider connected to the IPC socket")
 '''
-def run(a,timeout=120,check=True,capture=False):
- p=subprocess.run(a,text=True,stdout=subprocess.PIPE if capture else None,stderr=subprocess.STDOUT if capture else None,timeout=timeout,check=False)
- if check and p.returncode:raise RuntimeError(f"{' '.join(a)} exited {p.returncode}\n{p.stdout or ''}")
- return p
-def quote(v):return "'"+v.replace("'","'\\''")+"'"
-class Case:
- def __init__(self,n,b):
-  self.n=n;self.image,self.init,self.prepare=S[n];self.b=b;self.c="gitrun-e2e-"+n+"-"+uuid.uuid4().hex[:8];self.t=tempfile.TemporaryDirectory();self.d=Path(self.t.name)
- def dkr(self,*a,**k):return run(["docker",*a],**k)
- def x(self,s,**k):return self.dkr("exec","-u","0",self.c,"sh","-ec",s,**k)
- def start(self):
-  self.dkr("pull",self.image,timeout=900)
-  self.dkr("run","-d","--privileged","--cgroupns=host","--name",self.c,"--tmpfs","/run","--tmpfs","/run/lock","-v","/sys/fs/cgroup:/sys/fs/cgroup:rw","-e","container=docker","--entrypoint","/bin/sh",self.image,"-ec",self.prepare+" && mkdir -p /run /run/lock /sys/fs/cgroup && exec /sbin/init",timeout=180)
-  end=time.monotonic()+180
-  while time.monotonic()<end:
-   p=self.x("ps -p 1 -o comm=",check=False,capture=True)
-   if p.returncode==0 and self.init in p.stdout.lower():return
-   time.sleep(2)
-  raise RuntimeError(f"{self.n}: expected {self.init} as PID 1; "+self.dkr("logs",self.c,check=False,capture=True).stdout)
- def cp(self,src,dst):self.dkr("cp",str(src),f"{self.c}:{dst}")
- def install(self):
-  for name,src in {"bin":self.b,"launcher":ROOT/"packaging/gitrun-service","unit":ROOT/"systemd/gitrun-control.service","openrc":ROOT/"packaging/openrc/gitrun-control","run":ROOT/"packaging/runit/gitrun-control/run","log":ROOT/"packaging/runit/gitrun-control/log/run"}.items():shutil.copy2(src,self.d/name)
-  self.x("mkdir -p /usr/local/bin /usr/libexec/gitrun /etc/gitrun /var/log/gitrun")
-  self.cp(self.d/"bin","/usr/local/bin/gitrun");self.cp(self.d/"launcher","/usr/libexec/gitrun/gitrun-service")
-  self.x("chmod 0755 /usr/local/bin/gitrun /usr/libexec/gitrun/gitrun-service && groupadd -f gitrun-control && (id gitrun-ci >/dev/null 2>&1 || useradd -M -s /bin/sh -G gitrun-control gitrun-ci) && (id gitrun-outsider >/dev/null 2>&1 || useradd -M -s /bin/sh gitrun-outsider) && printf 'GITRUN_REPOSITORIES=Vider06/GitRun\\n' >/etc/gitrun/gitrun.env && chmod 0600 /etc/gitrun/gitrun.env && chmod 0750 /var/log/gitrun")
-  if self.n=="systemd":
-   self.cp(self.d/"unit","/etc/systemd/system/gitrun-control.service");self.x("chmod 0644 /etc/systemd/system/gitrun-control.service && systemctl daemon-reload")
-  elif self.n=="openrc":self.cp(self.d/"openrc","/etc/init.d/gitrun-control");self.x("chmod 0755 /etc/init.d/gitrun-control")
-  else:
-   self.x("mkdir -p /etc/sv/gitrun-control/log /var/service");self.cp(self.d/"run","/etc/sv/gitrun-control/run");self.cp(self.d/"log","/etc/sv/gitrun-control/log/run");self.x("chmod 0755 /etc/sv/gitrun-control/run /etc/sv/gitrun-control/log/run")
- def start_service(self):
-  if self.n=="systemd":self.x("systemctl enable --now gitrun-control.service")
-  elif self.n=="openrc":self.x("rc-update add gitrun-control default && rc-service gitrun-control start")
-  else:self.x("ln -sfn /etc/sv/gitrun-control /var/service/gitrun-control && sv up /var/service/gitrun-control")
- def stop(self):
-  if self.n=="systemd":self.x("systemctl stop gitrun-control.service",check=False)
-  elif self.n=="openrc":self.x("rc-service gitrun-control stop",check=False)
-  else:self.x("sv down /var/service/gitrun-control",check=False)
- def wait(self,present=True):
-  end=time.monotonic()+50
-  while time.monotonic()<end:
-   if self.x(f"test {'-S' if present else '! -e'} {SOCK}",check=False).returncode==0:return
-   time.sleep(1)
-  raise RuntimeError(f"{self.n}: socket did not become {'ready' if present else 'absent'}")
- def probe(self):
-  if "IPC_OK" not in self.x("python3 -c "+quote(PROBE),capture=True,timeout=20).stdout:raise RuntimeError("IPC response missing")
-  if "DENIED" not in self.x("runuser -u gitrun-outsider -- python3 -c "+quote(DENY),capture=True,timeout=20).stdout:raise RuntimeError("socket permissions allow outsider")
- def restart(self):
-  self.stop();self.wait(False);self.start_service();self.wait();self.probe()
- def crash(self):
-  self.x("pkill -KILL -x gitrun",check=False);end=time.monotonic()+60
-  while time.monotonic()<end:
-   if self.x(f"test -S {SOCK}",check=False).returncode==0:
-    try:self.probe();print(self.n+": crash recovery PASS");return
-    except Exception:pass
-   time.sleep(2)
-  raise RuntimeError("supervisor failed to recover Control Manager")
- def disabled_upgrade(self):
-  self.stop()
-  if self.n=="systemd":
-   self.x("systemctl disable gitrun-control.service && systemctl daemon-reload")
-   p=self.x("systemctl is-enabled gitrun-control.service",check=False,capture=True)
-   if p.returncode==0 or p.stdout.strip()!="disabled":raise RuntimeError("systemd disable failed")
-  elif self.n=="openrc":
-   self.x("rc-update del gitrun-control default",check=False)
-   if self.x("rc-update show default | grep -F gitrun-control",check=False).returncode==0:raise RuntimeError("OpenRC disable failed")
-  else:
-   self.x("rm -f /var/service/gitrun-control")
-   if self.x("test -L /var/service/gitrun-control",check=False).returncode==0:raise RuntimeError("runit disable failed")
-  self.cp(self.d/"bin","/usr/local/bin/.gitrun-next");self.x("chmod 0755 /usr/local/bin/.gitrun-next && mv -f /usr/local/bin/.gitrun-next /usr/local/bin/gitrun")
-  if self.n=="systemd":
-   self.cp(self.d/"unit","/etc/systemd/system/gitrun-control.service");self.x("systemctl daemon-reload")
-   p=self.x("systemctl is-enabled gitrun-control.service",check=False,capture=True)
-   if p.returncode==0 or p.stdout.strip()!="disabled":raise RuntimeError("upgrade re-enabled systemd service")
-  elif self.n=="openrc":
-   self.cp(self.d/"openrc","/etc/init.d/gitrun-control")
-   if self.x("rc-update show default | grep -F gitrun-control",check=False).returncode==0:raise RuntimeError("upgrade re-enabled OpenRC service")
-  else:
-   self.cp(self.d/"run","/etc/sv/gitrun-control/run");self.cp(self.d/"log","/etc/sv/gitrun-control/log/run")
-   if self.x("test -L /var/service/gitrun-control",check=False).returncode==0:raise RuntimeError("upgrade re-enabled runit service")
-  if self.x(f"test ! -e {SOCK}",check=False).returncode:raise RuntimeError("disabled service started during upgrade")
-  print(self.n+": disabled-state upgrade preservation PASS")
- def uninstall(self):
-  self.stop()
-  if self.n=="systemd":self.x("systemctl disable gitrun-control.service 2>/dev/null || true; rm -f /etc/systemd/system/gitrun-control.service; systemctl daemon-reload")
-  elif self.n=="openrc":self.x("rc-update del gitrun-control default 2>/dev/null || true; rm -f /etc/init.d/gitrun-control")
-  else:self.x("rm -f /var/service/gitrun-control; rm -rf /etc/sv/gitrun-control")
-  self.x("rm -f /usr/local/bin/gitrun /usr/libexec/gitrun/gitrun-service /etc/gitrun/gitrun.env; rmdir /etc/gitrun 2>/dev/null || true; groupdel gitrun-control 2>/dev/null || true");self.wait(False)
-  for p in ("/usr/local/bin/gitrun","/usr/libexec/gitrun/gitrun-service","/etc/systemd/system/gitrun-control.service","/etc/init.d/gitrun-control","/etc/sv/gitrun-control/run","/var/service/gitrun-control"):
-   if self.x(f"test -e {p} || test -L {p}",check=False).returncode==0:raise RuntimeError(f"uninstall left {p}")
-  print(self.n+": uninstall cleanup PASS")
- def close(self):self.dkr("rm","-f",self.c,check=False);self.t.cleanup()
-def main():
- a=argparse.ArgumentParser();a.add_argument("--binary",type=Path,required=True);b=a.parse_args().binary.resolve()
- if sys.platform!="linux":raise SystemExit("Linux host required")
- if not b.is_file() or not os.access(b,os.X_OK):raise SystemExit(f"missing executable {b}")
- if shutil.which("docker") is None or run(["docker","info"],timeout=30,check=False,capture=True).returncode:raise SystemExit("Docker daemon required; simulated service managers are forbidden")
- errors=[]
- for n in ("systemd","openrc","runit"):
-  t=Case(n,b)
-  try:
-   print("=== "+n+" real PID-1 runtime ===",flush=True);t.start();t.install();t.start_service();t.wait();t.probe();t.restart();t.crash();t.disabled_upgrade();t.uninstall()
-  except Exception as e:errors.append(f"{n}: {e}");print(f"::error::{n}: {e}",file=sys.stderr)
-  finally:t.close()
- if errors:raise SystemExit("\n".join(errors))
- print("Native service-manager runtime E2E: PASS")
-if __name__=="__main__":main()
+
+IPC_MALFORMED = r'''
+import json
+import socket
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+    stream.settimeout(8)
+    stream.connect("/run/gitrun-control/manager.sock")
+    stream.sendall(b"{not-json}\n")
+    response = b""
+    while b"\n" not in response:
+        chunk = stream.recv(65536)
+        if not chunk:
+            raise SystemExit("server closed malformed IPC request without a reply")
+        response += chunk
+reply = json.loads(response.split(b"\n", 1)[0])
+if reply.get("ok") is not False or not reply.get("error"):
+    raise SystemExit("malformed IPC request did not receive a structured error")
+print("MALFORMED_REJECTED")
+'''
+
+IPC_UNSUPPORTED = r'''
+import json
+import socket
+
+request = {"operation": "delete", "action": "first_run", "args": {}}
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+    stream.settimeout(8)
+    stream.connect("/run/gitrun-control/manager.sock")
+    stream.sendall(json.dumps(request).encode() + b"\n")
+    response = b""
+    while b"\n" not in response:
+        chunk = stream.recv(65536)
+        if not chunk:
+            raise SystemExit("server closed unsupported IPC request without a reply")
+        response += chunk
+reply = json.loads(response.split(b"\n", 1)[0])
+if reply.get("ok") is not False:
+    raise SystemExit("unsupported IPC operation was accepted")
+print("UNSUPPORTED_REJECTED")
+'''
+
+IPC_OVERSIZED = r'''
+import json
+import socket
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+    stream.settimeout(15)
+    stream.connect("/run/gitrun-control/manager.sock")
+    stream.sendall(b"x" * (1024 * 1024 + 1) + b"\n")
+    response = b""
+    while b"\n" not in response:
+        chunk = stream.recv(65536)
+        if not chunk:
+            raise SystemExit("server closed oversized IPC request without a reply")
+        response += chunk
+reply = json.loads(response.split(b"\n", 1)[0])
+if reply.get("ok") is not False:
+    raise SystemExit("oversized IPC request was accepted")
+print("OVERSIZED_REJECTED")
+'''
+
+
+def run(
+    args: list[str],
+    timeout: int = 120,
+    check: bool = True,
+    capture: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        args,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.STDOUT if capture else None,
+        timeout=timeout,
+        check=False,
+    )
+    if check and result.returncode:
+        raise RuntimeError(
+            f"{' '.join(args)} exited {result.returncode}\n{result.stdout or ''}"
+        )
+    return result
+
+
+def shell_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+class ServiceManagerCase:
+    def __init__(self, manager: str, binary: Path) -> None:
+        self.manager = manager
+        self.image, self.init_name, self.prepare = IMAGES[manager]
+        self.binary = binary
+        self.container = f"gitrun-e2e-{manager}-{uuid.uuid4().hex[:8]}"
+        self.temporary = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary.name)
+
+    def docker(self, *args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return run(["docker", *args], **kwargs)
+
+    def exec_root(
+        self, command: str, **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        return self.docker(
+            "exec", "-u", "0", self.container, "sh", "-ec", command, **kwargs
+        )
+
+    def copy(self, source: Path, destination: str) -> None:
+        self.docker("cp", str(source), f"{self.container}:{destination}")
+
+    def start_container(self) -> None:
+        self.docker("pull", self.image, timeout=900)
+        self.docker(
+            "run",
+            "-d",
+            "--privileged",
+            "--cgroupns=host",
+            "--name",
+            self.container,
+            "--tmpfs",
+            "/run",
+            "--tmpfs",
+            "/run/lock",
+            "-v",
+            "/sys/fs/cgroup:/sys/fs/cgroup:rw",
+            "-e",
+            "container=docker",
+            "--entrypoint",
+            "/bin/sh",
+            self.image,
+            "-ec",
+            self.prepare
+            + " && mkdir -p /run /run/lock /sys/fs/cgroup && exec /sbin/init",
+            timeout=180,
+        )
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            process = self.exec_root(
+                "ps -p 1 -o comm=", check=False, capture=True
+            )
+            if process.returncode == 0 and self.init_name in process.stdout.lower():
+                print(f"{self.manager}: real PID 1 is {process.stdout.strip()}")
+                return
+            time.sleep(2)
+        logs = self.docker(
+            "logs", self.container, check=False, capture=True
+        ).stdout
+        raise RuntimeError(
+            f"{self.manager}: expected {self.init_name} as PID 1; {logs}"
+        )
+
+    def stage_resources(self) -> None:
+        resources = {
+            "binary": self.binary,
+            "launcher": ROOT / "packaging/gitrun-service",
+            "systemd_unit": ROOT / "systemd/gitrun-control.service",
+            "openrc_service": ROOT / "packaging/openrc/gitrun-control",
+            "runit_run": ROOT / "packaging/runit/gitrun-control/run",
+            "runit_log": ROOT / "packaging/runit/gitrun-control/log/run",
+            "deb_postinst": ROOT / "packaging/gitrun-postinst",
+            "deb_prerm": ROOT / "packaging/gitrun-prerm",
+            "apk_post_upgrade": ROOT / "packaging/apk-post-upgrade",
+            "apk_pre_remove": ROOT / "packaging/apk-pre-remove",
+            "xbps_install": ROOT / "packaging/xbps/INSTALL",
+            "xbps_remove": ROOT / "packaging/xbps/REMOVE",
+        }
+        for name, source in resources.items():
+            if not source.is_file():
+                raise RuntimeError(f"required native resource is missing: {source}")
+            shutil.copy2(source, self.directory / name)
+
+    def install_fixture(self) -> None:
+        self.stage_resources()
+        self.exec_root(
+            "mkdir -p /usr/bin /usr/local/bin /usr/libexec/gitrun "
+            "/etc/gitrun /var/log/gitrun"
+        )
+        self.copy(self.directory / "binary", "/usr/bin/gitrun")
+        self.copy(self.directory / "launcher", "/usr/libexec/gitrun/gitrun-service")
+        for name, destination in (
+            ("deb_postinst", "/tmp/gitrun-deb-postinst"),
+            ("deb_prerm", "/tmp/gitrun-deb-prerm"),
+            ("apk_post_upgrade", "/tmp/gitrun-apk-post-upgrade"),
+            ("apk_pre_remove", "/tmp/gitrun-apk-pre-remove"),
+            ("xbps_install", "/tmp/gitrun-xbps-install"),
+            ("xbps_remove", "/tmp/gitrun-xbps-remove"),
+        ):
+            self.copy(self.directory / name, destination)
+        self.exec_root(
+            "chmod 0755 /usr/bin/gitrun /usr/libexec/gitrun/gitrun-service "
+            "&& ln -s /usr/bin/gitrun /usr/local/bin/gitrun "
+            "&& groupadd -f gitrun-control "
+            "&& (id gitrun-ci >/dev/null 2>&1 || "
+            "useradd -M -s /bin/sh -G gitrun-control gitrun-ci) "
+            "&& (id gitrun-outsider >/dev/null 2>&1 || "
+            "useradd -M -s /bin/sh gitrun-outsider) "
+            "&& printf 'GITRUN_REPOSITORIES=Vider06/GitRun\\n' "
+            ">/etc/gitrun/gitrun.env "
+            "&& chmod 0600 /etc/gitrun/gitrun.env "
+            "&& chmod 0750 /var/log/gitrun"
+        )
+
+        if self.manager == "systemd":
+            self.copy(
+                self.directory / "systemd_unit",
+                "/etc/systemd/system/gitrun-control.service",
+            )
+            self.exec_root(
+                "chmod 0644 /etc/systemd/system/gitrun-control.service "
+                "&& systemctl daemon-reload"
+            )
+        elif self.manager == "openrc":
+            self.copy(
+                self.directory / "openrc_service", "/etc/init.d/gitrun-control"
+            )
+            self.exec_root("chmod 0755 /etc/init.d/gitrun-control")
+        else:
+            self.exec_root("mkdir -p /etc/sv/gitrun-control/log /var/service")
+            self.copy(
+                self.directory / "runit_run", "/etc/sv/gitrun-control/run"
+            )
+            self.copy(
+                self.directory / "runit_log", "/etc/sv/gitrun-control/log/run"
+            )
+            self.exec_root(
+                "chmod 0755 /etc/sv/gitrun-control/run "
+                "/etc/sv/gitrun-control/log/run"
+            )
+
+    def start_service(self) -> None:
+        if self.manager == "systemd":
+            self.exec_root("systemctl enable --now gitrun-control.service")
+        elif self.manager == "openrc":
+            self.exec_root(
+                "rc-update add gitrun-control default "
+                "&& rc-service gitrun-control start"
+            )
+        else:
+            self.exec_root(
+                "ln -sfn /etc/sv/gitrun-control /var/service/gitrun-control "
+                "&& sv up /var/service/gitrun-control"
+            )
+
+    def stop_service(self) -> None:
+        if self.manager == "systemd":
+            self.exec_root(
+                "systemctl stop gitrun-control.service", check=False
+            )
+        elif self.manager == "openrc":
+            self.exec_root("rc-service gitrun-control stop", check=False)
+        else:
+            self.exec_root(
+                "sv down /var/service/gitrun-control", check=False
+            )
+
+    def service_is_active(self) -> bool:
+        if self.manager == "systemd":
+            command = "systemctl is-active --quiet gitrun-control.service"
+        elif self.manager == "openrc":
+            command = "rc-service gitrun-control status"
+        else:
+            command = "sv status /var/service/gitrun-control"
+        return self.exec_root(command, check=False).returncode == 0
+
+    def assert_active(self, expected: bool) -> None:
+        actual = self.service_is_active()
+        if actual != expected:
+            state = "active" if expected else "inactive"
+            raise RuntimeError(
+                f"{self.manager}: native service manager did not report {state}"
+            )
+
+    def wait_for_socket(self, present: bool = True) -> None:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            exists = self.exec_root(
+                f"test {'-S' if present else '! -e'} {SOCKET}",
+                check=False,
+            ).returncode == 0
+            if exists == present:
+                return
+            time.sleep(1)
+        state = "ready" if present else "absent"
+        raise RuntimeError(
+            f"{self.manager}: Control Manager socket did not become {state}"
+        )
+
+    def probe(self) -> None:
+        allowed = self.exec_root(
+            "runuser -u gitrun-ci -- python3 -c " + shell_quote(IPC_PROBE),
+            capture=True,
+            timeout=20,
+        )
+        if "IPC_OK" not in allowed.stdout:
+            raise RuntimeError("authorized group member could not use IPC")
+        denied = self.exec_root(
+            "runuser -u gitrun-outsider -- python3 -c " + shell_quote(IPC_DENY),
+            capture=True,
+            timeout=20,
+        )
+        if "DENIED" not in denied.stdout:
+            raise RuntimeError("socket permissions allowed an unauthorized user")
+
+        for label, script, marker in (
+            ("malformed", IPC_MALFORMED, "MALFORMED_REJECTED"),
+            ("unsupported", IPC_UNSUPPORTED, "UNSUPPORTED_REJECTED"),
+            ("oversized", IPC_OVERSIZED, "OVERSIZED_REJECTED"),
+        ):
+            result = self.exec_root(
+                "runuser -u gitrun-ci -- python3 -c " + shell_quote(script),
+                capture=True,
+                timeout=25,
+            )
+            if marker not in result.stdout:
+                raise RuntimeError(f"Control Manager did not reject {label} IPC")
+        print(f"{self.manager}: IPC authorization and protocol checks PASS")
+
+    def reboot(self) -> None:
+        self.docker("restart", "--time", "30", self.container, timeout=180)
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            result = self.exec_root(
+                "ps -p 1 -o comm=", check=False, capture=True
+            )
+            if result.returncode == 0 and self.init_name in result.stdout.lower():
+                break
+            time.sleep(2)
+        else:
+            raise RuntimeError(f"{self.manager}: init did not return after reboot")
+        self.wait_for_socket()
+        self.assert_active(True)
+        self.probe()
+        print(f"{self.manager}: reboot persistence PASS")
+
+    def restart(self) -> None:
+        self.stop_service()
+        self.wait_for_socket(False)
+        self.assert_active(False)
+        self.start_service()
+        self.wait_for_socket()
+        self.assert_active(True)
+        self.probe()
+        print(f"{self.manager}: stop/start/restart PASS")
+
+    def crash_recovery(self) -> None:
+        self.exec_root("pkill -KILL -x gitrun", check=False)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if self.exec_root(
+                f"test -S {SOCKET}", check=False
+            ).returncode == 0:
+                try:
+                    self.assert_active(True)
+                    self.probe()
+                    print(
+                        f"{self.manager}: supervised process crash recovery PASS"
+                    )
+                    return
+                except (RuntimeError, subprocess.CalledProcessError):
+                    pass
+            time.sleep(2)
+        raise RuntimeError(
+            f"{self.manager}: service manager did not recover the Control Manager"
+        )
+
+    def replace_binary_and_definition(self) -> None:
+        self.copy(self.directory / "binary", "/usr/bin/.gitrun-next")
+        self.exec_root(
+            "chmod 0755 /usr/bin/.gitrun-next "
+            "&& mv -f /usr/bin/.gitrun-next /usr/bin/gitrun"
+        )
+        if self.manager == "systemd":
+            self.copy(
+                self.directory / "systemd_unit",
+                "/etc/systemd/system/gitrun-control.service",
+            )
+        elif self.manager == "openrc":
+            self.copy(
+                self.directory / "openrc_service", "/etc/init.d/gitrun-control"
+            )
+        else:
+            self.copy(
+                self.directory / "runit_run", "/etc/sv/gitrun-control/run"
+            )
+            self.copy(
+                self.directory / "runit_log", "/etc/sv/gitrun-control/log/run"
+            )
+
+    def run_upgrade_hook(self) -> None:
+        if self.manager == "systemd":
+            self.exec_root("sh /tmp/gitrun-deb-postinst configure")
+        elif self.manager == "openrc":
+            self.exec_root("sh /tmp/gitrun-apk-post-upgrade")
+        else:
+            self.exec_root("ACTION=post UPDATE=yes sh /tmp/gitrun-xbps-install")
+
+    def active_upgrade(self) -> None:
+        self.replace_binary_and_definition()
+        self.run_upgrade_hook()
+        self.wait_for_socket()
+        self.assert_active(True)
+        self.probe()
+        print(f"{self.manager}: active-state package upgrade hook PASS")
+
+    def disable_service(self) -> None:
+        self.stop_service()
+        if self.manager == "systemd":
+            self.exec_root("systemctl disable gitrun-control.service")
+            result = self.exec_root(
+                "systemctl is-enabled gitrun-control.service",
+                check=False,
+                capture=True,
+            )
+            if result.returncode == 0 or result.stdout.strip() != "disabled":
+                raise RuntimeError("systemd service was not disabled")
+        elif self.manager == "openrc":
+            self.exec_root("rc-update del gitrun-control default", check=False)
+            result = self.exec_root(
+                "rc-update show default | grep -F gitrun-control",
+                check=False,
+            )
+            if result.returncode == 0:
+                raise RuntimeError("OpenRC service remained in the default runlevel")
+        else:
+            self.exec_root("rm -f /var/service/gitrun-control")
+            if self.exec_root(
+                "test -L /var/service/gitrun-control", check=False
+            ).returncode == 0:
+                raise RuntimeError("runit supervision link remained enabled")
+
+    def disabled_upgrade(self) -> None:
+        self.disable_service()
+        self.replace_binary_and_definition()
+        self.run_upgrade_hook()
+        self.wait_for_socket(False)
+        self.assert_active(False)
+        print(f"{self.manager}: disabled-state package upgrade preservation PASS")
+
+    def run_remove_hook(self) -> None:
+        if self.manager == "systemd":
+            self.exec_root("sh /tmp/gitrun-deb-prerm remove")
+        elif self.manager == "openrc":
+            self.exec_root("sh /tmp/gitrun-apk-pre-remove")
+        else:
+            self.exec_root("ACTION=pre UPDATE=no sh /tmp/gitrun-xbps-remove")
+
+    def uninstall(self) -> None:
+        self.run_remove_hook()
+        self.wait_for_socket(False)
+        self.assert_active(False)
+        if self.manager == "systemd":
+            self.exec_root(
+                "rm -f /etc/systemd/system/gitrun-control.service "
+                "&& systemctl daemon-reload"
+            )
+        elif self.manager == "openrc":
+            self.exec_root("rm -f /etc/init.d/gitrun-control")
+        else:
+            self.exec_root("rm -rf /etc/sv/gitrun-control")
+        self.exec_root(
+            "userdel gitrun-ci 2>/dev/null || true; "
+            "userdel gitrun-outsider 2>/dev/null || true; "
+            "groupdel gitrun-control 2>/dev/null || true; "
+            "rm -f /usr/bin/gitrun /usr/local/bin/gitrun "
+            "/usr/libexec/gitrun/gitrun-service /etc/gitrun/gitrun.env; "
+            "rm -rf /var/log/gitrun /run/gitrun-control; "
+            "rmdir /usr/libexec/gitrun /etc/gitrun 2>/dev/null || true"
+        )
+        remaining = (
+            "/usr/bin/gitrun",
+            "/usr/local/bin/gitrun",
+            "/usr/libexec/gitrun/gitrun-service",
+            "/etc/gitrun/gitrun.env",
+            "/etc/systemd/system/gitrun-control.service",
+            "/etc/init.d/gitrun-control",
+            "/etc/sv/gitrun-control/run",
+            "/var/service/gitrun-control",
+        )
+        for path in remaining:
+            result = self.exec_root(
+                f"test -e {path} || test -L {path}", check=False
+            )
+            if result.returncode == 0:
+                raise RuntimeError(f"uninstall left managed resource {path}")
+        for account in ("gitrun-ci", "gitrun-outsider", "gitrun-control"):
+            if self.exec_root(
+                f"getent passwd {account} || getent group {account}",
+                check=False,
+            ).returncode == 0:
+                raise RuntimeError(f"uninstall left test account {account}")
+        print(f"{self.manager}: package removal and cleanup hooks PASS")
+
+    def close(self) -> None:
+        self.docker("rm", "-f", self.container, check=False)
+        self.temporary.cleanup()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", type=Path, required=True)
+    binary = parser.parse_args().binary.resolve()
+    if sys.platform != "linux":
+        raise SystemExit("Linux host required")
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise SystemExit(f"missing executable {binary}")
+    docker = shutil.which("docker")
+    if docker is None or run(
+        [docker, "info"], timeout=30, check=False, capture=True
+    ).returncode:
+        raise SystemExit(
+            "Docker daemon required; simulated service managers are forbidden"
+        )
+
+    failures = []
+    for manager in ("systemd", "openrc", "runit"):
+        case = ServiceManagerCase(manager, binary)
+        try:
+            print(f"=== {manager}: real PID-1 integration ===", flush=True)
+            case.start_container()
+            case.install_fixture()
+            case.assert_active(False)
+            case.wait_for_socket(False)
+            case.start_service()
+            case.wait_for_socket()
+            case.assert_active(True)
+            case.probe()
+            case.reboot()
+            case.restart()
+            case.crash_recovery()
+            case.active_upgrade()
+            case.disabled_upgrade()
+            case.uninstall()
+        except Exception as error:
+            failures.append(f"{manager}: {error}")
+            print(f"::error::{manager}: {error}", file=sys.stderr)
+            logs = case.docker(
+                "logs", case.container, check=False, capture=True
+            ).stdout
+            if logs:
+                print(logs[-12000:], file=sys.stderr)
+        finally:
+            case.close()
+
+    if failures:
+        raise SystemExit("\n".join(failures))
+    print("Native service-manager runtime E2E: PASS")
+
+
+if __name__ == "__main__":
+    main()

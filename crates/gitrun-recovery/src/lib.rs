@@ -475,6 +475,14 @@ fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn find_trusted_pkexec() -> Option<PathBuf> {
+    let path = PathBuf::from("/usr/bin/pkexec");
+    is_trusted_root_executable(&path)
+        .then(|| fs::canonicalize(path).ok())
+        .flatten()
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn configured_config_file() -> Option<PathBuf> {
     std::env::var("GITRUN_CONFIG_FILE")
         .ok()
@@ -651,12 +659,10 @@ pub fn repair_service_unit() -> Result<(), String> {
         Path::new("/usr")
     });
     for directory in trusted_directories {
-        gitrun_setup::validate_system_state_directory(directory).map_err(|error| {
-            format!(
-                "service definition directory {} is not trusted: {error}",
-                directory.display()
-            )
-        })?;
+        // Do not expose trusted system paths or filesystem metadata in
+        // CLI/UI logs. The caller only needs to know that validation failed.
+        gitrun_setup::validate_system_state_directory(directory)
+            .map_err(|_| "service definition directory failed trust validation".to_owned())?;
     }
 
     // Migrate only the explicit runtime/configuration paths; never recursively

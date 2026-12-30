@@ -575,9 +575,9 @@ fn schedule_maintenance_task(task: &str) -> Result<Value, String> {
 
     match manager {
         gitrun_platform::ServiceManager::Systemd => {
-            let systemctl = gitrun_platform::trusted_service_manager_binary(manager)
+            let manager_command = gitrun_platform::trusted_service_manager_binary(manager)
                 .ok_or("trusted systemctl executable was not found")?;
-            let active = Command::new(systemctl)
+            let active = Command::new(manager_command)
                 .args(["is-active", "--quiet", "gitrun-control-maintenance.service"])
                 .status()
                 .map_err(|error| format!("unable to inspect maintenance task state: {error}"))?;
@@ -589,9 +589,9 @@ fn schedule_maintenance_task(task: &str) -> Result<Value, String> {
 
             // reset-failed clears a previous failed transient unit; it does not
             // change any installed service or retry an earlier command.
-            let systemctl = gitrun_platform::trusted_service_manager_binary(manager)
+            let manager_command = gitrun_platform::trusted_service_manager_binary(manager)
                 .ok_or("trusted systemctl executable was not found")?;
-            let _ = Command::new(systemctl)
+            let _ = Command::new(manager_command)
                 .args(["reset-failed", "gitrun-control-maintenance.service"])
                 .status();
 

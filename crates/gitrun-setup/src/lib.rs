@@ -2794,11 +2794,9 @@ pub fn ensure_control_manager_service_with_binary(
     desktop_uid: Option<u32>,
     binary_path: &Path,
 ) -> Result<(), SetupError> {
-    if gitrun_platform::detect_service_manager() != Some(gitrun_platform::ServiceManager::Systemd) {
-        // OpenRC and runit use the Dashboard's explicit pkexec fallback; the
-        // systemd-only Control Manager socket/service is intentionally absent.
-        return Ok(());
-    }
+    let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
+        SetupError::Command("no supported active service manager was detected".into())
+    })?;
     if !cfg!(target_os = "linux") || !supported_linux_architecture() {
         return Err(SetupError::UnsupportedPlatform);
     }
@@ -2831,42 +2829,61 @@ pub fn ensure_control_manager_service_with_binary(
         secure_system_config_file(config_path, None)?;
     }
 
-    let service_dir = Path::new("/etc/systemd/system");
-    fs::create_dir_all(service_dir)?;
-    let scheduler_template = if Path::new("/usr/local/bin/gitrun-recovery").is_file() {
-        resources::SYSTEMD_SERVICE
-    } else {
-        resources::SYSTEMD_SERVICE_DIRECT
-    };
-    let scheduler_service = systemd_unit_for_binary(scheduler_template, binary_path)?;
-    let gsr_service = systemd_unit_for_binary(resources::SYSTEMD_GSR_SERVICE, binary_path)?;
-    let control_service =
-        systemd_unit_for_binary(resources::SYSTEMD_CONTROL_MANAGER_SERVICE, binary_path)?;
-    write_resource(
-        &service_dir.join("gitrun.service"),
-        &scheduler_service,
-        0o644,
-    )?;
-    write_resource(&service_dir.join("gitrun-gsr.service"), &gsr_service, 0o644)?;
-    write_resource(
-        &service_dir.join("gitrun-control.service"),
-        &control_service,
-        0o644,
-    )?;
-    let systemctl = gitrun_platform::trusted_service_manager_binary(
-        gitrun_platform::ServiceManager::Systemd,
-    )
-    .ok_or_else(|| SetupError::Command("trusted systemctl executable was not found".into()))?;
-    run_command(Command::new(&systemctl).args(["daemon-reload"]))?;
-
-    for service in [
-        "gitrun-control.service",
-        "gitrun.service",
-        "gitrun-gsr.service",
-    ] {
-        run_command(Command::new(&systemctl).args(["enable", service]))?;
-        run_command(Command::new(&systemctl).args(["restart", service]))?;
-        run_command(Command::new(&systemctl).args(["is-active", "--quiet", service]))?;
+    match manager {
+        gitrun_platform::ServiceManager::Systemd => {
+            let service_dir = Path::new("/etc/systemd/system");
+            fs::create_dir_all(service_dir)?;
+            let scheduler_template = if Path::new("/usr/local/bin/gitrun-recovery").is_file() {
+                resources::SYSTEMD_SERVICE
+            } else {
+                resources::SYSTEMD_SERVICE_DIRECT
+            };
+            let scheduler_service = systemd_unit_for_binary(scheduler_template, binary_path)?;
+            let gsr_service = systemd_unit_for_binary(resources::SYSTEMD_GSR_SERVICE, binary_path)?;
+            let control_service =
+                systemd_unit_for_binary(resources::SYSTEMD_CONTROL_MANAGER_SERVICE, binary_path)?;
+            write_resource(&service_dir.join("gitrun.service"), &scheduler_service, 0o644)?;
+            write_resource(&service_dir.join("gitrun-gsr.service"), &gsr_service, 0o644)?;
+            write_resource(&service_dir.join("gitrun-control.service"), &control_service, 0o644)?;
+            let systemctl = gitrun_platform::trusted_service_manager_binary(manager)
+                .ok_or_else(|| SetupError::Command("trusted systemctl executable was not found".into()))?;
+            run_command(Command::new(&systemctl).args(["daemon-reload"]))?;
+            for service in ["gitrun-control.service", "gitrun.service", "gitrun-gsr.service"] {
+                run_command(Command::new(&systemctl).args(["enable", service]))?;
+                run_command(Command::new(&systemctl).args(["restart", service]))?;
+                run_command(Command::new(&systemctl).args(["is-active", "--quiet", service]))?;
+            }
+        }
+        gitrun_platform::ServiceManager::OpenRc => {
+            let wrapper = gitrun_service_environment_wrapper(true);
+            write_resource(Path::new("/usr/libexec/gitrun/gitrun-service"), &wrapper, 0o755)?;
+            write_resource(
+                Path::new("/etc/init.d/gitrun-control"),
+                resources::OPENRC_GITRUN_CONTROL,
+                0o755,
+            )?;
+            run_command(Command::new("/sbin/rc-update").args(["add", "gitrun-control", "default"]))?;
+            let rc_service = gitrun_platform::trusted_service_manager_binary(manager)
+                .ok_or_else(|| SetupError::Command("trusted rc-service executable was not found".into()))?;
+            run_command(Command::new(&rc_service).args(["gitrun-control", "restart"]))?;
+            run_command(Command::new(&rc_service).args(["gitrun-control", "status"]))?;
+        }
+        gitrun_platform::ServiceManager::Runit => {
+            let wrapper = gitrun_service_environment_wrapper(true);
+            write_resource(Path::new("/usr/libexec/gitrun/gitrun-service"), &wrapper, 0o755)?;
+            let root = Path::new("/etc/sv/gitrun-control");
+            write_resource(&root.join("run"), resources::RUNIT_GITRUN_CONTROL_RUN, 0o755)?;
+            write_resource(
+                &root.join("log/run"),
+                resources::RUNIT_GITRUN_CONTROL_LOG_RUN,
+                0o755,
+            )?;
+            ensure_runit_service_link("gitrun-control")?;
+            let sv = gitrun_platform::trusted_service_manager_binary(manager)
+                .ok_or_else(|| SetupError::Command("trusted sv executable was not found".into()))?;
+            run_command(Command::new(&sv).args(["up", "/var/service/gitrun-control"]))?;
+            run_command(Command::new(&sv).args(["status", "/var/service/gitrun-control"]))?;
+        }
     }
     Ok(())
 }

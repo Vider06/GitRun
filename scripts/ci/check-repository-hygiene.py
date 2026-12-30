@@ -223,24 +223,60 @@ def run_checks() -> int:
                 "large file",
             )
 
-    for item in git("ls-files", "-s", "--", "*.sh").splitlines():
-        metadata, _, path = item.partition("\t")
-        mode = metadata.split()[0] if metadata else ""
-        try:
-            first_two = (ROOT / path).read_bytes()[:2]
-        except OSError:
-            first_two = b""
-        if mode != "100755":
+    # Executable mode is an explicit repository contract. Do not mark every
+    # shell/Python source file executable: only paths listed here are invoked
+    # directly by users, service managers, package hooks, or CI.
+    executable_manifest = ROOT / "scripts/ci/executable-files.txt"
+    try:
+        executable_paths = [
+            line.strip()
+            for line in executable_manifest.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+    except OSError as error:
+        annotate(
+            "error",
+            f"cannot read executable-mode manifest: {error}",
+            "scripts/ci/executable-files.txt",
+            1,
+            "executable-mode manifest",
+        )
+        executable_paths = []
+        failures += 1
+
+    if len(executable_paths) != len(set(executable_paths)):
+        annotate(
+            "error",
+            "executable-mode manifest contains duplicate paths",
+            "scripts/ci/executable-files.txt",
+            1,
+            "duplicate executable path",
+        )
+        failures += 1
+
+    for path in executable_paths:
+        entry = ROOT / path
+        tracked = git("ls-files", "--error-unmatch", "--", path, check=False).strip()
+        if tracked != path or not entry.is_file() or entry.is_symlink():
             annotate(
-                "warning",
-                "shell script is not executable in git (git update-index --chmod=+x)",
+                "error",
+                "manifest entry must be a tracked regular file",
                 path,
                 1,
-                "script not executable",
+                "invalid executable-mode entry",
             )
-        if first_two != b"#!":
+            failures += 1
+            continue
+        index_entry = git("ls-files", "-s", "--", path).strip()
+        metadata = index_entry.partition("\t")[0]
+        mode = metadata.split()[0] if metadata else ""
+        if mode != "100755" or not os.access(entry, os.X_OK):
             annotate(
-                "warning", "shell script has no #! line", path, 1, "missing shebang"
+                "warning",
+                "required executable is missing mode 100755; the formatting workflow restores it before pushing",
+                path,
+                1,
+                "required executable mode",
             )
 
     link_re = re.compile(r"\]\(([^)\s]+)\)")

@@ -633,9 +633,9 @@ fn stop_gitrun_services() -> Result<(), SetupError> {
     match manager {
         gitrun_platform::ServiceManager::Systemd => {
             for unit in [
-                "gitrun-control.service",
                 "gitrun-gsr.service",
                 "gitrun.service",
+                "gitrun-control.service",
             ] {
                 let _ = Command::new(&program)
                     .args(["disable", "--now", unit])
@@ -643,7 +643,7 @@ fn stop_gitrun_services() -> Result<(), SetupError> {
             }
         }
         gitrun_platform::ServiceManager::OpenRc => {
-            for service in ["gitrun-control", "gitrun-gsr", "gitrun"] {
+            for service in ["gitrun-gsr", "gitrun", "gitrun-control"] {
                 let _ = Command::new(&program).args([service, "stop"]).status();
                 let _ = Command::new("/sbin/rc-update")
                     .args(["del", service, "default"])

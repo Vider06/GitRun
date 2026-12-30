@@ -598,7 +598,7 @@ pub fn service_unit_is_valid() -> bool {
 
 #[cfg(not(any(kani, verus)))]
 fn trusted_systemd_unit_matches(path: &str, expected: &str) -> bool {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let path = Path::new(path);
     let Ok(metadata) = fs::symlink_metadata(path) else {

@@ -749,7 +749,6 @@ fn managed_disk_directory() -> Result<PathBuf> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn managed_disk_file_stem#[cfg(not(any(kani, verus)))]
 fn managed_disk_file_stem(config: &VmConfig) -> String {
     let safe_name = config
         .name

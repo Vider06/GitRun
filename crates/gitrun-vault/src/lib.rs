@@ -1711,7 +1711,7 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         let _ = fs::remove_dir_all(&dir);
     }
-    
+
     struct ReentrantVaultEventSink {
         dir: PathBuf,
         sender: std::sync::mpsc::Sender<bool>,
@@ -1813,8 +1813,6 @@ mod verus_verification {
         {
         }
     }
-
-
 }
 
 #[cfg(kani)]

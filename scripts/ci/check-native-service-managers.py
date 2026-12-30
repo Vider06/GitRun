@@ -272,10 +272,21 @@ def main() -> int:
             fail(f"gitrun-setup: missing {manager} Control Manager setup branch", errors)
 
     stop_block = setup.split("fn stop_gitrun_services", 1)
-    if len(stop_block) != 2 or '"gitrun-control"' not in stop_block[1].split("fn cleanup_uninstall_resources", 1)[0]:
+    stop_body = (
+        stop_block[1].split("fn cleanup_uninstall_resources", 1)[0]
+        if len(stop_block) == 2
+        else ""
+    )
+    if '"gitrun-control"' not in stop_body:
         fail("gitrun-setup: Control Manager is missing from native service shutdown", errors)
+
     start_block = setup.split("fn start_gitrun_services", 1)
-    if len(start_block) != 2 or '"gitrun-control"' not in start_block[1].split("const RUNNER_BUILD_FINGERPRINT_LABEL", 1)[0]:
+    start_body = (
+        start_block[1].split("const RUNNER_BUILD_FINGERPRINT_LABEL", 1)[0]
+        if len(start_block) == 2
+        else ""
+    )
+    if '"gitrun-control"' not in start_body:
         fail("gitrun-setup: Control Manager is missing from native service startup", errors)
 
     cli = read("crates/gitrun-cli/src/main.rs", errors)
@@ -287,7 +298,12 @@ def main() -> int:
         if marker not in cli:
             fail(f"gitrun-cli doctor: missing shared Control Manager check {marker!r}", errors)
     cleanup_block = setup.split("fn cleanup_residual_paths", 1)
-    if len(cleanup_block) != 2 or '"/etc/init.d/gitrun-control"' not in cleanup_block[1].split("fn cleanup_user_application_data", 1)[0]:
+    cleanup_body = (
+        cleanup_block[1].split("fn cleanup_user_application_data", 1)[0]
+        if len(cleanup_block) == 2
+        else ""
+    )
+    if '"/etc/init.d/gitrun-control"' not in cleanup_body:
         fail("gitrun-setup: Control Manager OpenRC definition is missing from uninstall cleanup", errors)
 
     for marker in (

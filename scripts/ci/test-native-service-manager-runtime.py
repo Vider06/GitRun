@@ -15,8 +15,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SOCKET = "/run/gitrun-control/manager.sock"
-SERVICE = "gitrun-control"
-
 IMAGES = {
     "systemd": (
         "ubuntu:24.04",
@@ -238,6 +236,8 @@ class ServiceManagerCase:
         )
 
     def stage_resources(self) -> None:
+        # Runner registration is intentionally excluded: it requires live GitHub credentials.
+        # This suite exercises native service supervision and package lifecycle hooks.
         resources = {
             "binary": self.binary,
             "launcher": ROOT / "packaging/gitrun-service",

@@ -749,31 +749,8 @@ fn package_abi(target: &str) -> String {
 fn service_snapshot() -> Vec<UpdateServiceStatus> {
     let (scheduler_installed, scheduler_active, _) = service_status(ManagedService::Scheduler);
     let manager = gitrun_platform::detect_service_manager();
-    let (control_installed, control_active) = if manager == Some(ServiceManager::Systemd) {
-        let installed = [
-            "/etc/systemd/system/gitrun-control.service",
-            "/usr/lib/systemd/system/gitrun-control.service",
-            "/lib/systemd/system/gitrun-control.service",
-        ]
-        .iter()
-        .any(|path| Path::new(path).is_file());
-        let active = installed
-            && gitrun_platform::trusted_service_manager_binary(ServiceManager::Systemd)
-                .is_some_and(|program| {
-                    command_success_with_timeout(
-                        &program,
-                        &[
-                            "is-active".into(),
-                            "--quiet".into(),
-                            "gitrun-control.service".into(),
-                        ],
-                        std::time::Duration::from_secs(3),
-                    )
-                });
-        (installed, active)
-    } else {
-        (false, false)
-    };
+    let (control_installed, control_active, _) =
+        service_status(ManagedService::ControlManager);
     vec![
         UpdateServiceStatus {
             name: "Scheduler".into(),
@@ -892,15 +869,14 @@ fn control_manager_enabled() -> bool {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::FileTypeExt;
-        gitrun_platform::detect_service_manager() == Some(ServiceManager::Systemd)
-            && Path::new("/etc/gitrun/gitrun.env").is_file()
-            && [
-                "/etc/systemd/system/gitrun-control.service",
-                "/usr/lib/systemd/system/gitrun-control.service",
-                "/lib/systemd/system/gitrun-control.service",
-            ]
-            .iter()
-            .any(|path| Path::new(path).is_file())
+        let Some(manager) = gitrun_platform::detect_service_manager() else {
+            return false;
+        };
+        Path::new("/etc/gitrun/gitrun.env").is_file()
+            && gitrun_platform::service_is_installed(
+                manager,
+                ManagedService::ControlManager,
+            )
             && std::fs::symlink_metadata(CONTROL_MANAGER_SOCKET)
                 .is_ok_and(|metadata| metadata.file_type().is_socket())
     }

@@ -936,7 +936,6 @@ fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(kani, verus)))]
-#[cfg(not(any(kani, verus)))]
 fn managed_disk_manifest_path(disk: &Path) -> PathBuf {
     let mut name = disk.as_os_str().to_os_string();
     name.push(".gitrun.json");
@@ -1100,7 +1099,6 @@ fn ensure_base_disk(config: &VmConfig) -> Result<PathBuf> {
     canonical_base_disk_image(config)
 }
 
-#[cfg(not(any(kani, verus)))]
 #[cfg(not(any(kani, verus)))]
 struct ManagedDiskCloneLock {
     #[cfg(unix)]
@@ -1295,7 +1293,6 @@ fn create_virtualbox_disk_clone(config: &VmConfig) -> Result<(PathBuf, bool)> {
     Ok((clone, true))
 }
 
-#[cfg(not(any(kani, verus)))]
 #[cfg(not(any(kani, verus)))]
 fn cleanup_created_disk(path: &Path, created: bool) {
     if !created {

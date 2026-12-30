@@ -582,7 +582,9 @@ fn schedule_maintenance_task(task: &str) -> Result<Value, String> {
                 .status()
                 .map_err(|error| format!("unable to inspect maintenance task state: {error}"))?;
             if active.success() {
-                return Err("another GitRun Control Manager maintenance task is already running".into());
+                return Err(
+                    "another GitRun Control Manager maintenance task is already running".into(),
+                );
             }
 
             // reset-failed clears a previous failed transient unit; it does not
@@ -687,7 +689,9 @@ fn schedule_detached_maintenance_task(
     if unsafe { libc::flock(lock_fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let error = io::Error::last_os_error();
         if error.kind() == io::ErrorKind::WouldBlock {
-            return Err("another GitRun Control Manager maintenance task is already running".into());
+            return Err(
+                "another GitRun Control Manager maintenance task is already running".into(),
+            );
         }
         return Err(format!("cannot acquire maintenance lock: {error}"));
     }

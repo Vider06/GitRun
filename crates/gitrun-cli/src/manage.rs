@@ -2930,7 +2930,9 @@ fn delete_vm(terminal: &mut ManagementTerminal) -> Result<Value, String> {
 fn service_action(terminal: &mut ManagementTerminal, action: &str) -> Result<Value, String> {
     let prompt_text = match action {
         "stop" => Some("Stop the GitRun service? Active workloads may be interrupted. [y/N]"),
-        "restart" => Some("Restart the GitRun scheduler? Active workloads may be interrupted. [y/N]"),
+        "restart" => {
+            Some("Restart the GitRun scheduler? Active workloads may be interrupted. [y/N]")
+        }
         _ => None,
     };
     if let Some(prompt_text) = prompt_text {

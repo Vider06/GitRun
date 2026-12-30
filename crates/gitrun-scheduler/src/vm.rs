@@ -925,7 +925,7 @@ fn ensure_clone_path_safe_for_base(
     Ok(())
 }
 
-#[cfg(not(any(kani, verus)))]
+#[cfg(all(test, not(any(kani, verus))))]
 fn ensure_clone_path_safe(config: &VmConfig, clone: &Path) -> Result<()> {
     let base_canonical = canonical_base_disk_image(config)?;
     ensure_clone_path_safe_for_base(config, clone, &base_canonical)
@@ -1038,7 +1038,7 @@ fn verify_managed_disk_identity_for_base(
     Ok(())
 }
 
-#[cfg(not(any(kani, verus)))]
+#[cfg(all(test, not(any(kani, verus))))]
 fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
     let resolved_base_image = canonical_base_disk_image(config)?;
     verify_managed_disk_identity_for_base(config, disk, &resolved_base_image)
@@ -1082,7 +1082,7 @@ fn write_managed_disk_identity_for_base(
     Ok(())
 }
 
-#[cfg(not(any(kani, verus)))]
+#[cfg(all(test, not(any(kani, verus))))]
 fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
     let resolved_base_image = canonical_base_disk_image(config)?;
     write_managed_disk_identity_for_base(config, disk, &resolved_base_image)

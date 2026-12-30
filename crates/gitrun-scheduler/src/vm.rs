@@ -1038,11 +1038,6 @@ fn verify_managed_disk_identity_for_base(
     Ok(())
 }
 
-#[cfg(all(test, not(any(kani, verus))))]
-fn verify_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
-    let resolved_base_image = canonical_base_disk_image(config)?;
-    verify_managed_disk_identity_for_base(config, disk, &resolved_base_image)
-}
 
 #[cfg(not(any(kani, verus)))]
 fn write_managed_disk_identity_for_base(
@@ -1082,11 +1077,6 @@ fn write_managed_disk_identity_for_base(
     Ok(())
 }
 
-#[cfg(all(test, not(any(kani, verus))))]
-fn write_managed_disk_identity(config: &VmConfig, disk: &Path) -> Result<()> {
-    let resolved_base_image = canonical_base_disk_image(config)?;
-    write_managed_disk_identity_for_base(config, disk, &resolved_base_image)
-}
 
 #[cfg(not(any(kani, verus)))]
 fn ensure_base_disk(config: &VmConfig) -> Result<PathBuf> {

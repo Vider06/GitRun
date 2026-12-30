@@ -191,7 +191,8 @@ impl Reply {
 /// persistent service instead of invoking the privileged CLI fallback.
 #[cfg(not(any(kani, verus)))]
 pub fn enabled() -> bool {
-    if !cfg!(target_os = "linux") || !Path::new("/etc/gitrun/gitrun.env").is_file()
+    if !cfg!(target_os = "linux")
+        || !Path::new("/etc/gitrun/gitrun.env").is_file()
         || super::trusted_system_cli_path().is_none()
     {
         return false;
@@ -207,10 +208,9 @@ pub fn enabled() -> bool {
             "/lib/systemd/system/gitrun-control.service",
         ],
         gitrun_platform::ServiceManager::OpenRc => &["/etc/init.d/gitrun-control"],
-        gitrun_platform::ServiceManager::Runit => &[
-            "/etc/sv/gitrun-control/run",
-            "/var/service/gitrun-control",
-        ],
+        gitrun_platform::ServiceManager::Runit => {
+            &["/etc/sv/gitrun-control/run", "/var/service/gitrun-control"]
+        }
     };
     definitions.iter().any(|path| Path::new(path).exists())
 }

@@ -258,11 +258,16 @@ def main() -> int:
         "resources::RUNIT_GITRUN_CONTROL_RUN",
     ):
         if marker not in setup:
-            fail(f"gitrun-setup: missing Control Manager lifecycle marker {marker!r}", errors)
+            fail(
+                f"gitrun-setup: missing Control Manager lifecycle marker {marker!r}",
+                errors,
+            )
 
     for manager in ("OpenRc", "Runit"):
         if f"ServiceManager::{manager} =>" not in setup:
-            fail(f"gitrun-setup: missing {manager} Control Manager setup branch", errors)
+            fail(
+                f"gitrun-setup: missing {manager} Control Manager setup branch", errors
+            )
 
     launcher = read("packaging/gitrun-service", errors)
     if 'exec "$executable" "$@"' not in launcher:

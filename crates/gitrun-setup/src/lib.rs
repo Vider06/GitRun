@@ -2745,7 +2745,10 @@ fn write_resource(path: &Path, content: &str, mode: u32) -> Result<(), SetupErro
 #[cfg(not(any(kani, verus)))]
 fn ensure_control_manager_group() -> Result<(), SetupError> {
     let groups = fs::read_to_string("/etc/group")?;
-    if groups.lines().any(|line| line.split(':').next() == Some("gitrun-control")) {
+    if groups
+        .lines()
+        .any(|line| line.split(':').next() == Some("gitrun-control"))
+    {
         return Ok(());
     }
 
@@ -2762,15 +2765,25 @@ fn ensure_control_manager_group() -> Result<(), SetupError> {
     {
         run_command(Command::new(groupadd).args(["--system", "gitrun-control"]))?;
     } else {
-        let addgroup = ["/usr/sbin/addgroup", "/usr/bin/addgroup", "/sbin/addgroup", "/bin/addgroup"]
-            .into_iter()
-            .find(|path| Path::new(path).is_file())
-            .ok_or_else(|| SetupError::Command("no supported group-management utility was found".into()))?;
+        let addgroup = [
+            "/usr/sbin/addgroup",
+            "/usr/bin/addgroup",
+            "/sbin/addgroup",
+            "/bin/addgroup",
+        ]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .ok_or_else(|| {
+            SetupError::Command("no supported group-management utility was found".into())
+        })?;
         run_command(Command::new(addgroup).args(["-S", "gitrun-control"]))?;
     }
 
     let groups = fs::read_to_string("/etc/group")?;
-    if !groups.lines().any(|line| line.split(':').next() == Some("gitrun-control")) {
+    if !groups
+        .lines()
+        .any(|line| line.split(':').next() == Some("gitrun-control"))
+    {
         return Err(SetupError::Command(
             "gitrun-control group was not present after group creation".into(),
         ));
@@ -2824,10 +2837,15 @@ fn add_user_to_control_group(uid: u32) -> Result<(), SetupError> {
     {
         run_command(Command::new(usermod).args(["-aG", "gitrun-control", &user]))
     } else {
-        let addgroup = ["/usr/sbin/addgroup", "/usr/bin/addgroup", "/sbin/addgroup", "/bin/addgroup"]
-            .into_iter()
-            .find(|path| Path::new(path).is_file())
-            .ok_or_else(|| SetupError::Command("no supported user/group utility was found".into()))?;
+        let addgroup = [
+            "/usr/sbin/addgroup",
+            "/usr/bin/addgroup",
+            "/sbin/addgroup",
+            "/bin/addgroup",
+        ]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .ok_or_else(|| SetupError::Command("no supported user/group utility was found".into()))?;
         run_command(Command::new(addgroup).args([&user, "gitrun-control"]))
     }
 }
@@ -2896,13 +2914,27 @@ pub fn ensure_control_manager_service_with_binary(
             let gsr_service = systemd_unit_for_binary(resources::SYSTEMD_GSR_SERVICE, binary_path)?;
             let control_service =
                 systemd_unit_for_binary(resources::SYSTEMD_CONTROL_MANAGER_SERVICE, binary_path)?;
-            write_resource(&service_dir.join("gitrun.service"), &scheduler_service, 0o644)?;
+            write_resource(
+                &service_dir.join("gitrun.service"),
+                &scheduler_service,
+                0o644,
+            )?;
             write_resource(&service_dir.join("gitrun-gsr.service"), &gsr_service, 0o644)?;
-            write_resource(&service_dir.join("gitrun-control.service"), &control_service, 0o644)?;
-            let systemctl = gitrun_platform::trusted_service_manager_binary(manager)
-                .ok_or_else(|| SetupError::Command("trusted systemctl executable was not found".into()))?;
+            write_resource(
+                &service_dir.join("gitrun-control.service"),
+                &control_service,
+                0o644,
+            )?;
+            let systemctl =
+                gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
+                    SetupError::Command("trusted systemctl executable was not found".into())
+                })?;
             run_command(Command::new(&systemctl).args(["daemon-reload"]))?;
-            for service in ["gitrun-control.service", "gitrun.service", "gitrun-gsr.service"] {
+            for service in [
+                "gitrun-control.service",
+                "gitrun.service",
+                "gitrun-gsr.service",
+            ] {
                 run_command(Command::new(&systemctl).args(["enable", service]))?;
                 run_command(Command::new(&systemctl).args(["restart", service]))?;
                 run_command(Command::new(&systemctl).args(["is-active", "--quiet", service]))?;
@@ -2910,23 +2942,41 @@ pub fn ensure_control_manager_service_with_binary(
         }
         gitrun_platform::ServiceManager::OpenRc => {
             let wrapper = gitrun_service_environment_wrapper(true);
-            write_resource(Path::new("/usr/libexec/gitrun/gitrun-service"), &wrapper, 0o755)?;
+            write_resource(
+                Path::new("/usr/libexec/gitrun/gitrun-service"),
+                &wrapper,
+                0o755,
+            )?;
             write_resource(
                 Path::new("/etc/init.d/gitrun-control"),
                 resources::OPENRC_GITRUN_CONTROL,
                 0o755,
             )?;
-            run_command(Command::new("/sbin/rc-update").args(["add", "gitrun-control", "default"]))?;
-            let rc_service = gitrun_platform::trusted_service_manager_binary(manager)
-                .ok_or_else(|| SetupError::Command("trusted rc-service executable was not found".into()))?;
+            run_command(Command::new("/sbin/rc-update").args([
+                "add",
+                "gitrun-control",
+                "default",
+            ]))?;
+            let rc_service =
+                gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
+                    SetupError::Command("trusted rc-service executable was not found".into())
+                })?;
             run_command(Command::new(&rc_service).args(["gitrun-control", "restart"]))?;
             run_command(Command::new(&rc_service).args(["gitrun-control", "status"]))?;
         }
         gitrun_platform::ServiceManager::Runit => {
             let wrapper = gitrun_service_environment_wrapper(true);
-            write_resource(Path::new("/usr/libexec/gitrun/gitrun-service"), &wrapper, 0o755)?;
+            write_resource(
+                Path::new("/usr/libexec/gitrun/gitrun-service"),
+                &wrapper,
+                0o755,
+            )?;
             let root = Path::new("/etc/sv/gitrun-control");
-            write_resource(&root.join("run"), resources::RUNIT_GITRUN_CONTROL_RUN, 0o755)?;
+            write_resource(
+                &root.join("run"),
+                resources::RUNIT_GITRUN_CONTROL_RUN,
+                0o755,
+            )?;
             write_resource(
                 &root.join("log/run"),
                 resources::RUNIT_GITRUN_CONTROL_LOG_RUN,

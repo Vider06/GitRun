@@ -187,22 +187,32 @@ impl Reply {
     }
 }
 
-/// Whether this installation is expected to route protected control operations
-/// through the persistent service instead of invoking pkexec from the UI.
+/// Whether this installation routes protected control operations through the
+/// persistent service instead of invoking the privileged CLI fallback.
 #[cfg(not(any(kani, verus)))]
 pub fn enabled() -> bool {
-    cfg!(target_os = "linux")
-        && gitrun_platform::detect_service_manager()
-            == Some(gitrun_platform::ServiceManager::Systemd)
-        && [
+    if !cfg!(target_os = "linux") || !Path::new("/etc/gitrun/gitrun.env").is_file()
+        || super::trusted_system_cli_path().is_none()
+    {
+        return false;
+    }
+
+    let Some(manager) = gitrun_platform::detect_service_manager() else {
+        return false;
+    };
+    let definitions: &[&str] = match manager {
+        gitrun_platform::ServiceManager::Systemd => &[
             "/etc/systemd/system/gitrun-control.service",
             "/usr/lib/systemd/system/gitrun-control.service",
             "/lib/systemd/system/gitrun-control.service",
-        ]
-        .iter()
-        .any(|path| Path::new(path).is_file())
-        && Path::new("/etc/gitrun/gitrun.env").is_file()
-        && super::trusted_system_cli_path().is_some()
+        ],
+        gitrun_platform::ServiceManager::OpenRc => &["/etc/init.d/gitrun-control"],
+        gitrun_platform::ServiceManager::Runit => &[
+            "/etc/sv/gitrun-control/run",
+            "/var/service/gitrun-control",
+        ],
+    };
+    definitions.iter().any(|path| Path::new(path).exists())
 }
 
 /// Send one bounded, structured request to the system control service.
@@ -254,7 +264,7 @@ fn request_at_timed(
         let connect_started = std::time::Instant::now();
         let mut stream = UnixStream::connect(socket_path).map_err(|error| {
             format!(
-                "GitRun Control Manager is unavailable at {}: {error}. Check that gitrun-control.service is installed and active.",
+                "GitRun Control Manager is unavailable at {}: {error}. Check that the GitRun Control Manager service is installed and active.",
                 socket_path.display()
             )
         })?;
@@ -323,7 +333,7 @@ fn request_at_timed(
     }
 }
 
-/// Entry point for the internal control-manager command, normally launched by systemd.
+/// Entry point for the internal control-manager command, launched by the active Linux service manager.
 #[cfg(not(any(kani, verus)))]
 pub fn serve() -> i32 {
     #[cfg(target_os = "linux")]
@@ -341,7 +351,7 @@ pub fn serve() -> i32 {
             Ok(metadata) => metadata,
             Err(error) => {
                 eprintln!(
-                    "gitrun control-manager: systemd runtime directory is unavailable: {error}"
+                    "gitrun control-manager: service-manager runtime directory is unavailable: {error}"
                 );
                 return 1;
             }

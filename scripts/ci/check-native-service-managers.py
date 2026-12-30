@@ -255,7 +255,10 @@ def main() -> int:
         '"/var/service/gitrun-control"',
     ):
         if marker not in platform:
-            fail(f"gitrun-platform: missing Control Manager definition {marker!r}", errors)
+            fail(
+                f"gitrun-platform: missing Control Manager definition {marker!r}",
+                errors,
+            )
 
     for marker in (
         '"/etc/init.d/gitrun-control"',
@@ -265,11 +268,16 @@ def main() -> int:
         "resources::RUNIT_GITRUN_CONTROL_RUN",
     ):
         if marker not in setup:
-            fail(f"gitrun-setup: missing Control Manager lifecycle marker {marker!r}", errors)
+            fail(
+                f"gitrun-setup: missing Control Manager lifecycle marker {marker!r}",
+                errors,
+            )
 
     for manager in ("OpenRc", "Runit"):
         if f"ServiceManager::{manager} =>" not in setup:
-            fail(f"gitrun-setup: missing {manager} Control Manager setup branch", errors)
+            fail(
+                f"gitrun-setup: missing {manager} Control Manager setup branch", errors
+            )
 
     stop_block = setup.split("fn stop_gitrun_services", 1)
     stop_body = (
@@ -278,7 +286,10 @@ def main() -> int:
         else ""
     )
     if '"gitrun-control"' not in stop_body:
-        fail("gitrun-setup: Control Manager is missing from native service shutdown", errors)
+        fail(
+            "gitrun-setup: Control Manager is missing from native service shutdown",
+            errors,
+        )
 
     start_block = setup.split("fn start_gitrun_services", 1)
     start_body = (
@@ -287,7 +298,10 @@ def main() -> int:
         else ""
     )
     if '"gitrun-control"' not in start_body:
-        fail("gitrun-setup: Control Manager is missing from native service startup", errors)
+        fail(
+            "gitrun-setup: Control Manager is missing from native service startup",
+            errors,
+        )
 
     cli = read("crates/gitrun-cli/src/main.rs", errors)
     for marker in (
@@ -296,7 +310,10 @@ def main() -> int:
         "doctor_service_check(service_name)",
     ):
         if marker not in cli:
-            fail(f"gitrun-cli doctor: missing shared Control Manager check {marker!r}", errors)
+            fail(
+                f"gitrun-cli doctor: missing shared Control Manager check {marker!r}",
+                errors,
+            )
     cleanup_block = setup.split("fn cleanup_residual_paths", 1)
     cleanup_body = (
         cleanup_block[1].split("fn cleanup_user_application_data", 1)[0]
@@ -304,7 +321,10 @@ def main() -> int:
         else ""
     )
     if '"/etc/init.d/gitrun-control"' not in cleanup_body:
-        fail("gitrun-setup: Control Manager OpenRC definition is missing from uninstall cleanup", errors)
+        fail(
+            "gitrun-setup: Control Manager OpenRC definition is missing from uninstall cleanup",
+            errors,
+        )
 
     for marker in (
         'fs::read_to_string("/etc/group")',
@@ -312,7 +332,10 @@ def main() -> int:
         '"gitrun-control"',
     ):
         if marker not in setup:
-            fail(f"gitrun-setup: missing cross-distribution group provisioning marker {marker!r}", errors)
+            fail(
+                f"gitrun-setup: missing cross-distribution group provisioning marker {marker!r}",
+                errors,
+            )
 
     launcher = read("packaging/gitrun-service", errors)
     if 'exec "$executable" "$@"' not in launcher:

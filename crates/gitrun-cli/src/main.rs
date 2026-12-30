@@ -931,9 +931,11 @@ fn update_command(
                 &backup_root,
             )
             .err();
-            let restart_error =
-                gitrun_setup::ensure_control_manager_service_with_binary(desktop_uid, &gitrun_binary)
-                    .err();
+            let restart_error = gitrun_setup::ensure_control_manager_service_with_binary(
+                desktop_uid,
+                &gitrun_binary,
+            )
+            .err();
             return Err(format!(
                 "Control Manager installation failed: {error}; rollback: {}; native service recovery: {}",
                 rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
@@ -955,8 +957,10 @@ fn update_command(
                 config_path.as_deref(),
                 &backup_root,
             );
-            let restore_result =
-                gitrun_setup::ensure_control_manager_service_with_binary(desktop_uid, &gitrun_binary);
+            let restore_result = gitrun_setup::ensure_control_manager_service_with_binary(
+                desktop_uid,
+                &gitrun_binary,
+            );
             return match (rollback_result, restore_result) {
                 (Ok(()), Ok(())) => Err(format!(
                     "post-update doctor failed; GitRun was rolled back and the previous native services restarted: {error}"
@@ -3269,7 +3273,10 @@ fn doctor_control_group_gid() -> Result<u32, String> {
                 .flatten()
         })
         .next()
-        .ok_or_else(|| "gitrun-control group is missing or has an invalid GID; run gitrun fix-update as root".into())
+        .ok_or_else(|| {
+            "gitrun-control group is missing or has an invalid GID; run gitrun fix-update as root"
+                .into()
+        })
 }
 
 fn doctor_control_runtime_check(expected_gid: u32) -> Result<String, String> {
@@ -3284,7 +3291,9 @@ fn doctor_control_runtime_check(expected_gid: u32) -> Result<String, String> {
         || directory_meta.gid() != expected_gid
         || directory_meta.permissions().mode() & 0o7777 != 0o2750
     {
-        return Err("runtime directory must be a root-owned gitrun-control directory with mode 2750".into());
+        return Err(
+            "runtime directory must be a root-owned gitrun-control directory with mode 2750".into(),
+        );
     }
 
     let socket = Path::new("/run/gitrun-control/manager.sock");
@@ -3295,7 +3304,10 @@ fn doctor_control_runtime_check(expected_gid: u32) -> Result<String, String> {
         || socket_meta.gid() != expected_gid
         || socket_meta.permissions().mode() & 0o777 != 0o660
     {
-        return Err("Control Manager socket must be a root-owned gitrun-control socket with mode 0660".into());
+        return Err(
+            "Control Manager socket must be a root-owned gitrun-control socket with mode 0660"
+                .into(),
+        );
     }
     Ok("runtime directory and Unix socket ownership/modes are correct".into())
 }
@@ -3855,7 +3867,10 @@ fn run_doctor() -> i32 {
                 );
 
                 for (label, service) in [
-                    ("Control Manager", gitrun_platform::ManagedService::ControlManager),
+                    (
+                        "Control Manager",
+                        gitrun_platform::ManagedService::ControlManager,
+                    ),
                     ("Scheduler", gitrun_platform::ManagedService::Scheduler),
                     ("GSR", gitrun_platform::ManagedService::Gsr),
                 ] {
@@ -3875,7 +3890,9 @@ fn run_doctor() -> i32 {
                     );
                     if installed {
                         let service_name = match service {
-                            gitrun_platform::ManagedService::ControlManager => "gitrun-control.service",
+                            gitrun_platform::ManagedService::ControlManager => {
+                                "gitrun-control.service"
+                            }
                             gitrun_platform::ManagedService::Scheduler => "gitrun.service",
                             gitrun_platform::ManagedService::Gsr => "gitrun-gsr.service",
                         };
@@ -4201,7 +4218,9 @@ fn run_fix_update(presenter: &mut presenter::CatPresenter) -> i32 {
             eprintln!("GitRun fix-update: final doctor verification failed: {error}");
             1
         } else {
-            println!("GitRun fix-update: PASS (native service-manager integration and doctor verified)");
+            println!(
+                "GitRun fix-update: PASS (native service-manager integration and doctor verified)"
+            );
             0
         };
     };

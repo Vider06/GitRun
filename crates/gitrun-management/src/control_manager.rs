@@ -201,10 +201,7 @@ pub fn enabled() -> bool {
     let Some(manager) = gitrun_platform::detect_service_manager() else {
         return false;
     };
-    gitrun_platform::service_is_installed(
-        manager,
-        gitrun_platform::ManagedService::ControlManager,
-    )
+    gitrun_platform::service_is_installed(manager, gitrun_platform::ManagedService::ControlManager)
 }
 
 /// Send one bounded, structured request to the system control service.

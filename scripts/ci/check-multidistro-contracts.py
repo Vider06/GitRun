@@ -532,6 +532,7 @@ def check_dashboard_service_manager_contract(errors: list[str]) -> None:
         "gitrun_platform::service_is_installed(",
         "gitrun_platform::ManagedService::Scheduler",
         "gitrun_platform::ManagedService::Gsr",
+        "gitrun_platform::ManagedService::ControlManager",
     )
     missing = [item for item in required_backend if item not in backend]
     required_platform = (
@@ -561,10 +562,11 @@ def check_dashboard_service_manager_contract(errors: list[str]) -> None:
         )
     if (
         "detect_service_manager()" not in control
-        or "ServiceManager::Systemd" not in control
+        or "ManagedService::ControlManager" not in control
+        or "service_is_installed(" not in control
     ):
         errors.append(
-            "Control Manager IPC must be gated to its installed systemd service backend"
+            "Control Manager IPC must use the active manager's trusted service definition"
         )
 
 

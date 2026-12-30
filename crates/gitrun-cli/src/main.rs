@@ -4907,8 +4907,8 @@ fn reinstall_latest_root_command() -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
 
-        // systemd units use /usr/local/bin/gitrun, while the Server .deb owns
-        // /usr/bin/gitrun. Atomically refresh the service entrypoint as well.
+        // Native service definitions and wrappers use the canonical CLI path, while
+        // the Server .deb owns /usr/bin/gitrun. Refresh the service entrypoint.
         install_debian_cli_as_service_binary()?;
 
         if Path::new("/etc/gitrun/gitrun.env").is_file() {

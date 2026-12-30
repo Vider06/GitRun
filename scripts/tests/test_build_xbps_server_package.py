@@ -35,8 +35,12 @@ class XbpsServerPackageTests(unittest.TestCase):
 
         self.install_hook = self.root / "INSTALL"
         self.remove_hook = self.root / "REMOVE"
-        self.install_hook.write_text("sv restart gitrun-control gitrun gitrun-gsr\n", encoding="utf-8")
-        self.remove_hook.write_text("sv down gitrun-gsr gitrun gitrun-control\n", encoding="utf-8")
+        self.install_hook.write_text(
+            "sv restart gitrun-control gitrun gitrun-gsr\n", encoding="utf-8"
+        )
+        self.remove_hook.write_text(
+            "sv down gitrun-gsr gitrun gitrun-control\n", encoding="utf-8"
+        )
 
         self.args = SimpleNamespace(
             output=self.output,

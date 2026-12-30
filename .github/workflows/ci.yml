@@ -54,6 +54,7 @@ env:
   CI_GC_DRY_RUN: ${{ vars.GITRUN_CI_GC_DRY_RUN == 'true' && 'true' || 'false' }}
   CI_MAX_ANNOT: "40"
   CARGO_TERM_COLOR: always
+  CARGO_TERM_VERBOSE: "false"
   CARGO_TERM_PROGRESS_WHEN: never
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "10"

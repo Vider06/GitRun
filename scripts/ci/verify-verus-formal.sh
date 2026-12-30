@@ -169,7 +169,7 @@ run_verus_workspace() {
     cargo clean -p "$package"
   done
 
-  if output="$(cargo -vv verus verify --locked --workspace --exclude gitrun-dashboard-tauri --lib -- --expand-errors --time --time-expanded --log-all --multiple-errors "$verus_multiple_errors" --cfg verus 2>&1)"; then
+  if output="$(cargo verus verify --locked --workspace --exclude gitrun-dashboard-tauri --lib -- --expand-errors --time --time-expanded --log-all --multiple-errors "$verus_multiple_errors" --cfg verus 2>&1)"; then
     printf '%s\n' "$output"
     summary_count="$(printf '%s\n' "$output" | grep -Ec 'verification results:: [0-9]+ verified, [0-9]+ errors' || true)"
     if ((summary_count < expected_packages + 1)); then
@@ -204,7 +204,7 @@ run_verus_workspace() {
   else
     rc=$?
     printf '%s\n' "$output"
-    record_verus_diagnostic "verus-workspace" "cargo -vv verus verify --locked --workspace --exclude gitrun-dashboard-tauri --lib" "$rc" "$output"
+    record_verus_diagnostic "verus-workspace" "cargo verus verify --locked --workspace --exclude gitrun-dashboard-tauri --lib" "$rc" "$output"
     proof_failures=$((proof_failures + 1))
     for source in "${sources[@]}"; do
       record_result "$source" FAILED
@@ -223,13 +223,13 @@ run_verus_binary() {
   # Force a fresh package build for the binary target as well. An old cached
   # artifact is not evidence that this binary's current sources were verified.
   cargo clean -p "$package"
-  if output="$(cargo -vv verus verify --locked -p "$package" --bin "$binary" -- --expand-errors --time --time-expanded --log-all --multiple-errors "$verus_multiple_errors" --cfg verus 2>&1)"; then
+  if output="$(cargo verus verify --locked -p "$package" --bin "$binary" -- --expand-errors --time --time-expanded --log-all --multiple-errors "$verus_multiple_errors" --cfg verus 2>&1)"; then
     printf '%s\n' "$output"
     record_successful_verus_results "$output" "Cargo binary $package/$binary" "$source" || true
   else
     rc=$?
     printf '%s\n' "$output"
-    record_verus_diagnostic "verus-binary-$package-$binary" "cargo -vv verus verify --locked -p $package --bin $binary" "$rc" "$output"
+    record_verus_diagnostic "verus-binary-$package-$binary" "cargo verus verify --locked -p $package --bin $binary" "$rc" "$output"
     proof_failures=$((proof_failures + 1))
     record_result "$source" FAILED
     echo "Verus Cargo binary verification failed: $package/$binary (exit $rc)." >&2

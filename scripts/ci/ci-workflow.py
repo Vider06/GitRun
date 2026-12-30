@@ -383,7 +383,10 @@ def run_cargo_group(commands):
         return_code = process.wait()
         data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
-        cargo_console_output(data)
+        if args and Path(str(args[0])).name == "cargo":
+            cargo_console_output(data)
+        else:
+            print(data, end="")
         if any("message-format=json" in arg for arg in args):
             cargo_json_annotations(data, render=False)
         elapsed = int(time.monotonic() - started)
@@ -401,7 +404,7 @@ def run_cargo_group(commands):
             with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as stream:
                 stream.write(
                     f"### {label} (exit {return_code})\n"
-                    + "\n".join(data.splitlines()[-25:])
+                    + "\n".join(cargo_console_text(data).splitlines()[-25:])
                     + "\n"
                 )
     return not failed
@@ -3620,6 +3623,10 @@ def rust_test():
         assert p.stdout is not None
         for line in p.stdout:
             output.append(line)
+            if args and Path(str(args[0])).name == "cargo":
+                print(cargo_console_text(line), end="")
+            else:
+                print(line, end="")
             if label == "cargo test" and line.startswith("test result: "):
                 m = re.search(r"(\d+) passed; (\d+) failed; (\d+) ignored", line)
                 if m:
@@ -3628,10 +3635,6 @@ def rust_test():
         rc = p.wait()
         data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
-        if args and Path(str(args[0])).name == "cargo":
-            cargo_console_output(data)
-        else:
-            print(data, end="")
         if label == "cargo test":
             cargo_json_annotations(data, render=False)
         elapsed = int(time.monotonic() - started)
@@ -3647,7 +3650,7 @@ def rust_test():
             with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as f:
                 f.write(
                     f"### {label} (exit {rc})\n"
-                    + "\n".join(data.splitlines()[-25:])
+                    + "\n".join(cargo_console_text(data).splitlines()[-25:])
                     + "\n"
                 )
     if os.getenv("CI_DIR"):
@@ -3704,10 +3707,10 @@ def rust_build():
     assert p.stdout
     for line in p.stdout:
         out.append(line)
+        print(cargo_console_text(line), end="")
     rc = p.wait()
     data = "".join(out)
     (logdir / "cargo_build_release.log").write_text(data, encoding="utf-8")
-    cargo_console_output(data)
     cargo_json_annotations(data, render=False)
     elapsed = int(time.monotonic() - started)
     if os.getenv("CI_STEPS"):
@@ -3817,7 +3820,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             with open(target, "a", encoding="utf-8") as f:
                 f.write(
                     f"### {label} ({detail})\n"
-                    + "\n".join(output.splitlines()[-25:])
+                    + "\n".join(display_output.splitlines()[-25:])
                     + "\n"
                 )
     return returncode == 0

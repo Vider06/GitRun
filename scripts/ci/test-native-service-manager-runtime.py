@@ -39,6 +39,8 @@ IMAGES = {
         "&& grep -q 'repo-fastly.voidlinux.org/current' /etc/xbps.d/*-repository-*.conf "
         "&& ! grep -R -q 'alpha.de.repo.voidlinux.org' /etc/xbps.d "
         "&& xbps-install -S "
+        "&& xbps-install -u xbps "
+        "&& xbps-install -S "
         "&& xbps-install -y runit-void python3 shadow util-linux procps",
     ),
 }
@@ -400,14 +402,14 @@ class ServiceManagerCase:
     ) -> None:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            exists = (
+            condition_met = (
                 self.exec_root(
                     f"test {'-S' if present else '! -e'} {SOCKET}",
                     check=False,
                 ).returncode
                 == 0
             )
-            if exists == present:
+            if condition_met:
                 return
             time.sleep(1)
         state = "ready" if present else "absent"

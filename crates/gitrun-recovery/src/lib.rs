@@ -603,7 +603,7 @@ fn installed_service_resource_matches(path: &str, expected: &str) -> bool {
     !metadata.file_type().is_symlink()
         && metadata.is_file()
         && metadata.uid() == 0
-        && metadata.permissions().mode() & 0o022 == 0
+        && metadata.permissions().mode() & 0o7777 == 0o755
         && fs::read_to_string(path).is_ok_and(|content| content == expected)
 }
 

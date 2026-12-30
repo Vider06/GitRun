@@ -1284,7 +1284,7 @@ def selftest():
         "\n".join(
             (
                 "Compiling fixture v0.1.0",
-                "Running `/opt/rust/bin/rustc --crate-name fixture`,
+                "Running `/opt/rust/bin/rustc --crate-name fixture`",
                 '{"reason":"compiler-artifact","target":{"name":"fixture"}}',
                 '{"reason":"compiler-message","message":{"rendered":"warning: keep this diagnostic\\n"}}',
                 '{"reason":"build-finished","success":true}',

@@ -735,6 +735,32 @@ jobs:
       - *job_result
       - *logs
 
+  # ───────────────────────── real init/PID-1 service-manager lifecycle ──
+  service-manager-runtime-e2e:
+    name: Native service-manager runtime E2E
+    needs: [cargo-lock, rust-lint, rust-build, platform-target-check, python-quality, workflows]
+    if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' && needs.platform-target-check.result == 'success' }}
+    runs-on: *runner
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs: *job_outputs
+    steps:
+      - *checkout
+      - *boot
+      - name: Download canonical GNU/Linux Server executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: server-build-x86_64-unknown-linux-gnu
+          path: canonical
+      - name: Restore canonical executable permissions
+        run: chmod 0755 canonical/gitrun
+      - name: Install and exercise all native service managers under real PID 1
+        run: python3 scripts/ci/ci-workflow.py native-service-runtime-e2e
+      - *report
+      - *job_result
+      - *logs
+
   # ─────────────────────────────── Linux product target build matrix ──
   platform-target-check:
     name: Server + updater · ${{ matrix.target }}
@@ -818,7 +844,7 @@ jobs:
   # ───────────────────────────────────────────── Linux platform contracts ──
   release-package-certification:
     name: Release Server package certification · ${{ matrix.target }}
-    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows]
+    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows, service-manager-runtime-e2e]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -883,7 +909,7 @@ jobs:
 
   migration-package-certification:
     name: Conditional legacy migration package certification
-    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows]
+    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows, service-manager-runtime-e2e]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -1977,6 +2003,7 @@ jobs:
       - gsr-watchdog
       - runtime-contracts
       - service-manager-contracts
+      - service-manager-runtime-e2e
       - platform-target-check
       - release-package-certification
       - migration-package-certification
@@ -2038,6 +2065,7 @@ jobs:
       - gsr-watchdog
       - runtime-contracts
       - service-manager-contracts
+      - service-manager-runtime-e2e
       - platform-target-check
       - release-package-certification
       - migration-package-certification

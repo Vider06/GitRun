@@ -3894,6 +3894,19 @@ def sync_markdown():
         raise SystemExit(1)
 
 
+def native_service_runtime_e2e():
+    binary = ROOT / "canonical" / "gitrun"
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise SystemExit("missing canonical/gitrun artifact from platform-target-check")
+    if not run_logged(
+        "Real PID-1 service-manager lifecycle tests",
+        [sys.executable, str(ROOT / "scripts/ci/test-native-service-manager-runtime.py"),
+         "--binary", str(binary)],
+        timeout=3500,
+    ):
+        raise SystemExit(1)
+
+
 def native_service_contracts():
     if not run_logged(
         "Validate all native service-manager and package lifecycle resources",
@@ -4858,6 +4871,7 @@ CMDS = {
     "rust-headless": rust_headless,
     "sync-markdown": sync_markdown,
     "native-service-contracts": native_service_contracts,
+    "native-service-runtime-e2e": native_service_runtime_e2e,
     "release-contracts": release_contracts,
     "python-quality": python_quality,
     "python-quality-setup": python_quality_setup,

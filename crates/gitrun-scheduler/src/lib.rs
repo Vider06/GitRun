@@ -5060,20 +5060,20 @@ mod resource_pressure_reconciliation_tests {
                 .as_nanos()
         ));
         let rules = vec![logic_containers::LogicRule {
-            name: "windows".into(),
-            match_labels: vec!["windows".into()],
+            name: "linux-vm".into(),
+            match_labels: vec!["linux".into()],
             backend: logic_containers::Backend::Vm {
-                vm_name: "win-host".into(),
+                vm_name: "linux-host".into(),
             },
-            image: "gitrun-runner:windows".into(),
+            image: "gitrun-runner:linux".into(),
         }];
         logic_containers::save_rules(&path.join("logic-containers.json"), &rules).unwrap();
-        let vm_labels = vec!["self-hosted".into(), "Windows".into()];
+        let vm_labels = vec!["self-hosted".into(), "Linux".into()];
         let empty_profiles = std::collections::HashMap::new();
         let error = ensure_adaptive_resource_backend_is_local(&path, &vm_labels, &empty_profiles)
             .unwrap_err();
         assert!(error.contains("per-VM resource probe"));
-        let local_labels = vec!["self-hosted".into(), "Linux".into()];
+        let local_labels = vec!["self-hosted".into(), "docker".into()];
         assert!(
             ensure_adaptive_resource_backend_is_local(&path, &local_labels, &empty_profiles,)
                 .is_ok()

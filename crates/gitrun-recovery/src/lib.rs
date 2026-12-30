@@ -474,7 +474,7 @@ fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
         .and_then(|path| fs::canonicalize(path).ok())
 }
 
-#[cfg(not(any(kani, verus)))]
+#[cfg(all(feature = "desktop", not(any(kani, verus))))]
 fn find_trusted_pkexec() -> Option<PathBuf> {
     let path = PathBuf::from("/usr/bin/pkexec");
     is_trusted_root_executable(&path)
@@ -777,17 +777,6 @@ pub fn record_failure(message: &str) -> Result<(), String> {
 pub enum StartupTarget {
     Scheduler,
     Dashboard,
-}
-
-#[cfg(all(unix, not(any(kani, verus))))]
-fn set_file_mode(path: &Path, mode: u32) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| error.to_string())
-}
-
-#[cfg(all(not(unix), not(any(kani, verus))))]
-fn set_file_mode(_path: &Path, _mode: u32) -> Result<(), String> {
-    Ok(())
 }
 
 #[cfg(all(test, not(any(kani, verus))))]

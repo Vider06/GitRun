@@ -77,7 +77,7 @@ The Server packages and setup flow now have distinct service definitions for the
 
 Package installation alone does not enable or start GitRun. Run `gitrun setup` after the first Server package installation to configure the host services and runtime. Package lifecycle hooks preserve configuration and state; use the explicit `gitrun uninstall` operation when destructive GitRun cleanup is intended.
 
-The privileged Control Manager is available on all three supported service managers. Each manager launches the same `gitrun control-manager` process and uses the same `/run/gitrun-control/manager.sock` Unix socket, `gitrun-control` group, message limits, authorization checks and fixed action allowlist. Only the native supervision definition and enable/start/stop commands differ. The Control Manager remains a single shared implementation; OpenRC and runit do not use a reduced pkexec-only feature set.
+The privileged Control Manager is available on all three supported service managers. Each manager launches the same `gitrun control-manager` process and uses the same `/run/gitrun-control/manager.sock` Unix socket, `gitrun-control` group, message limits, authorization checks and fixed action allowlist. Only the native supervision definition and enable/start/stop commands differ. The Control Manager remains a single shared implementation; OpenRC and runit do not use a reduced pkexec-only feature set. The process itself enforces `PR_SET_NO_NEW_PRIVS` and a restrictive umask on every manager. systemd additionally provides filesystem and namespace sandboxing through its unit properties; OpenRC and runit do not expose a directly equivalent built-in sandbox, so this is a host-confinement difference rather than a difference in GitRun operations or IPC.
 
 ## What package production does not guarantee
 
@@ -97,7 +97,7 @@ Do not advertise a distribution/architecture as fully supported for every worklo
 - Validate the native service lifecycle and shared Control Manager on representative Alpine/OpenRC and Void/runit installations, including interrupted upgrades and repeated setup/uninstall operations.
 - Generalize automatic package reinstall beyond the currently supported Linux x86_64 APT path.
 - Remove Debian/x86_64 assumptions from runner profiles and build/publish compatible multi-architecture and musl runner images where intended.
-- Validate the complete Control Manager runtime lifecycle on representative systemd, Alpine/OpenRC and Void/runit installations, including interrupted upgrades, repeated setup/uninstall, socket recreation, group permissions and dashboard/CLI IPC.
+- Validate the complete Control Manager runtime lifecycle and host-confinement posture on representative systemd, Alpine/OpenRC and Void/runit installations, including interrupted upgrades, repeated setup/uninstall, socket recreation, group permissions and dashboard/CLI IPC.
 - Add explicit GUI-only uninstall/reinstall commands if independent Desktop component lifecycle management is required; keep Server services, runner state and operator configuration untouched by those operations.
 - Add further Desktop targets only after frontend/runtime dependencies and target packaging are validated.
 

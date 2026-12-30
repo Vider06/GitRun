@@ -323,24 +323,35 @@ def tracked_hash(pathspecs):
     return digest.hexdigest() if count else ""
 
 
-def cargo_console_output(output):
-    """Render Cargo's human progress and diagnostics without JSON build events."""
+def cargo_console_text(output):
+    """Return useful Cargo output while excluding verbose compiler/build events."""
+    rendered_lines = []
     for line in output.splitlines(keepends=True):
+        if re.match(r"^Running .*/rustc(?:\\s|$)", line):
+            continue
         try:
             item = json.loads(line)
         except ValueError:
-            print(line, end="")
+            rendered_lines.append(line)
             continue
         if item.get("reason") == "compiler-message":
             rendered = (item.get("message") or {}).get("rendered") or ""
             if rendered:
-                print(rendered, end="" if rendered.endswith("\n") else "\n")
+                rendered_lines.append(
+                    rendered if rendered.endswith("\\n") else rendered + "\\n"
+                )
         elif item.get("reason") not in (
             "compiler-artifact",
             "build-script-executed",
             "build-finished",
         ):
-            print(line, end="")
+            rendered_lines.append(line)
+    return "".join(rendered_lines)
+
+
+def cargo_console_output(output):
+    """Print useful Cargo output without verbose rustc commands or build-event JSON."""
+    print(cargo_console_text(output), end="")
 
 
 def run_cargo_group(commands):
@@ -1266,6 +1277,27 @@ def selftest():
     ):
         raise RuntimeError("target cache GC family normalization is unsafe")
     print("PASS target cache GC family normalization")
+    cargo_fixture = "\\n".join(
+        (
+            "Running `/opt/rust/bin/rustc --crate-name fixture`",
+            '{"reason":"compiler-artifact","target":{"name":"fixture"}}',
+            '{"reason":"compiler-message","message":{"rendered":"warning: keep this diagnostic\\\\n"}}',
+            '{"reason":"build-finished","success":true}',
+            '{"reason":"future-incompat-report","message":"keep structured reports"}',
+            "Finished `release` profile [optimized] target(s) in 1.23s",
+        )
+    ) + "\\n"
+    cargo_rendered = cargo_console_text(cargo_fixture)
+    if (
+        "Running `/opt/rust/bin/rustc" in cargo_rendered
+        or '"compiler-artifact"' in cargo_rendered
+        or '"build-finished"' in cargo_rendered
+        or "warning: keep this diagnostic\\n" not in cargo_rendered
+        or '"future-incompat-report"' not in cargo_rendered
+        or "Finished `release`" not in cargo_rendered
+    ):
+        raise RuntimeError("Cargo console filtering removed diagnostics or retained build noise")
+    print("PASS Cargo console output filtering preserves diagnostics and reports")
     with tempfile.TemporaryDirectory(prefix="gitrun-ci-selftest-") as tmp:
         source = Path(tmp) / "source.bin"
         source.write_bytes(b"fixture")
@@ -3644,8 +3676,6 @@ def rust_build():
         "--timings",
         "--message-format=json-diagnostic-rendered-ansi",
     ]
-    if os.getenv("CI_VERBOSE") == "1":
-        args.insert(2, "--verbose")
     started = time.monotonic()
     logdir = Path(
         os.getenv(
@@ -3667,11 +3697,11 @@ def rust_build():
     out = []
     assert p.stdout
     for line in p.stdout:
-        print(line, end="")
         out.append(line)
     rc = p.wait()
     data = "".join(out)
     (logdir / "cargo_build_release.log").write_text(data, encoding="utf-8")
+    cargo_console_output(data)
     cargo_json_annotations(data)
     elapsed = int(time.monotonic() - started)
     if os.getenv("CI_STEPS"):

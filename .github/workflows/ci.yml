@@ -778,7 +778,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         target:
           - x86_64-unknown-linux-gnu
@@ -856,7 +856,7 @@ jobs:
     outputs: *job_outputs
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
@@ -1037,7 +1037,7 @@ jobs:
     outputs: *job_outputs
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         include:
           - target: x86_64-unknown-linux-musl

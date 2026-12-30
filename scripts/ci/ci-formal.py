@@ -195,6 +195,28 @@ VERUS_SOURCES = [
 ]
 
 
+def cargo_console_line(line):
+    """Render one Cargo output line without verbose compiler/build events."""
+    if re.match(r"^Running .*/rustc(?:\\s|$)", line):
+        return ""
+    try:
+        item = __import__("json").loads(line)
+    except ValueError:
+        return line
+    if item.get("reason") == "compiler-message":
+        rendered = (item.get("message") or {}).get("rendered") or ""
+        if rendered:
+            return rendered if rendered.endswith("\\n") else rendered + "\\n"
+        return ""
+    if item.get("reason") in (
+        "compiler-artifact",
+        "build-script-executed",
+        "build-finished",
+    ):
+        return ""
+    return line
+
+
 def run_stream(args, label, timeout_seconds=2700, env=None):
     logdir = TEMP / "gitrun-ci/logs"
     logdir.mkdir(parents=True, exist_ok=True)
@@ -212,6 +234,27 @@ def run_stream(args, label, timeout_seconds=2700, env=None):
         start_new_session=True,
     )
     output = []
+    is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
+    pending_console_line = ""
+
+    def emit_console(chunk, final=False):
+        nonlocal pending_console_line
+        if not is_cargo:
+            if chunk:
+                print(chunk, end="", flush=True)
+            return
+        pending_console_line += chunk
+        while "\\n" in pending_console_line:
+            line, pending_console_line = pending_console_line.split("\\n", 1)
+            rendered = cargo_console_line(line + "\\n")
+            if rendered:
+                print(rendered, end="", flush=True)
+        if final and pending_console_line:
+            rendered = cargo_console_line(pending_console_line)
+            if rendered:
+                print(rendered, end="", flush=True)
+            pending_console_line = ""
+
     started = time.monotonic()
     selector = selectors.DefaultSelector()
     selector.register(proc.stdout, selectors.EVENT_READ)
@@ -241,7 +284,7 @@ def run_stream(args, label, timeout_seconds=2700, env=None):
                 output.append(chunk)
                 stream.write(chunk)
                 stream.flush()
-                print(chunk, end="", flush=True)
+                emit_console(chunk)
         if timed_out:
             tail = (
                 proc.stdout.read().decode("utf-8", errors="replace")
@@ -251,7 +294,8 @@ def run_stream(args, label, timeout_seconds=2700, env=None):
             if tail:
                 output.append(tail)
                 stream.write(tail)
-                print(tail, end="")
+                emit_console(tail)
+        emit_console("", final=True)
     rc = proc.wait()
     if timed_out:
         rc = 124

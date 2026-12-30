@@ -2940,53 +2940,12 @@ pub fn ensure_control_manager_service_with_binary(
                 run_command(Command::new(&systemctl).args(["is-active", "--quiet", service]))?;
             }
         }
-        gitrun_platform::ServiceManager::OpenRc => {
-            let wrapper = gitrun_service_environment_wrapper(true);
-            write_resource(
-                Path::new("/usr/libexec/gitrun/gitrun-service"),
-                &wrapper,
-                0o755,
-            )?;
-            write_resource(
-                Path::new("/etc/init.d/gitrun-control"),
-                resources::OPENRC_GITRUN_CONTROL,
-                0o755,
-            )?;
-            run_command(Command::new("/sbin/rc-update").args([
-                "add",
-                "gitrun-control",
-                "default",
-            ]))?;
-            let rc_service =
-                gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
-                    SetupError::Command("trusted rc-service executable was not found".into())
-                })?;
-            run_command(Command::new(&rc_service).args(["gitrun-control", "restart"]))?;
-            run_command(Command::new(&rc_service).args(["gitrun-control", "status"]))?;
-        }
-        gitrun_platform::ServiceManager::Runit => {
-            let wrapper = gitrun_service_environment_wrapper(true);
-            write_resource(
-                Path::new("/usr/libexec/gitrun/gitrun-service"),
-                &wrapper,
-                0o755,
-            )?;
-            let root = Path::new("/etc/sv/gitrun-control");
-            write_resource(
-                &root.join("run"),
-                resources::RUNIT_GITRUN_CONTROL_RUN,
-                0o755,
-            )?;
-            write_resource(
-                &root.join("log/run"),
-                resources::RUNIT_GITRUN_CONTROL_LOG_RUN,
-                0o755,
-            )?;
-            ensure_runit_service_link("gitrun-control")?;
-            let sv = gitrun_platform::trusted_service_manager_binary(manager)
-                .ok_or_else(|| SetupError::Command("trusted sv executable was not found".into()))?;
-            run_command(Command::new(&sv).args(["up", "/var/service/gitrun-control"]))?;
-            run_command(Command::new(&sv).args(["status", "/var/service/gitrun-control"]))?;
+        gitrun_platform::ServiceManager::OpenRc | gitrun_platform::ServiceManager::Runit => {
+            // Reinstall all three native service definitions before restarting
+            // them. This is the update/repair path as well as the first-run path.
+            let recovery_installed = Path::new("/usr/local/bin/gitrun-recovery").is_file();
+            install_gitrun_service_definitions(recovery_installed)?;
+            start_gitrun_services()?;
         }
     }
     Ok(())

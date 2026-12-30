@@ -4406,8 +4406,9 @@ fn run_updater_payload_as_root(command_name: &str, payload: &[u8]) -> Result<(),
 }
 
 /// Read the shared updater policy through the updater-owned state API.
-/// Protected non-systemd installations use the fixed-purpose CLI helper only
-/// as a privilege transport; policy parsing and persistence remain in updater.
+/// Protected installations that have not enabled the persistent Control Manager
+/// use the fixed-purpose CLI helper only as a privilege transport; policy parsing
+/// and persistence remain in updater.
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[cfg(not(any(kani, verus)))]
 pub fn get_updater_settings() -> Result<UpdaterSettings, String> {

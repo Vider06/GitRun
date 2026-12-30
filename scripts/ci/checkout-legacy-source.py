@@ -42,17 +42,17 @@ def git(*args, cwd=None, capture=False):
 
 
 def initialize_repository(destination: Path) -> None:
-    """Create the legacy checkout with the source repository's SHA-1 format."""
-    # This selects Git's historical object format only; it is not used as a
+    """Create the legacy checkout using the source repository's Git object format."""
+    # This selects Git's historical SHA-1 object format only; it is not used as a
     # security digest, signature, password hash, or integrity primitive.
     subprocess.run(
         [
             "git",
             "init",
             "--quiet",
-            "--object-format=sha1",
+            "--object-format=sha1",  # DevSkim: ignore DS126858
             str(destination),
-        ],  # DevSkim: ignore DS126858
+        ],
         env=git_environment(),
         check=True,
     )

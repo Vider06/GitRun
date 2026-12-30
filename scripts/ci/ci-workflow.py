@@ -405,7 +405,11 @@ def run_cargo_group(commands):
                 stream.write(
                     f"### {label} (exit {return_code})\n"
                     + "\n".join(
-                        (cargo_console_text(data) if args and Path(str(args[0])).name == "cargo" else data).splitlines()[-25:]
+                        (
+                            cargo_console_text(data)
+                            if args and Path(str(args[0])).name == "cargo"
+                            else data
+                        ).splitlines()[-25:]
                     )
                     + "\n"
                 )

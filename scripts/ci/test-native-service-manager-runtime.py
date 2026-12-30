@@ -23,12 +23,10 @@ IMAGES = {
         "systemd systemd-sysv python3 util-linux passwd procps",
     ),
     "openrc": (
-        "alpine:3.22",
+        "debian:trixie-slim",
         "openrc-init",
-        "apk add --no-cache openrc openrc-init python3 shadow util-linux procps gcompat "
-        "&& rc-update add devfs sysinit "
-        "&& rc-update add procfs sysinit "
-        "&& rc-update add sysfs sysinit "
+        "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "
+        "openrc python3 passwd util-linux procps "
         "&& rc-update add local default",
     ),
     "runit": (
@@ -36,9 +34,12 @@ IMAGES = {
         "runit",
         "mkdir -p /etc/xbps.d "
         "&& cp /usr/share/xbps.d/*-repository-*.conf /etc/xbps.d/ "
-        "&& sed -i 's|https://repo-default.voidlinux.org|"
-        "https://repo-fastly.voidlinux.org|g' /etc/xbps.d/*-repository-*.conf "
-        "&& xbps-install -Sy runit-void python3 shadow util-linux procps",
+        "&& sed -E -i 's|https://[^/]+/current|"
+        "https://repo-fastly.voidlinux.org/current|g' /etc/xbps.d/*-repository-*.conf "
+        "&& grep -q 'repo-fastly.voidlinux.org/current' /etc/xbps.d/*-repository-*.conf "
+        "&& ! grep -R -q 'alpha.de.repo.voidlinux.org' /etc/xbps.d "
+        "&& xbps-install -S "
+        "&& xbps-install -y runit-void python3 shadow util-linux procps",
     ),
 }
 
@@ -186,7 +187,7 @@ class ServiceManagerCase:
         self.image, self.init_name, self.prepare = IMAGES[manager]
         self.init_binary = {
             "systemd": "/sbin/init",
-            "openrc": "/sbin/openrc-init",
+            "openrc": "/usr/sbin/openrc-init",
             "runit": "/usr/bin/runit-init",
         }[manager]
         self.binary = binary
@@ -394,7 +395,9 @@ class ServiceManagerCase:
                 f"{self.manager}: native service manager did not report {state}"
             )
 
-    def wait_for_socket(self, present: bool = True) -> None:
+    def wait_for_socket(
+        self, present: bool = True, context: str = "service lifecycle"
+    ) -> None:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             exists = (
@@ -408,8 +411,21 @@ class ServiceManagerCase:
                 return
             time.sleep(1)
         state = "ready" if present else "absent"
+        details = ""
+        if self.manager == "systemd":
+            diagnostic = self.exec_root(
+                "systemctl show gitrun-control.service "
+                "-p ActiveState -p SubState -p MainPID -p Result; "
+                "ls -ld /run/gitrun-control 2>&1 || true; "
+                "ls -l /run/gitrun-control 2>&1 || true; "
+                "ps -eo pid,ppid,stat,comm,args | grep '[g]itrun' || true",
+                check=False,
+                capture=True,
+            )
+            details = f"\\n{diagnostic.stdout or ''}"
         raise RuntimeError(
-            f"{self.manager}: Control Manager socket did not become {state}"
+            f"{self.manager}: Control Manager socket did not become {state} "
+            f"during {context}{details}"
         )
 
     def probe(self) -> None:

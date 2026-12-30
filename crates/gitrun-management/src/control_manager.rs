@@ -20,6 +20,16 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(not(any(kani, verus)))]
 use std::path::Path;
+#[cfg(not(any(kani, verus)))]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(not(any(kani, verus)))]
+static CONTROL_MANAGER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(not(any(kani, verus)))]
+extern "C" fn request_control_manager_shutdown(_signal: libc::c_int) {
+    CONTROL_MANAGER_SHUTDOWN.store(true, Ordering::Relaxed);
+}
 
 #[cfg(not(any(kani, verus)))]
 const SOCKET_PATH: &str = "/run/gitrun-control/manager.sock";
@@ -406,19 +416,61 @@ pub fn serve() -> i32 {
             return 1;
         }
 
+        // Service managers stop this daemon with SIGTERM. A blocking
+        // listener.incoming() loop would be terminated immediately by the
+        // default signal action, leaving a stale socket inode in /run.
+        // Poll non-blockingly so shutdown can close the listener and unlink
+        // the endpoint before the service manager removes RuntimeDirectory.
+        CONTROL_MANAGER_SHUTDOWN.store(false, Ordering::Relaxed);
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            let previous = unsafe {
+                libc::signal(
+                    signal,
+                    request_control_manager_shutdown as libc::sighandler_t,
+                )
+            };
+            if previous == libc::SIG_ERR {
+                eprintln!(
+                    "gitrun control-manager: unable to install signal handler for {signal}"
+                );
+                return 1;
+            }
+        }
+        if let Err(error) = listener.set_nonblocking(true) {
+            eprintln!("gitrun control-manager: cannot enable nonblocking IPC accept: {error}");
+            let _ = std::fs::remove_file(socket);
+            return 1;
+        }
+
         eprintln!("gitrun control-manager: listening on {SOCKET_PATH}");
-        for incoming in listener.incoming() {
-            match incoming {
-                Ok(stream) => {
+        while !CONTROL_MANAGER_SHUTDOWN.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
                     let _ = std::thread::spawn(move || serve_client(stream));
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => {
                     eprintln!("gitrun control-manager: failed to accept local connection: {error}");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                 }
             }
         }
-        let _ = std::fs::remove_file(socket);
-        0
+
+        drop(listener);
+        match std::fs::remove_file(socket) {
+            Ok(()) => {
+                eprintln!("gitrun control-manager: stopped and removed IPC socket");
+                0
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => {
+                eprintln!("gitrun control-manager: cannot remove IPC socket during shutdown: {error}");
+                1
+            }
+        }
     }
 
     #[cfg(not(target_os = "linux"))]

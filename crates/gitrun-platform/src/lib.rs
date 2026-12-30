@@ -915,10 +915,16 @@ mod tests {
     fn managed_service_definitions_match_each_init_system() {
         assert_eq!(ManagedService::Scheduler.systemd_unit(), "gitrun.service");
         assert_eq!(ManagedService::Gsr.systemd_unit(), "gitrun-gsr.service");
-        assert_eq!(ManagedService::ControlManager.systemd_unit(), "gitrun-control.service");
+        assert_eq!(
+            ManagedService::ControlManager.systemd_unit(),
+            "gitrun-control.service"
+        );
         assert_eq!(ManagedService::Scheduler.openrc_service(), "gitrun");
         assert_eq!(ManagedService::Gsr.openrc_service(), "gitrun-gsr");
-        assert_eq!(ManagedService::ControlManager.openrc_service(), "gitrun-control");
+        assert_eq!(
+            ManagedService::ControlManager.openrc_service(),
+            "gitrun-control"
+        );
         assert_eq!(
             ManagedService::Scheduler.runit_service_path(),
             "/var/service/gitrun"

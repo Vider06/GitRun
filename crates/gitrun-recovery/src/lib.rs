@@ -620,18 +620,25 @@ pub fn repair_service_unit() -> Result<(), String> {
 
     let manager = gitrun_platform::detect_service_manager()
         .ok_or("no supported active service manager was detected")?;
-    let trusted_directories: &[&Path] = match manager {
-        ServiceManager::Systemd => &[Path::new("/etc/systemd/system")],
-        ServiceManager::OpenRc => &[
-            Path::new("/etc/init.d"),
-            Path::new("/etc/runlevels"),
-            Path::new("/usr/libexec"),
-        ],
-        ServiceManager::Runit => &[
-            Path::new("/etc/sv"),
-            Path::new("/usr/libexec"),
-        ],
+    let mut trusted_directories: Vec<&Path> = match manager {
+        ServiceManager::Systemd => vec![Path::new("/etc/systemd/system")],
+        ServiceManager::OpenRc => vec![Path::new("/etc/init.d")],
+        ServiceManager::Runit => vec![Path::new("/etc/sv")],
     };
+    let runlevels = Path::new("/etc/runlevels");
+    if manager == ServiceManager::OpenRc {
+        trusted_directories.push(if runlevels.exists() {
+            runlevels
+        } else {
+            Path::new("/etc")
+        });
+    }
+    let libexec = Path::new("/usr/libexec");
+    trusted_directories.push(if libexec.exists() {
+        libexec
+    } else {
+        Path::new("/usr")
+    });
     for directory in trusted_directories {
         gitrun_setup::validate_system_state_directory(directory).map_err(|error| {
             format!(
@@ -679,26 +686,6 @@ pub fn restart_service() -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(kani, verus)))]
-fn run_systemctl(action: &str, unit: &str) -> Result<(), String> {
-    let systemctl = Path::new("/usr/bin/systemctl");
-    if !is_trusted_root_executable(systemctl) {
-        return Err("trusted /usr/bin/systemctl executable was not found".into());
-    }
-    let mut command = Command::new(systemctl);
-    command.arg(action);
-    if action != "daemon-reload" {
-        command.arg(unit);
-    }
-    let output = command
-        .output()
-        .map_err(|error| format!("unable to start systemctl: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-    }
-}
 
 #[cfg(not(any(kani, verus)))]
 fn command_succeeds(program: &str, args: &[&str]) -> bool {

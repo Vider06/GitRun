@@ -690,7 +690,7 @@ def check_recovery_service_manager_contract(errors: list[str]) -> None:
         )
 
 
-def strip_rust_comments(source: str):
+def strip_rust_comments(source: str) -> str:
     """Remove Rust comments without deleting text inside normal/raw strings."""
     chars = list(source)
     index = 0

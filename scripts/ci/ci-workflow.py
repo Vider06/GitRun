@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import threading
 import queue
+import signal
 import time
 import urllib.error
 import urllib.request
@@ -3831,6 +3832,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=1,
+        start_new_session=True,
     )
     assert process.stdout is not None
     lines = queue.Queue()
@@ -3848,31 +3850,75 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
     reader.start()
     output = []
 
+    deadline = None if timeout is None else started + timeout
+
+    def terminate_owned_process_group():
+        # The child has its own session/process group. Terminate descendants
+        # that inherited stdout as well as the direct subprocess.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        reader.join(timeout=0.1)
+        if reader.is_alive():
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+    reader_finished = False
     while True:
-        wait_for = None
-        if timeout is not None and process.poll() is None:
-            wait_for = max(0.0, timeout - (time.monotonic() - started))
+        wait_for = None if deadline is None else max(0.0, deadline - time.monotonic())
         try:
             item = lines.get(timeout=wait_for)
         except queue.Empty:
-            if process.poll() is None:
-                timed_out = True
-                process.kill()
-                break
-            continue
+            timed_out = True
+            terminate_owned_process_group()
+            break
         if item is None:
+            reader_finished = True
             break
         output.append(item)
         rendered = cargo_console_text(item) if is_cargo else item
         if rendered:
             print(rendered, end="", flush=True)
 
+    # EOF on stdout does not imply the child has exited. Conversely, a
+    # descendant may keep stdout open after the direct child exits. Both waits
+    # are bounded by the same deadline.
+    if not timed_out:
+        try:
+            if deadline is None:
+                process.wait()
+            else:
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            terminate_owned_process_group()
+
     if timed_out:
-        # Drain the reader after termination so the log file still contains
-        # every byte emitted before the child exited.
-        while lines.get() is not None:
-            pass
-    returncode = process.wait()
+        # Preserve every queued diagnostic, including a final partial line,
+        # without requiring EOF from a descendant outside the owned group.
+        drain_deadline = time.monotonic() + 0.5
+        while not reader_finished and time.monotonic() < drain_deadline:
+            try:
+                item = lines.get(timeout=max(0.0, drain_deadline - time.monotonic()))
+            except queue.Empty:
+                break
+            if item is None:
+                reader_finished = True
+                break
+            output.append(item)
+            rendered = cargo_console_text(item) if is_cargo else item
+            if rendered:
+                print(rendered, end="", flush=True)
+        reader.join(timeout=0.1)
+    returncode = process.returncode if process.returncode is not None else process.wait()
     output_text = "".join(output)
     (logdir / (slug + ".log")).write_text(output_text, encoding="utf-8")
     if timed_out:

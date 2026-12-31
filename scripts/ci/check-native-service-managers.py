@@ -60,6 +60,7 @@ REQUIRED = {
         "before gitrun gitrun-gsr",
     ),
     "packaging/runit/gitrun-control/run": (
+        "exec 2>&1",
         "chpst -u root:gitrun-control",
         "/run/gitrun-control",
         "chmod 2750",
@@ -87,7 +88,13 @@ REQUIRED = {
         "stop",
         "rc-update del",
     ),
-    "packaging/xbps/INSTALL": ('"${ACTION:-}"', '"${UPDATE:-no}"', "sv restart"),
+    "packaging/xbps/INSTALL": (
+        '"${ACTION:-}"',
+        '"${UPDATE:-no}"',
+        'status="$(sv status "$path" 2>&1 || true)"',
+        '"run: "*)',
+        "sv restart",
+    ),
     "packaging/xbps/REMOVE": (
         '"${ACTION:-}"',
         '"${UPDATE:-no}"',
@@ -350,6 +357,7 @@ def main() -> int:
         )[0]
         if (
             "expected_runit_service_link(&link, service_name)" not in runit_restart_body
+            or "runit_status_is_running(&output.stdout)" not in runit_restart_body
             or "read_link(link)" not in setup
             or "symlink_metadata(link)" not in setup
         ):
@@ -449,6 +457,12 @@ def main() -> int:
             fail(f"XBPS package builder does not enforce {marker}", errors)
 
     xbps_packaging = read("scripts/ci/ci-packaging.py", errors)
+    apk_openrc_loops = '("gitrun", "gitrun-gsr", "gitrun-control")'
+    if xbps_packaging.count(apk_openrc_loops) < 2:
+        fail("APK packaging must stage and certify all three OpenRC services", errors)
+    if xbps_packaging.count('"etc/init.d/gitrun-control"') < 2:
+        fail("both APK archive checks must require gitrun-control", errors)
+
     xbps_stage = xbps_packaging.split('xbps_stage = TEMP / "xbps-stage"', 1)
     if len(xbps_stage) != 2:
         fail("Server XBPS packaging must create its dedicated staging tree", errors)

@@ -4354,6 +4354,19 @@ fn validate_env_file_value(key: &str, value: &str) -> Result<(), String> {
 mod tests {
     use gitrun_platform::PackageManager;
 
+    #[test]
+    fn expected_systemd_resources_follow_the_installed_binary_path() {
+        let resources = super::expected_native_service_resources(
+            gitrun_platform::ServiceManager::Systemd,
+            Path::new("/usr/bin/gitrun"),
+        )
+        .unwrap();
+        assert_eq!(resources.len(), 3);
+        assert!(resources[0].1.contains("ExecStart=/usr/bin/gitrun scheduler"));
+        assert!(resources[1].1.contains("ExecStart=/usr/bin/gitrun gsr-watchdog"));
+        assert!(resources[2].1.contains("ExecStart=/usr/bin/gitrun control-manager"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn legacy_trusted_file_migration_replaces_inode_and_revokes_old_writer() {

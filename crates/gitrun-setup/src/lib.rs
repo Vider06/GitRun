@@ -369,6 +369,7 @@ pub fn prepare_directories(
 /// /usr/share/gitrun/version.txt are installed by the package.
 #[cfg(not(any(kani, verus)))]
 pub fn prepare_system_directories(owner_uid: Option<u32>) -> Result<(), SetupError> {
+    eprintln!("[DIAG][setup] stage=prepare_system_directories");
     let config_dir = Path::new("/etc/gitrun");
     let state_dir = Path::new("/var/lib/gitrun");
     let log_dir = Path::new("/var/log/gitrun");
@@ -2591,22 +2592,31 @@ fn build_image(tag: &str, context: &Path, dockerfile: &Path) -> Result<(), Setup
 
 #[cfg(not(any(kani, verus)))]
 fn ensure_directory(path: &Path, mode: u32) -> Result<(), SetupError> {
+    eprintln!("[DIAG][setup] stage=ensure_directory path={}", path.display());
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(SetupError::InvalidRuntimeDir);
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(SetupError::Command(format!(
+            "inspect directory {}: {error}", path.display()
+        ))),
     }
-    fs::create_dir_all(path)?;
+    fs::create_dir_all(path).map_err(|error| SetupError::Command(format!(
+        "create directory {}: {error}", path.display()
+    )))?;
     // Re-check the final entry without following it. For privileged bootstrap
     // paths, the parent is secured before this helper is called.
-    let metadata = fs::symlink_metadata(path)?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| SetupError::Command(format!(
+        "inspect created directory {}: {error}", path.display()
+    )))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(SetupError::InvalidRuntimeDir);
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| {
+        SetupError::Command(format!("set permissions on {}: {error}", path.display()))
+    })?;
     Ok(())
 }
 
@@ -2738,7 +2748,13 @@ fn write_resource(path: &Path, content: &str, mode: u32) -> Result<(), SetupErro
     use std::io::Write;
 
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|error| {
+            SetupError::Command(format!(
+                "create parent directory {} for resource {}: {error}",
+                parent.display(),
+                path.display()
+            ))
+        })?;
     }
 
     // Open with the final mode set atomically at creation time (subject to umask,
@@ -3321,9 +3337,16 @@ fn ensure_root_owned_directory_chain(directory: &Path) -> Result<(), SetupError>
         let metadata = match fs::symlink_metadata(&prefix) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&prefix)?;
-                fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755))?;
-                fs::symlink_metadata(&prefix)?
+                fs::create_dir(&prefix).map_err(|error| SetupError::Command(format!(
+                    "create trusted directory {}: {error}", prefix.display()
+                )))?;
+                fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755))
+                    .map_err(|error| SetupError::Command(format!(
+                        "set permissions on trusted directory {}: {error}", prefix.display()
+                    )))?;
+                fs::symlink_metadata(&prefix).map_err(|error| SetupError::Command(format!(
+                    "inspect trusted directory {} after creation: {error}", prefix.display()
+                )))?
             }
             Err(error) => return Err(error.into()),
         };
@@ -3350,6 +3373,7 @@ fn repair_system_runtime_directory(
 ) -> Result<(), SetupError> {
     validate_runtime_directory_path(directory)?;
 
+    eprintln!("[DIAG][setup] stage=repair_runtime_directory path={}", directory.display());
     let parent = directory.parent().ok_or_else(|| {
         SetupError::Command("runtime state directory has no parent directory".into())
     })?;
@@ -3376,7 +3400,9 @@ fn repair_system_runtime_directory(
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(directory)?;
+            fs::create_dir_all(directory).map_err(|error| SetupError::Command(format!(
+                "create runtime state directory {}: {error}", directory.display()
+            )))?;
         }
         Err(error) => return Err(error.into()),
     }

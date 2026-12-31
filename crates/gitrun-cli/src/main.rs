@@ -1946,13 +1946,44 @@ fn is_interactive_terminal_setup(command: &Command) -> bool {
 #[cfg(unix)]
 fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
     use std::os::fd::RawFd;
+    use std::os::unix::fs::MetadataExt;
 
     let Some(value) = std::env::var_os("GITRUN_MAINTENANCE_LOCK_FD") else {
         return Ok(());
     };
-    let fd = value.to_string_lossy().parse::<RawFd>().map_err(|_| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid maintenance lock descriptor")
-    })?;
+    let fd = match value.to_string_lossy().parse::<RawFd>() {
+        Ok(fd) => fd,
+        Err(_) => {
+            std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+            return Ok(());
+        }
+    };
+    // Do not let an externally supplied environment variable change the
+    // close-on-exec flag on an unrelated descriptor. Only accept the exact
+    // root-owned maintenance lock opened by the Control Manager.
+    let lock_path = Path::new("/run/gitrun-control-maintenance.lock");
+    let Ok(path_metadata) = std::fs::symlink_metadata(lock_path) else {
+        std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+        return Ok(());
+    };
+    let mut fd_metadata = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    if unsafe { libc::fstat(fd, fd_metadata.as_mut_ptr()) } != 0 {
+        std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+        return Ok(());
+    }
+    let fd_metadata = unsafe { fd_metadata.assume_init() };
+    if path_metadata.file_type().is_symlink()
+        || !path_metadata.is_file()
+        || path_metadata.uid() != 0
+        || fd_metadata.st_uid != 0
+        || fd_metadata.st_mode & libc::S_IFMT != libc::S_IFREG
+        || fd_metadata.st_nlink != 1
+        || fd_metadata.st_dev as u64 != path_metadata.dev()
+        || fd_metadata.st_ino as u64 != path_metadata.ino()
+    {
+        std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+        return Ok(());
+    }
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
         return Err(std::io::Error::last_os_error());

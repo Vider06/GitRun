@@ -36,14 +36,17 @@ def ghfile(var, data):
 
 def run(args, env=None, check=True, capture=False, cwd=ROOT):
     print("+", " ".join(args), flush=True)
+    child_env = env
     if args and Path(str(args[0])).name.startswith("python"):
         print(
             f"[DIAGNOSTIC] Python subprocess invoked | script={args[1] if len(args) > 1 else '<module>'} "
             f"| monotonic={time.monotonic():.6f}",
             flush=True,
         )
+        child_env = os.environ.copy() if env is None else env.copy()
+        child_env["PYTHONUNBUFFERED"] = "1"
     p = subprocess.run(
-        args, cwd=cwd, env=env, text=True, capture_output=capture, check=False
+        args, cwd=cwd, env=child_env, text=True, capture_output=capture, check=False
     )
     if check and p.returncode:
         raise subprocess.CalledProcessError(p.returncode, args)
@@ -3809,18 +3812,21 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
     print("+", " ".join(map(str, args)), flush=True)
     is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
     is_python = bool(args) and Path(str(args[0])).name.startswith("python")
+    child_env = env
     if is_python:
         print(
             f"[DIAGNOSTIC] Python subprocess invoked | script={args[1] if len(args) > 1 else '<module>'} "
             f"| monotonic={time.monotonic():.6f}",
             flush=True,
         )
+        child_env = os.environ.copy() if env is None else env.copy()
+        child_env["PYTHONUNBUFFERED"] = "1"
 
     timed_out = False
     process = subprocess.Popen(
         list(map(str, args)),
         cwd=cwd,
-        env=env,
+        env=child_env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

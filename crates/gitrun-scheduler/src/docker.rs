@@ -4058,8 +4058,10 @@ mod tests {
 
     #[test]
     fn default_runner_home_tmpfs_mount_is_executable_and_bounded() {
+        let config = gitrun_core::Config::default();
+        assert_eq!(config.runner_home_backend, "tmpfs");
         assert_eq!(
-            runner_home_tmpfs_mount_argument("8g"),
+            runner_home_tmpfs_mount_argument(&config.runner_home_size),
             "/home/runner/actions-runner:rw,nosuid,nodev,exec,size=8g"
         );
     }

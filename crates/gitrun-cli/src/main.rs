@@ -931,15 +931,40 @@ fn update_command(
                 &backup_root,
             )
             .err();
-            let restart_error = gitrun_setup::ensure_control_manager_service_with_binary(
+            let service_restore_error = gitrun_setup::ensure_control_manager_service_with_binary(
                 desktop_uid,
                 &gitrun_binary,
             )
             .err();
+            let scheduler_restore_error = restart_scheduler_service().err();
             return Err(format!(
-                "Control Manager installation failed: {error}; rollback: {}; native service recovery: {}",
+                "Control Manager installation failed: {error}; rollback: {}; native service recovery: {}; scheduler recovery: {}",
                 rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                restart_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
+                scheduler_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+            ).into());
+        }
+
+        if let Err(error) = restart_scheduler_service() {
+            let rollback_error = rollback_installed_update_with_config(
+                &backup,
+                &artifacts,
+                &version_file,
+                config_path.as_deref(),
+                &backup_root,
+            )
+            .err();
+            let service_restore_error = gitrun_setup::ensure_control_manager_service_with_binary(
+                desktop_uid,
+                &gitrun_binary,
+            )
+            .err();
+            let scheduler_restore_error = restart_scheduler_service().err();
+            return Err(format!(
+                "updater-stopped scheduler could not be restarted: {error}; rollback: {}; service recovery: {}; scheduler recovery: {}",
+                rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
+                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
+                scheduler_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
             ).into());
         }
 
@@ -957,24 +982,27 @@ fn update_command(
                 config_path.as_deref(),
                 &backup_root,
             );
-            let restore_result = gitrun_setup::ensure_control_manager_service_with_binary(
+            let service_restore_result = gitrun_setup::ensure_control_manager_service_with_binary(
                 desktop_uid,
                 &gitrun_binary,
             );
-            return match (rollback_result, restore_result) {
-                (Ok(()), Ok(())) => Err(format!(
-                    "post-update doctor failed; GitRun was rolled back and the previous native services restarted: {error}"
-                ).into()),
-                (Err(rollback_error), Ok(())) => Err(format!(
-                    "post-update doctor failed: {error}; rollback also failed: {rollback_error}"
-                ).into()),
-                (Ok(()), Err(restore_error)) => Err(format!(
-                    "post-update doctor failed and the rolled-back native services could not restart: {error}; restore restart failed: {restore_error}"
-                ).into()),
-                (Err(rollback_error), Err(restore_error)) => Err(format!(
-                    "post-update doctor failed: {error}; rollback failed: {rollback_error}; previous native service restart failed: {restore_error}"
-                ).into()),
+            let scheduler_restore_result = restart_scheduler_service();
+            let mut recovery_errors = Vec::new();
+            if let Err(rollback_error) = rollback_result {
+                recovery_errors.push(format!("rollback failed: {rollback_error}"));
+            }
+            if let Err(restore_error) = service_restore_result {
+                recovery_errors.push(format!("native service restore failed: {restore_error}"));
+            }
+            if let Err(scheduler_error) = scheduler_restore_result {
+                recovery_errors.push(format!("scheduler restore failed: {scheduler_error}"));
+            }
+            let recovery = if recovery_errors.is_empty() {
+                "rollback and scheduler recovery succeeded".to_owned()
+            } else {
+                recovery_errors.join("; ")
             };
+            return Err(format!("post-update doctor failed: {error}; {recovery}").into());
         }
 
         presenter.transition(presenter::ValidationState::Success);

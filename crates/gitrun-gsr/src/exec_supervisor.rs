@@ -728,12 +728,11 @@ mod linux {
                                 debug_stage("seccomp:exec-completed", exec_pid);
                                 if former_tid != exec_pid {
                                     tracees.remove(&former_tid);
-                                    vfork_blocked_parents.remove(&former_tid);
-                                    // A non-leader exec replaces the thread-group leader
-                                    // with exec_pid. The replacement is no longer blocked
-                                    // in vfork, even if the old leader notification arrives
-                                    // later or is not delivered.
-                                    vfork_blocked_parents.remove(&exec_pid);
+                                    clear_nonleader_exec_vfork_state(
+                                        former_tid,
+                                        exec_pid,
+                                        &mut vfork_blocked_parents,
+                                    );
                                     // A non-leader exec adopts the TGID as its
                                     // new PID. Do not try to resume the former
                                     // leader a second time with a stale signal.
@@ -844,6 +843,18 @@ mod linux {
         vfork_blocked_parents: &mut HashSet<libc::pid_t>,
     ) {
         vfork_blocked_parents.remove(&parent);
+    }
+
+    fn clear_nonleader_exec_vfork_state(
+        former_tid: libc::pid_t,
+        exec_pid: libc::pid_t,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
+    ) {
+        // A non-leader exec adopts the thread-group PID. Clear both the old
+        // caller TID and the replacement PID: the latter may still be present
+        // from a vfork-blocked leader whose completion event is not delivered.
+        vfork_blocked_parents.remove(&former_tid);
+        vfork_blocked_parents.remove(&exec_pid);
     }
 
     fn pending_tracees_to_freeze(
@@ -1503,6 +1514,21 @@ mod linux {
 
         fn test_pid() -> libc::pid_t {
             123
+        }
+
+        #[test]
+        fn nonleader_exec_clears_the_replacement_leaders_vfork_block() {
+            let former_tid = 101;
+            let exec_pid = 100;
+            let mut blocked = HashSet::from([exec_pid]);
+
+            clear_nonleader_exec_vfork_state(former_tid, exec_pid, &mut blocked);
+
+            assert!(
+                !blocked.contains(&exec_pid),
+                "the replacement process must not remain excluded from peer freezing"
+            );
+            assert!(!blocked.contains(&former_tid));
         }
 
         #[test]

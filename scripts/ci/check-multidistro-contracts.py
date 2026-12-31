@@ -610,7 +610,7 @@ def check_setup_native_lifecycle_contract(errors: list[str]) -> None:
         errors.append("Docker bootstrap must not trigger a full Arch system upgrade")
 
     install_services = setup.split("fn install_gitrun_service_definitions", 1)[1].split(
-        "fn start_gitrun_services", 1
+        "fn start_gitrun_service", 1
     )[0]
     start_services = setup.split("fn start_gitrun_services", 1)[1].split(
         "fn stop_gitrun_services", 1

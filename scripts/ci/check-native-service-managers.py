@@ -187,7 +187,7 @@ def main() -> int:
     if len(install_block) != 2 or len(start_block) != 2:
         fail("gitrun-setup service install/start functions are missing", errors)
     else:
-        install_body = install_block[1].split("fn start_gitrun_services", 1)[0]
+        install_body = install_block[1].split("fn start_gitrun_service", 1)[0]
         start_body = start_block[1].split("fn stop_gitrun_services", 1)[0]
         if "ensure_runit_service_link(service)" in install_body:
             fail(

@@ -503,7 +503,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── rust-lint ──
   rust-lint:
     name: Rust lint (fmt, clippy, docs)
-    needs: [cargo-lock, python-quality, workflows, repository]
+    needs: [cargo-lock, python-quality, workflows]
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60

@@ -3982,8 +3982,10 @@ fn execute_mount_namespace(
                             if reopened_staging_fd >= 0 {
                                 let _ = libc::close(reopened_staging_fd);
                             }
-                            let _ = libc::dprintf(
-                                2,
+                            let mut diagnostic = [0_i8; 512];
+                            let diagnostic_len = libc::snprintf(
+                                diagnostic.as_mut_ptr(),
+                                diagnostic.len(),
                                 c"[gitrun] unmount failed errno=%d (%s); expected_mount_id=%u; reopened_mount_id=%u; reopen_errno=%d; restore_errno=%d (%s); restored=%d\n".as_ptr(),
                                 umount_errno,
                                 libc::strerror(umount_errno),
@@ -3994,6 +3996,10 @@ fn execute_mount_namespace(
                                 libc::strerror(restore_errno),
                                 if restored { 1 } else { 0 },
                             );
+                            if diagnostic_len > 0 {
+                                let diagnostic_bytes = (diagnostic_len as usize).min(diagnostic.len() - 1);
+                                let _ = libc::write(2, diagnostic.as_ptr().cast(), diagnostic_bytes);
+                            }
                             if restored {
                                 let _ = libc::unlinkat(
                                     run_fd,

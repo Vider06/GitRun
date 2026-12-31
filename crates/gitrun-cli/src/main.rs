@@ -2009,14 +2009,14 @@ fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
 }
 
 fn main() {
-    if let Err(error) = restore_maintenance_lock_close_on_exec() {
-        std::eprintln!("GitRun: unable to secure inherited maintenance lock descriptor: {error}");
-        std::process::exit(2);
-    }
-    // This guard runs before internal subcommand dispatch so Android cannot
-    // enter watchdog, privileged-control or normal CLI code paths.
+    // Reject unsupported Android runtimes before any CLI initialization or
+    // internal subcommand dispatch.
     if let Err(reason) = gitrun_platform::ensure_supported_runtime() {
         std::eprintln!("GitRun: {reason}");
+        std::process::exit(2);
+    }
+    if let Err(error) = restore_maintenance_lock_close_on_exec() {
+        std::eprintln!("GitRun: unable to secure inherited maintenance lock descriptor: {error}");
         std::process::exit(2);
     }
 

@@ -169,6 +169,9 @@ mod linux {
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
     const CLONE_UNTRACED_FLAG: u32 = 0x0080_0000;
     const SECCOMP_DATA_ARGS_OFFSET: u32 = 16;
+    // Linux UAPI: FS_IOC_FSSETXATTR = _IOW('X', 32, struct fsxattr).
+    // Deny it so the workflow UID cannot move owned inodes out of its XFS project quota.
+    const FS_IOC_FSSETXATTR: u32 = 0x401c_5820;
     // x32 shares AUDIT_ARCH_X86_64 but sets this bit in syscall numbers.
     // Refuse that ABI rather than letting its exec syscalls bypass tracing.
     const X32_SYSCALL_BIT: u32 = 0x4000_0000;
@@ -486,19 +489,19 @@ mod linux {
             },
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 9,
+                jt: 14,
                 jf: 0,
                 k: libc::SYS_execve as u32,
             },
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 8,
+                jt: 13,
                 jf: 0,
                 k: libc::SYS_execveat as u32,
             },
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 2,
+                jt: 7,
                 jf: 0,
                 k: libc::SYS_clone as u32,
             },
@@ -507,9 +510,43 @@ mod linux {
                 // BPF cannot dereference. Return ENOSYS so callers can use
                 // clone instead, where CLONE_UNTRACED can be checked here.
                 code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 5,
+                jt: 10,
                 jf: 0,
                 k: libc::SYS_clone3 as u32,
+            },
+            // Workflow processes may own files in their XFS project. The VFS
+            // permits inode owners to change project IDs on supported kernels,
+            // so deny only the project-attribute setter while leaving ordinary
+            // ioctl operations available.
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 4,
+                k: libc::SYS_ioctl as u32,
+            },
+            libc::sock_filter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_DATA_ARGS_OFFSET + 8,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 1,
+                k: FS_IOC_FSSETXATTR,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ALLOW,
             },
             libc::sock_filter {
                 code: BPF_RET | BPF_K,

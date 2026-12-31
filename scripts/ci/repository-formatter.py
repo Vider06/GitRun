@@ -41,7 +41,7 @@ def ensure_shfmt() -> Path:
         archive.replace(binary)
         binary.chmod(0o755)
     version = execute([binary, "--version"]).strip()
-    if version != "3.14.1":
+    if version.lstrip("v") != "3.14.1":
         raise RuntimeError(f"expected shfmt 3.14.1, got {version}")
     return binary
 

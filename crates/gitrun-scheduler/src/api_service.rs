@@ -3997,8 +3997,10 @@ fn execute_mount_namespace(
                                 if restored { 1 } else { 0 },
                             );
                             if diagnostic_len > 0 {
-                                let diagnostic_bytes = (diagnostic_len as usize).min(diagnostic.len() - 1);
-                                let _ = libc::write(2, diagnostic.as_ptr().cast(), diagnostic_bytes);
+                                let diagnostic_bytes =
+                                    (diagnostic_len as usize).min(diagnostic.len() - 1);
+                                let _ =
+                                    libc::write(2, diagnostic.as_ptr().cast(), diagnostic_bytes);
                             }
                             if restored {
                                 let _ = libc::unlinkat(

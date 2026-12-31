@@ -326,7 +326,8 @@ def commit_and_push() -> None:
         print(
             "No formatting or executable-mode changes detected; skipping commit and push."
         )
-        dispatch_ci(branch)
+        if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            dispatch_ci(branch)
         return
     if status.returncode != 1:
         raise RuntimeError("cannot inspect staged formatter changes")

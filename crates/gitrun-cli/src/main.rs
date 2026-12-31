@@ -1915,7 +1915,34 @@ fn is_interactive_terminal_setup(command: &Command) -> bool {
     matches!(command, Command::Setup { terminal: true })
 }
 
+#[cfg(unix)]
+fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
+    use std::os::fd::RawFd;
+
+    let Some(value) = std::env::var_os("GITRUN_MAINTENANCE_LOCK_FD") else {
+        return Ok(());
+    };
+    let fd = value.to_string_lossy().parse::<RawFd>().map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid maintenance lock descriptor")
+    })?;
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
+    Ok(())
+}
+
 fn main() {
+    if let Err(error) = restore_maintenance_lock_close_on_exec() {
+        std::eprintln!("GitRun: unable to secure inherited maintenance lock descriptor: {error}");
+        std::process::exit(2);
+    }
     // This guard runs before internal subcommand dispatch so Android cannot
     // enter watchdog, privileged-control or normal CLI code paths.
     if let Err(reason) = gitrun_platform::ensure_supported_runtime() {

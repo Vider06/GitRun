@@ -747,16 +747,6 @@ fn schedule_detached_maintenance_task(
         }
         return Err(format!("cannot acquire maintenance lock: {error}"));
     }
-    let descriptor_flags = unsafe { libc::fcntl(lock_fd, libc::F_GETFD) };
-    if descriptor_flags < 0
-        || unsafe { libc::fcntl(lock_fd, libc::F_SETFD, descriptor_flags & !libc::FD_CLOEXEC) } < 0
-    {
-        return Err(format!(
-            "cannot preserve maintenance lock across process launch: {}",
-            io::Error::last_os_error()
-        ));
-    }
-
     let log_dir = Path::new("/var/log/gitrun");
     let log_dir_meta = fs::symlink_metadata(log_dir)
         .map_err(|error| format!("cannot inspect maintenance log directory: {error}"))?;
@@ -794,16 +784,23 @@ fn schedule_detached_maintenance_task(
     let mut command = Command::new(executable);
     command
         .args(arguments)
+        .env("GITRUN_MAINTENANCE_LOCK_FD", lock_fd.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr));
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::setsid() == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
+                return Err(io::Error::last_os_error());
             }
+            // Keep the descriptor close-on-exec in the parent. Only this
+            // detached child inherits it; the CLI restores CLOEXEC as soon
+            // as it starts, before launching any service or helper process.
+            let flags = libc::fcntl(lock_fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(lock_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         });
     }
     let child = command

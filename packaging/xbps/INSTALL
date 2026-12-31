@@ -8,12 +8,12 @@ post)
   if [ "${UPDATE:-no}" = "yes" ] && command -v sv >/dev/null 2>&1; then
     for service in gitrun-control gitrun gitrun-gsr; do
       path="/var/service/$service"
-      status="$(sv status "$path" 2>&1 || true)"
-      case "$status" in
-        "run: "*) ;;
-        *) continue ;;
-      esac
       if [ -L "$path" ]; then
+        status="$(sv status "$path" 2>&1 || true)"
+        case "$status" in
+          "run: "*) ;;
+          *) continue ;;
+        esac
         sv restart "$path" >/dev/null 2>&1 || {
           echo "gitrun XBPS: warning: failed to restart active $service" >&2
         }

@@ -3069,6 +3069,13 @@ fn expected_runit_service_link(link: &Path, service: &str) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn runit_status_is_running(output: &[u8]) -> bool {
+    String::from_utf8_lossy(output)
+        .lines()
+        .any(|line| line.starts_with("run: "))
+}
+
+#[cfg(not(any(kani, verus)))]
 fn restart_active_gitrun_services(
     manager: gitrun_platform::ServiceManager,
     program: &Path,
@@ -3094,11 +3101,15 @@ fn restart_active_gitrun_services(
 
         let command = gitrun_platform::service_command(manager, ServiceAction::Status, service);
         let active = command.candidates.iter().any(|candidate| {
-            Path::new(candidate) == program
-                && Command::new(program)
-                    .args(&command.args)
-                    .status()
-                    .is_ok_and(|status| status.success())
+            if Path::new(candidate) != program {
+                return false;
+            }
+            let Ok(output) = Command::new(program).args(&command.args).output() else {
+                return false;
+            };
+            output.status.success()
+                && (manager != gitrun_platform::ServiceManager::Runit
+                    || runit_status_is_running(&output.stdout))
         });
         if !active {
             continue;

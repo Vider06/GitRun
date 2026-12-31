@@ -3837,6 +3837,30 @@ fn execute_mount_namespace(
                             let _ = libc::close(run_fd);
                             libc::_exit(66);
                         }
+                        // Reopen after relocation: the pre-move descriptor can still
+                        // refer to the covered staging mountpoint rather than this mount.
+                        let _ = libc::close(staging_fd);
+                        let relocated_staging_fd = libc::syscall(
+                            libc::SYS_openat2,
+                            run_fd,
+                            staging_name.as_ptr(),
+                            &OpenHow {
+                                flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                                    as u64,
+                                mode: 0,
+                                resolve: 0x02 | 0x04 | 0x08,
+                            } as *const OpenHow,
+                            std::mem::size_of::<OpenHow>(),
+                        ) as libc::c_int;
+                        if relocated_staging_fd < 0
+                            || mount_id_from_fd(relocated_staging_fd) != Some(expected_mount_id)
+                        {
+                            if relocated_staging_fd >= 0 {
+                                let _ = libc::close(relocated_staging_fd);
+                            }
+                            let _ = libc::close(run_fd);
+                            libc::_exit(67);
+                        }
 
                         let staging_path = match CString::new(format!(
                             "/run/gitrun/{}",
@@ -3844,13 +3868,14 @@ fn execute_mount_namespace(
                         )) {
                             Ok(path) => path,
                             Err(_) => {
+                                let _ = libc::close(relocated_staging_fd);
                                 let _ = libc::close(run_fd);
                                 libc::_exit(66);
                             }
                         };
                         if libc::umount2(staging_path.as_ptr(), 0) != 0 {
-                            // Restore a busy mount to its recorded target. The staging
-                            // descriptor pins the mount while the target is reopened.
+                            // Restore a busy mount to its recorded target. This reopened
+                            // descriptor pins the relocated mount after identity checks.
                             let restore_fd = libc::syscall(
                                 libc::SYS_openat2,
                                 root_fd,
@@ -3866,7 +3891,7 @@ fn execute_mount_namespace(
                             let restored = if restore_fd >= 0 {
                                 let result = libc::syscall(
                                     libc::SYS_move_mount,
-                                    staging_fd,
+                                    relocated_staging_fd,
                                     c"".as_ptr(),
                                     restore_fd,
                                     c"".as_ptr(),
@@ -3877,7 +3902,7 @@ fn execute_mount_namespace(
                             } else {
                                 false
                             };
-                            let _ = libc::close(staging_fd);
+                            let _ = libc::close(relocated_staging_fd);
                             if restored {
                                 let _ = libc::unlinkat(
                                     run_fd,
@@ -3888,7 +3913,7 @@ fn execute_mount_namespace(
                             let _ = libc::close(run_fd);
                             libc::_exit(if restored { 47 } else { 67 });
                         }
-                        let _ = libc::close(staging_fd);
+                        let _ = libc::close(relocated_staging_fd);
                         let removed = libc::unlinkat(
                             run_fd,
                             staging_name.as_ptr(),

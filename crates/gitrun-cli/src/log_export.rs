@@ -95,7 +95,7 @@ mod linux {
         }
     }
 
-    pub(super) fn read_line(stream: &mut TcpStream, limit: usize) -> io::Result<String> {
+    pub(super) fn read_line(stream: &mut impl Read, limit: usize) -> io::Result<String> {
         let mut bytes = Vec::with_capacity(64);
         loop {
             let mut byte = [0_u8; 1];
@@ -120,7 +120,7 @@ mod linux {
         stream.write_all(b"\n")
     }
 
-    pub(super) fn read_payload(stream: &mut TcpStream, header: &str) -> io::Result<Vec<u8>> {
+    pub(super) fn read_payload(stream: &mut impl Read, header: &str) -> io::Result<Vec<u8>> {
         let Some(length_text) = header.strip_prefix("LOGS ") else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -728,22 +728,13 @@ pub(crate) fn run(_target: Option<&str>, _source: Option<&str>) -> io::Result<i3
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::linux::{read_line, read_payload, valid_source, valid_target};
-    use std::{
-        io::Write,
-        net::{TcpListener, TcpStream},
-        thread,
-    };
+    use std::{io::Write, os::unix::net::UnixStream};
 
-    fn stream_with_bytes(bytes: &'static [u8]) -> TcpStream {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let writer = thread::spawn(move || {
-            let mut stream = TcpStream::connect(address).unwrap();
-            stream.write_all(bytes).unwrap();
-        });
-        let (stream, _) = listener.accept().unwrap();
-        writer.join().unwrap();
-        stream
+    fn stream_with_bytes(bytes: &'static [u8]) -> UnixStream {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(bytes).unwrap();
+        drop(writer);
+        reader
     }
 
     #[cfg(unix)]

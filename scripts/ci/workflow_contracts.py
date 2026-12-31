@@ -6,11 +6,11 @@ import re
 def ci_execution_contract_errors(workflow: str) -> list[str]:
     """Return violations of the strict CI execution contract.
 
-    Only step-level run keys (exactly eight leading spaces) are inspected;
-    workflow/job defaults are deliberately outside this scope.
+    Indented step-level run keys are inspected without assuming a fixed YAML
+    indentation width. Workflow/job defaults remain outside this scope.
     """
     lines = workflow.splitlines()
-    run_lines = [line.strip() for line in lines if re.match(r"^        run:", line)]
+    run_lines = [line.strip() for line in lines if re.match(r"^\s+run:", line)]
     errors = []
 
     if not run_lines:

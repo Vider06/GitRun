@@ -114,5 +114,29 @@ class ArchiveMemberTests(unittest.TestCase):
                 CI.find_archive_file(root, "docker", "docker-cli")
 
 
+class WorkflowExecutionContractTests(unittest.TestCase):
+    def test_run_step_indentation_is_not_fixed_to_eight_spaces(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_workflow_contracts", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  build:
+    steps:
+        - name: bootstrap
+            run: python3 scripts/ci/ci-workflow.py bootstrap
+  summary:
+    steps:
+        - name: summary
+            run: python3 scripts/ci/ci-workflow.py summary
+"""
+        self.assertEqual(helper.ci_execution_contract_errors(workflow), [])
+
+
 if __name__ == "__main__":
     unittest.main()

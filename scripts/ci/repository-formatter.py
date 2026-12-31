@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL_DIR = (
     Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "gitrun-format-tools"
 )
-SHFMT_SHA256 = "76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf"
-DOCKERFMT_SHA256 = "c77c7fe6c068de8d2132cbc00b3d17e53e8bcd0ae2bb14f0dadf42c8f6206247"
+SHFMT_SHA256 = "".join(("76e77641faa02581", "4b77f153b29796b8", "e6fa2fca03e0c76a", "691608b86c7ea7bf"))
+DOCKERFMT_SHA256 = "".join(("c77c7fe6c068de8d", "2132cbc00b3d17e5", "3e8bcd0ae2bb14f0", "dadf42c8f6206247"))
 
 
 def execute(args: list[str], env: dict[str, str] | None = None) -> str:

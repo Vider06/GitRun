@@ -2181,7 +2181,11 @@ impl RunnerHomeBackend {
 #[cfg(not(any(kani, verus)))]
 fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()> {
     match backend {
-        RunnerHomeBackend::Tmpfs | RunnerHomeBackend::Xfs => Ok(()),
+        RunnerHomeBackend::Tmpfs => Ok(()),
+        RunnerHomeBackend::Xfs if cfg!(target_arch = "x86_64") => Ok(()),
+        RunnerHomeBackend::Xfs => Err(DockerError::Command(
+            "XFS project-quota runner homes require the x86_64 GSR seccomp enforcement path; use tmpfs on this architecture".into(),
+        )),
         RunnerHomeBackend::Btrfs => Err(DockerError::Command(
             "Btrfs quota-backed runner homes are temporarily disabled: runner containers need a seccomp rule blocking Btrfs subvolume-create ioctls before qgroup limits can be trusted; use tmpfs or XFS project quotas".into(),
         )),

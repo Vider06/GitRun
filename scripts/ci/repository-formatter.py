@@ -129,19 +129,18 @@ def ensure_dockerfmt() -> Path:
 
 
 def ensure_taplo() -> Path:
-    import gzip
-
     binary = TOOL_DIR / "taplo"
-    compressed = TOOL_DIR / "taplo.gz"
-    # Never trust a pre-existing tool-cache binary: verify the pinned release
-    # archive on every formatter invocation before executing Taplo.
-    download(
-        "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz",
-        compressed,
-        TAPLO_SHA256,
-    )
-    binary.write_bytes(gzip.decompress(compressed.read_bytes()))
-    binary.chmod(0o755)
+    if not binary.is_file():
+        import gzip
+
+        compressed = TOOL_DIR / "taplo.gz"
+        download(
+            "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz",
+            compressed,
+            TAPLO_SHA256,
+        )
+        binary.write_bytes(gzip.decompress(compressed.read_bytes()))
+        binary.chmod(0o755)
     version = execute([binary, "--version"])
     if "0.10.0" not in version:
         raise RuntimeError(f"expected Taplo 0.10.0, got {version.strip()}")

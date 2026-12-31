@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL_DIR = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "gitrun-format-tools"
-SHFMT_SHA256 = ""  # GitHub currently publishes a truncated asset digest for this binary; verify the pinned version after download.
+SHFMT_SHA256 = "76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf"
 DOCKERFMT_SHA256 = "c77c7fe6c068de8d2132cbc00b3d17e53e8bcd0ae2bb14f0dadf42c8f6206247"
 
 def execute(args: list[str], env: dict[str, str] | None = None) -> str:
@@ -37,12 +37,12 @@ def ensure_shfmt() -> Path:
     binary = TOOL_DIR / "shfmt"
     if not binary.is_file():
         archive = TOOL_DIR / "shfmt.download"
-        download("https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_amd64", archive, SHFMT_SHA256)
+        download("https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64", archive, SHFMT_SHA256)
         archive.replace(binary)
         binary.chmod(0o755)
     version = execute([binary, "--version"]).strip()
-    if version != "3.15.0":
-        raise RuntimeError(f"expected shfmt 3.15.0, got {version}")
+    if version != "3.14.1":
+        raise RuntimeError(f"expected shfmt 3.14.1, got {version}")
     return binary
 
 def ensure_dockerfmt() -> Path:

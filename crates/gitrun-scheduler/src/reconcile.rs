@@ -439,6 +439,10 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
     // sort by (is_permanent, -age) so dynamic+oldest goes first).
     // Reserved Dock containers count against the global maximum, but they
     // must not reduce the ordinary runner pool's minimum guarantee.
+    // Pending conversions remain counted in current and permanent_count,
+    // so they still consume the global cap and permanent warm-pool guarantee.
+    // They must not pin an idle dynamic slot in the scale-down floor: freeing
+    // that slot is what lets a blocked permanent runner recreation progress.
     let minimum_total = input
         .min_runners
         .saturating_add(input.reserved_runners)

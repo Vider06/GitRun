@@ -627,9 +627,7 @@ def check_setup_native_lifecycle_contract(errors: list[str]) -> None:
             "runit service links must be created by the shared service-start helper"
         )
     if "start_gitrun_service(manager, &program, service" not in start_services:
-        errors.append(
-            "bootstrap must use the shared single-service start helper"
-        )
+        errors.append("bootstrap must use the shared single-service start helper")
     if "prepare_system_directories(owner_uid)" not in setup:
         errors.append(
             "bootstrap must use the shared persistent-directory preparation helper"

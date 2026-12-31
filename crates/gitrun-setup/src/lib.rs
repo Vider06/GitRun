@@ -2136,7 +2136,10 @@ pub fn start_control_manager_service() -> Result<(), SetupError> {
         SetupError::Command("no supported active service manager was detected".into())
     })?;
     let program = gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
-        SetupError::Command(format!("trusted {} executable was not found", manager.as_str()))
+        SetupError::Command(format!(
+            "trusted {} executable was not found",
+            manager.as_str()
+        ))
     })?;
     start_gitrun_service(manager, &program, "gitrun-control", true)
 }
@@ -2190,9 +2193,15 @@ fn start_gitrun_services() -> Result<(), SetupError> {
         SetupError::Command("no supported active service manager was detected".into())
     })?;
     let program = gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
-        SetupError::Command(format!("trusted {} executable was not found", manager.as_str()))
+        SetupError::Command(format!(
+            "trusted {} executable was not found",
+            manager.as_str()
+        ))
     })?;
-    for (index, service) in ["gitrun-control", "gitrun", "gitrun-gsr"].into_iter().enumerate() {
+    for (index, service) in ["gitrun-control", "gitrun", "gitrun-gsr"]
+        .into_iter()
+        .enumerate()
+    {
         start_gitrun_service(manager, &program, service, index == 0)?;
     }
     Ok(())
@@ -2922,12 +2931,13 @@ pub fn ensure_control_manager_service_with_binary(
         )));
     }
 
-    ensure_control_manager_group().map_err(|error| {
-        SetupError::Command(format!("prepare control-manager group: {error}"))
-    })?;
+    ensure_control_manager_group()
+        .map_err(|error| SetupError::Command(format!("prepare control-manager group: {error}")))?;
     if let Some(uid) = desktop_uid {
         add_user_to_control_group(uid).map_err(|error| {
-            SetupError::Command(format!("add desktop user to control-manager group: {error}"))
+            SetupError::Command(format!(
+                "add desktop user to control-manager group: {error}"
+            ))
         })?;
     }
     let config_path = Path::new("/etc/gitrun/gitrun.env");

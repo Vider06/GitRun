@@ -198,11 +198,16 @@ def main() -> int:
             "fn start_gitrun_services", 1
         )[0]
         if "ensure_runit_service_link(service)" not in single_start:
-            fail("runit links must be created by the shared service-start helper", errors)
+            fail(
+                "runit links must be created by the shared service-start helper", errors
+            )
         if "start_gitrun_service(manager, &program, service" not in start_body:
             fail("bootstrap must use the shared single-service start helper", errors)
         if "prepare_system_directories(owner_uid)" not in setup:
-            fail("bootstrap must use the shared persistent-directory preparation helper", errors)
+            fail(
+                "bootstrap must use the shared persistent-directory preparation helper",
+                errors,
+            )
         if "start_control_manager_service" not in setup:
             fail("E2E must be able to start the control manager through GitRun", errors)
         if "/etc/init.d/gitrun" not in install_body or "/etc/sv" not in install_body:

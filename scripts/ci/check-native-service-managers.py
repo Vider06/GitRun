@@ -213,6 +213,30 @@ def main() -> int:
         if "/etc/init.d/gitrun" not in install_body or "/etc/sv" not in install_body:
             fail("setup must install native OpenRC and runit service trees", errors)
 
+    # The real PID-1 E2E must exercise the same setup/start path and the
+    # package-owned version payload rather than manufacturing runtime state.
+    runtime_e2e = read("scripts/ci/test-native-service-manager-runtime.py", errors)
+    for required in (
+        "iproute2",
+        '"version": ROOT / "version.txt"',
+        '"/usr/share/gitrun/version.txt"',
+        "--start-control-manager",
+    ):
+        if required not in runtime_e2e:
+            fail(f"native service-manager E2E is missing {required!r}", errors)
+    if '"/etc/gitrun /var/log/gitrun /var/service /opt/gitrun"' in runtime_e2e:
+        fail("E2E fixture must not manufacture the runit service directory", errors)
+
+    cross_config = read("Cross.toml", errors)
+    if "RUSTUP_TOOLCHAIN" not in cross_config or "dockerfile" not in cross_config:
+        fail("Cross must pass through the pinned toolchain and use its pinned image Dockerfile", errors)
+    cross_dockerfile = read("docker/cross/x86_64-unknown-linux-musl.Dockerfile", errors)
+    if "rustup toolchain install 1.99.0" not in cross_dockerfile:
+        fail("Cross E2E image must install the repository-pinned Rust toolchain", errors)
+    ci_workflow = read(".github/workflows/ci.yml", errors)
+    if "RUSTUP_TOOLCHAIN: ${{ env.RUST_VERSION }}" not in ci_workflow:
+        fail("native service-manager E2E must pass the pinned toolchain to Cross", errors)
+
     # Systemd remains a first-class service manager on Debian, Fedora, Arch,
     # openSUSE and other systemd-based distributions; do not infer it from the
     # package manager or distro ID.

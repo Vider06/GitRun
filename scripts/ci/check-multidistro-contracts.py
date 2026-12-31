@@ -33,7 +33,7 @@ RUNTIME_BASELINE = {
         "apt-get": 13,
         "dpkg": 12,
         "systemctl": 38,
-        "systemd-path": 28,
+        "systemd-path": 31,
     },
     "crates/gitrun-updater/src/lib.rs": {"apt-get": 14},
     # Updater diagnostics: Debian package identity markers and Control Manager

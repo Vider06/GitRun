@@ -631,7 +631,9 @@ mod tests {
             "an idle dynamic slot must be freed so the pending permanent runner can be recreated"
         );
         assert!(
-            !actions.iter().any(|action| matches!(action, Action::CreateRunner { .. })),
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
             "the pending conversion must continue to consume the global runner cap"
         );
     }

@@ -29,19 +29,27 @@ class CiWorkflowTimeoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="gitrun-ci-timeout-") as directory:
             with patch.dict(os.environ, {"CI_LOGS": directory}):
                 result = MODULE.run_logged(
-                    "timeout descendant regression", [sys.executable, "-c", parent], timeout=0.2
+                    "timeout descendant regression",
+                    [sys.executable, "-c", parent],
+                    timeout=0.2,
                 )
             self.assertFalse(result)
             log = Path(directory) / "timeout_descendant_regression.log"
-            self.assertIn("last diagnostic without newline", log.read_text(encoding="utf-8"))
+            self.assertIn(
+                "last diagnostic without newline", log.read_text(encoding="utf-8")
+            )
 
     def test_timeout_still_applies_after_child_closes_both_output_streams(self) -> None:
         script = "import os,time; os.close(1); os.close(2); time.sleep(5)"
-        with tempfile.TemporaryDirectory(prefix="gitrun-ci-closed-streams-") as directory:
+        with tempfile.TemporaryDirectory(
+            prefix="gitrun-ci-closed-streams-"
+        ) as directory:
             with patch.dict(os.environ, {"CI_LOGS": directory}):
                 started = time.monotonic()
                 result = MODULE.run_logged(
-                    "timeout closed streams regression", [sys.executable, "-c", script], timeout=0.2
+                    "timeout closed streams regression",
+                    [sys.executable, "-c", script],
+                    timeout=0.2,
                 )
                 elapsed = time.monotonic() - started
             self.assertFalse(result)

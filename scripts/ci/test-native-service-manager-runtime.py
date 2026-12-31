@@ -628,9 +628,9 @@ class ServiceManagerCase:
             "found=0; "
             "for executable in /proc/[0-9]*/exe; do "
             "actual=$(stat -Lc '%d:%i' \"$executable\" 2>/dev/null || true); "
-            "if [ \"$actual\" = \"$expected\" ]; then found=1; break; fi; "
+            'if [ "$actual" = "$expected" ]; then found=1; break; fi; '
             "done; "
-            "if [ \"$found\" -ne 1 ]; then "
+            'if [ "$found" -ne 1 ]; then '
             "echo 'no running GitRun process uses the installed executable inode' >&2; "
             "exit 1; fi"
         )
@@ -671,7 +671,9 @@ print("MAINTENANCE_LOCK_RELEASED")
             "python3 -c " + shell_quote(script), capture=True, timeout=150
         )
         if "MAINTENANCE_LOCK_RELEASED" not in result.stdout:
-            raise RuntimeError("OpenRC maintenance lock remained held after service restart")
+            raise RuntimeError(
+                "OpenRC maintenance lock remained held after service restart"
+            )
         self.wait_for_socket()
         self.wait_for_ipc("OpenRC maintenance lock handoff")
 

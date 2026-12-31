@@ -883,7 +883,10 @@ fn control_manager_service_is_active(manager: gitrun_platform::ServiceManager) -
         ManagedService::ControlManager,
     );
     command.candidates.iter().any(|candidate| {
-        let Ok(output) = std::process::Command::new(candidate).args(&command.args).output() else {
+        let Ok(output) = std::process::Command::new(candidate)
+            .args(&command.args)
+            .output()
+        else {
             return false;
         };
         service_status_is_active(manager, output.status.success(), &output.stdout)

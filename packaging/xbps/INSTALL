@@ -11,8 +11,8 @@ post)
       if [ -L "$path" ]; then
         status="$(sv status "$path" 2>&1 || true)"
         case "$status" in
-          "run: "*) ;;
-          *) continue ;;
+        "run: "*) ;;
+        *) continue ;;
         esac
         sv restart "$path" >/dev/null 2>&1 || {
           echo "gitrun XBPS: warning: failed to restart active $service" >&2

@@ -5082,7 +5082,9 @@ mod tests {
 
         let uid = fs::metadata(&root).unwrap().uid();
         assert!(super::preflight_reinstall_path(&root, "state directory", true, Some(uid)).is_ok());
-        assert!(super::preflight_reinstall_path(&settings, "settings file", false, Some(uid)).is_ok());
+        assert!(
+            super::preflight_reinstall_path(&settings, "settings file", false, Some(uid)).is_ok()
+        );
         assert!(super::preflight_reinstall_path(&lock, "settings lock", false, Some(uid)).is_ok());
 
         let hard_link = root.join("settings-alias");

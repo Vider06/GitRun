@@ -585,7 +585,10 @@ pub fn service_unit_is_valid() -> bool {
         ServiceManager::OpenRc => [
             ("/etc/init.d/gitrun", expected(OPENRC_GITRUN)),
             ("/etc/init.d/gitrun-gsr", expected(OPENRC_GITRUN_GSR)),
-            ("/etc/init.d/gitrun-control", expected(OPENRC_GITRUN_CONTROL)),
+            (
+                "/etc/init.d/gitrun-control",
+                expected(OPENRC_GITRUN_CONTROL),
+            ),
         ]
         .into_iter()
         .all(|(path, expected)| installed_service_resource_matches(path, &expected)),
@@ -593,8 +596,14 @@ pub fn service_unit_is_valid() -> bool {
             ("/etc/sv/gitrun/run", expected(RUNIT_GITRUN_RUN)),
             ("/etc/sv/gitrun/log/run", expected(RUNIT_GITRUN_LOG_RUN)),
             ("/etc/sv/gitrun-gsr/run", expected(RUNIT_GITRUN_GSR_RUN)),
-            ("/etc/sv/gitrun-gsr/log/run", expected(RUNIT_GITRUN_GSR_LOG_RUN)),
-            ("/etc/sv/gitrun-control/run", expected(RUNIT_GITRUN_CONTROL_RUN)),
+            (
+                "/etc/sv/gitrun-gsr/log/run",
+                expected(RUNIT_GITRUN_GSR_LOG_RUN),
+            ),
+            (
+                "/etc/sv/gitrun-control/run",
+                expected(RUNIT_GITRUN_CONTROL_RUN),
+            ),
             (
                 "/etc/sv/gitrun-control/log/run",
                 expected(RUNIT_GITRUN_CONTROL_LOG_RUN),

@@ -1674,10 +1674,8 @@ mod linux {
 
                     // Workflow-owned files must not be able to change their
                     // XFS project ID and escape the runner-home quota.
-                    let quota_probe = libc::open(
-                        c"/dev/null".as_ptr(),
-                        libc::O_RDONLY | libc::O_CLOEXEC,
-                    );
+                    let quota_probe =
+                        libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
                     if quota_probe < 0 {
                         libc::_exit(107);
                     }

@@ -15,7 +15,9 @@ SPEC.loader.exec_module(MODULE)
 
 class FormatterDownloadTests(unittest.TestCase):
     def test_download_rejects_missing_checksum_before_network_access(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="gitrun-formatter-checksum-") as directory:
+        with tempfile.TemporaryDirectory(
+            prefix="gitrun-formatter-checksum-"
+        ) as directory:
             destination = Path(directory) / "tool.gz"
             with self.assertRaisesRegex(RuntimeError, "pinned 64-character SHA-256"):
                 MODULE.download("https://invalid.example/tool.gz", destination, "")

@@ -364,6 +364,31 @@ pub fn prepare_directories(
     })
 }
 
+/// Prepare the persistent host directories shared by bootstrap and native
+/// service-manager integration tests. Package-owned payloads such as
+/// /usr/share/gitrun/version.txt are installed by the package.
+#[cfg(not(any(kani, verus)))]
+pub fn prepare_system_directories(owner_uid: Option<u32>) -> Result<(), SetupError> {
+    let config_dir = Path::new("/etc/gitrun");
+    let state_dir = Path::new("/var/lib/gitrun");
+    let log_dir = Path::new("/var/log/gitrun");
+    let cache_dir = Path::new("/var/cache/gitrun");
+    let install_root = Path::new("/opt/gitrun");
+    ensure_directory(config_dir, 0o755)?;
+    repair_system_runtime_directory(state_dir, owner_uid)?;
+    ensure_directory(log_dir, 0o750)?;
+    ensure_directory(cache_dir, 0o750)?;
+    ensure_directory(install_root, 0o755)?;
+    ensure_directory(&state_dir.join("vault"), 0o700)?;
+    let settings_path = GitRunSettings::path_for_state_dir(state_dir);
+    if !settings_path.exists() {
+        GitRunSettings::default()
+            .save(&settings_path)
+            .map_err(|error| SetupError::Io(std::io::Error::other(error.to_string())))?;
+    }
+    Ok(())
+}
+
 #[cfg(not(any(kani, verus)))]
 pub fn config_file_path(config_dir: &Path) -> PathBuf {
     config_dir.join("gitrun.env")
@@ -1469,28 +1494,9 @@ pub fn bootstrap_linux_with_auth_and_profile(
     let root = PathBuf::from("/opt/gitrun");
 
     setup_progress(2, "Preparing GitRun system directories");
-    ensure_directory(&config_dir, 0o755)?;
-    // The scheduler performs privileged Docker and mount operations as root.
-    // Its state directory must therefore not be writable by the desktop/runner
-    // account: otherwise that account could replace root-authored DockRegistry
-    // and mount-lease directory entries even when the files are mode 0600.
-    // Secure the legacy parent before looking up or changing any child entry.
-    repair_system_runtime_directory(&state_dir, owner_uid)?;
-    ensure_directory(&log_dir, 0o750)?;
-    // The updater and privileged control service both use this system cache.
-    // Create it during bootstrap instead of relying on a later command or unit
-    // permission declaration to make the path exist.
-    ensure_directory(&cache_dir, 0o750)?;
-    ensure_directory(&root, 0o755)?;
+    prepare_system_directories(owner_uid)?;
     let vault_dir = state_dir.join("vault");
-    ensure_directory(&vault_dir, 0o700)?;
-
     let settings_path = GitRunSettings::path_for_state_dir(&state_dir);
-    if !settings_path.exists() {
-        GitRunSettings::default()
-            .save(&settings_path)
-            .map_err(|error| SetupError::Io(std::io::Error::other(error.to_string())))?;
-    }
 
     setup_progress(3, "Installing runner, recovery, and service resources");
     let runner_dockerfile = resources::runner_dockerfile_for_profile(runner_profile)?;
@@ -2122,47 +2128,72 @@ fn install_gitrun_service_definitions(recovery_installed: bool) -> Result<(), Se
     Ok(())
 }
 
+/// Start one GitRun service through the same production lifecycle path used
+/// by bootstrap. The test driver uses the control-only entry point.
+#[cfg(not(any(kani, verus)))]
+pub fn start_control_manager_service() -> Result<(), SetupError> {
+    let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
+        SetupError::Command("no supported active service manager was detected".into())
+    })?;
+    let program = gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
+        SetupError::Command(format!("trusted {} executable was not found", manager.as_str()))
+    })?;
+    start_gitrun_service(manager, &program, "gitrun-control", true)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn start_gitrun_service(
+    manager: gitrun_platform::ServiceManager,
+    program: &Path,
+    service: &str,
+    reload_systemd: bool,
+) -> Result<(), SetupError> {
+    match manager {
+        gitrun_platform::ServiceManager::Systemd => {
+            if reload_systemd {
+                run_command(Command::new(program).args(["daemon-reload"]))?;
+            }
+            let unit = format!("{service}.service");
+            run_command(Command::new(program).args(["enable", &unit]))?;
+            run_command(Command::new(program).args(["restart", &unit]))?;
+            run_command(Command::new(program).args(["is-active", "--quiet", &unit]))?;
+        }
+        gitrun_platform::ServiceManager::OpenRc => {
+            run_command(Command::new("/sbin/rc-update").args(["add", service, "default"]))?;
+            run_command(Command::new(program).args([service, "restart"]))?;
+            run_command(Command::new(program).args([service, "status"]))?;
+        }
+        gitrun_platform::ServiceManager::Runit => {
+            ensure_runit_service_link(service)?;
+            let path = format!("/var/service/{service}");
+            let supervise_ok = Path::new(&path).join("supervise/ok");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            while !supervise_ok.exists() {
+                if std::time::Instant::now() >= deadline {
+                    return Err(SetupError::Command(format!(
+                        "runit supervision for {service} did not become ready: {} is missing",
+                        supervise_ok.display()
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            run_command(Command::new(program).args(["up", &path]))?;
+            run_command(Command::new(program).args(["status", &path]))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(any(kani, verus)))]
 fn start_gitrun_services() -> Result<(), SetupError> {
     let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
         SetupError::Command("no supported active service manager was detected".into())
     })?;
     let program = gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
-        SetupError::Command(format!(
-            "trusted {} executable was not found",
-            manager.as_str()
-        ))
+        SetupError::Command(format!("trusted {} executable was not found", manager.as_str()))
     })?;
-    match manager {
-        gitrun_platform::ServiceManager::Systemd => {
-            run_command(Command::new(&program).args(["daemon-reload"]))?;
-            for service in [
-                "gitrun-control.service",
-                "gitrun.service",
-                "gitrun-gsr.service",
-            ] {
-                run_command(Command::new(&program).args(["enable", service]))?;
-                run_command(Command::new(&program).args(["restart", service]))?;
-                run_command(Command::new(&program).args(["is-active", "--quiet", service]))?;
-            }
-        }
-        gitrun_platform::ServiceManager::OpenRc => {
-            for service in ["gitrun-control", "gitrun", "gitrun-gsr"] {
-                run_command(Command::new("/sbin/rc-update").args(["add", service, "default"]))?;
-                run_command(Command::new(&program).args([service, "restart"]))?;
-                run_command(Command::new(&program).args([service, "status"]))?;
-            }
-        }
-        gitrun_platform::ServiceManager::Runit => {
-            for service in ["gitrun-control", "gitrun", "gitrun-gsr"] {
-                // Creating the /var/service link enables runit immediately, so
-                // defer it until configuration and service resources are ready.
-                ensure_runit_service_link(service)?;
-                let path = format!("/var/service/{service}");
-                run_command(Command::new(&program).args(["up", &path]))?;
-                run_command(Command::new(&program).args(["status", &path]))?;
-            }
-        }
+    for (index, service) in ["gitrun-control", "gitrun", "gitrun-gsr"].into_iter().enumerate() {
+        start_gitrun_service(manager, &program, service, index == 0)?;
     }
     Ok(())
 }
@@ -2891,14 +2922,22 @@ pub fn ensure_control_manager_service_with_binary(
         )));
     }
 
-    ensure_control_manager_group()?;
+    ensure_control_manager_group().map_err(|error| {
+        SetupError::Command(format!("prepare control-manager group: {error}"))
+    })?;
     if let Some(uid) = desktop_uid {
-        add_user_to_control_group(uid)?;
+        add_user_to_control_group(uid).map_err(|error| {
+            SetupError::Command(format!("add desktop user to control-manager group: {error}"))
+        })?;
     }
     let config_path = Path::new("/etc/gitrun/gitrun.env");
     if config_path.is_file() {
-        let _config_lock = lock_system_config_updates(config_path)?;
-        secure_system_config_file(config_path, None)?;
+        let _config_lock = lock_system_config_updates(config_path).map_err(|error| {
+            SetupError::Command(format!("lock system GitRun configuration: {error}"))
+        })?;
+        secure_system_config_file(config_path, None).map_err(|error| {
+            SetupError::Command(format!("secure system GitRun configuration: {error}"))
+        })?;
     }
 
     match manager {
@@ -2937,7 +2976,12 @@ pub fn ensure_control_manager_service_with_binary(
             // enabled/disabled or active/inactive choices. The first-install
             // bootstrap path is responsible for enabling services.
             let recovery_installed = Path::new("/usr/local/bin/gitrun-recovery").is_file();
-            install_gitrun_service_definitions(recovery_installed)?;
+            install_gitrun_service_definitions(recovery_installed).map_err(|error| {
+                SetupError::Command(format!(
+                    "install {} service definitions: {error}",
+                    manager.as_str()
+                ))
+            })?;
             let program =
                 gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
                     SetupError::Command(format!(

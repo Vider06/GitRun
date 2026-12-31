@@ -193,7 +193,7 @@ def main() -> None:
     powershell_files = [path for path in files if path.suffix.lower() in {".ps1", ".psm1", ".psd1"}]
     print(f"Formatter inventory: {len(prettier_files)} Prettier, {len(python_files)} Python, "
         f"{len(rust_files)} Rust, {len(toml_files)} TOML, {len(powershell_files)} PowerShell, "
-        f"{sum(path.suffix.lower() in {'.sh', '.bash'} or ('.' not in path.name and shell_language(path)) for path in files)} shell, "
+        f"{sum(path.suffix.lower() in {'.sh', '.bash'} or ('.' not in path.name and bool(shell_language(path))) for path in files)} shell, "
         f"{sum(path.name == 'Dockerfile' or path.name.endswith('.Dockerfile') for path in files)} Dockerfile, "
         f"{sum(path.suffix.lower() in {'.svg', '.desktop'} for path in files)} SVG/desktop.")
     run_prettier(prettier_files)

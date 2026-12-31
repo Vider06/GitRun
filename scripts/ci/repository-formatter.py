@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL_DIR = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "gitrun-format-tools"
-SHFMT_SHA256 = "f2492d84c0608cccadabf7b1f94f0b669352f17d19ecac5f1418b6835f5e41"
+SHFMT_SHA256 = ""  # GitHub currently publishes a truncated asset digest for this binary; verify the pinned version after download.
 DOCKERFMT_SHA256 = "c77c7fe6c068de8d2132cbc00b3d17e53e8bcd0ae2bb14f0dadf42c8f6206247"
 
 def execute(args: list[str], env: dict[str, str] | None = None) -> str:

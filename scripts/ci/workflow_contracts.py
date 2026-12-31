@@ -10,7 +10,17 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
     indentation width. Workflow/job defaults remain outside this scope.
     """
     lines = workflow.splitlines()
-    run_lines = [line.strip() for line in lines if re.match(r"^\s+run:", line)]
+    run_lines = []
+    for index, line in enumerate(lines):
+        steps_match = re.match(r"^( *)steps:\s*(?:#.*)?$", line)
+        if not steps_match:
+            continue
+        steps_indent = len(steps_match.group(1))
+        for candidate in lines[index + 1 :]:
+            if candidate.strip() and len(candidate) - len(candidate.lstrip()) <= steps_indent:
+                break
+            if re.match(r"^\s+run:", candidate):
+                run_lines.append(candidate.strip())
     errors = []
 
     if not run_lines:

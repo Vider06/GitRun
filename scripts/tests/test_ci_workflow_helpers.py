@@ -125,6 +125,9 @@ class WorkflowExecutionContractTests(unittest.TestCase):
         spec.loader.exec_module(helper)
 
         workflow = """name: test
+defaults:
+  run:
+    shell: bash
 jobs:
   build:
     steps:

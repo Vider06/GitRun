@@ -229,13 +229,20 @@ def main() -> int:
 
     cross_config = read("Cross.toml", errors)
     if "RUSTUP_TOOLCHAIN" not in cross_config or "dockerfile" not in cross_config:
-        fail("Cross must pass through the pinned toolchain and use its pinned image Dockerfile", errors)
+        fail(
+            "Cross must pass through the pinned toolchain and use its pinned image Dockerfile",
+            errors,
+        )
     cross_dockerfile = read("docker/cross/x86_64-unknown-linux-musl.Dockerfile", errors)
     if "rustup toolchain install 1.99.0" not in cross_dockerfile:
-        fail("Cross E2E image must install the repository-pinned Rust toolchain", errors)
+        fail(
+            "Cross E2E image must install the repository-pinned Rust toolchain", errors
+        )
     ci_workflow = read(".github/workflows/ci.yml", errors)
     if "RUSTUP_TOOLCHAIN: ${{ env.RUST_VERSION }}" not in ci_workflow:
-        fail("native service-manager E2E must pass the pinned toolchain to Cross", errors)
+        fail(
+            "native service-manager E2E must pass the pinned toolchain to Cross", errors
+        )
 
     # Systemd remains a first-class service manager on Debian, Fedora, Arch,
     # openSUSE and other systemd-based distributions; do not infer it from the

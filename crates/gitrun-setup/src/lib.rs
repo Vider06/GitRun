@@ -3813,8 +3813,7 @@ fn running_as_root() -> bool {
     trusted_command_path("id")
         .and_then(|id| Command::new(id).arg("-u").output().ok())
         .is_some_and(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).trim() == "0"
+            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "0"
         })
 }
 

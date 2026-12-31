@@ -316,7 +316,9 @@ class ServiceManagerCase:
             f"[DIAG][{self.manager}][{self.phase}] installer_exit={install.returncode}",
             flush=True,
         )
-        for line in ((install.stdout or "") + "\n" + (install.stderr or "")).splitlines():
+        for line in (
+            (install.stdout or "") + "\n" + (install.stderr or "")
+        ).splitlines():
             if line.startswith("[DIAG][setup]") or line.startswith(
                 "native service-manager operation failed:"
             ):

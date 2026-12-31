@@ -516,6 +516,7 @@ def server_audit():
             ".PKGINFO" not in contents
             or "etc/init.d/gitrun" not in contents
             or "etc/init.d/gitrun-gsr" not in contents
+            or "etc/init.d/gitrun-control" not in contents
         ):
             raise RuntimeError("APK package missing metadata or OpenRC resources")
         info = run(["tar", "-xOzf", str(apk), ".PKGINFO"], capture=True).stdout

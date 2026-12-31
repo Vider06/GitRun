@@ -552,7 +552,7 @@ pub fn service_unit_is_valid() -> bool {
     };
     // Setup renders service resources for the actual installed executable,
     // which may be /usr/bin/gitrun or /usr/local/bin/gitrun.
-    let expected = |template: &str| template.replace("/usr/local/bin/gitrun", binary);;
+    let expected = |template: &str| template.replace("/usr/local/bin/gitrun", binary);
     if ![
         ManagedService::Scheduler,
         ManagedService::Gsr,
@@ -588,7 +588,7 @@ pub fn service_unit_is_valid() -> bool {
             ("/etc/init.d/gitrun-control", expected(OPENRC_GITRUN_CONTROL)),
         ]
         .into_iter()
-        .all(|(path, expected)| installed_service_resource_matches(path, expected)),
+        .all(|(path, expected)| installed_service_resource_matches(path, &expected)),
         ServiceManager::Runit => [
             ("/etc/sv/gitrun/run", expected(RUNIT_GITRUN_RUN)),
             ("/etc/sv/gitrun/log/run", expected(RUNIT_GITRUN_LOG_RUN)),

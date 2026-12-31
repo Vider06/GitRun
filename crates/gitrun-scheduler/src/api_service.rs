@@ -3845,8 +3845,7 @@ fn execute_mount_namespace(
                             run_fd,
                             staging_name.as_ptr(),
                             &OpenHow {
-                                flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW)
-                                    as u64,
+                                flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
                                 mode: 0,
                                 resolve: 0x02 | 0x04 | 0x08,
                             } as *const OpenHow,

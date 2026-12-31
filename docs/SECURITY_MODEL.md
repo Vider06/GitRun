@@ -33,9 +33,7 @@ Docker runners, while Smart Fast Stop can request cancellation of an entire
 GitHub workflow run under its own Automation-mode, repository-allowlist,
 threshold and fresh GSR-authorization checks. Both are disabled by default and
 require real-host validation before production use. An accepted cancellation
-request is not proof that every runner process has exited. VM-backed workloads
-are deferred by adaptive resource management until per-VM capacity probing is
-available. See [the Kitty guide](SMART_SCHEDULER.md).
+request is not proof that every runner process has exited. VM provisioning is a separate infrastructure capability and does not provide a runner-routing exception: GitRun runner containers require the local Linux Docker daemon. Adaptive resource management does not provision or route runner workloads to guest Docker daemons. See [the Kitty guide](SMART_SCHEDULER.md).
 
 ## Docker socket access is host-level privilege
 
@@ -56,7 +54,7 @@ GitRun also applies Docker-level hardening to Linux runners by default: all Linu
 
 The hardening can only be disabled through the explicit unsafe-runner configuration gate.
 
-Windows runners are only created against configured VM-backed Docker daemons, never the local Linux daemon. They retain the common CPU/memory/network/cache policy, do not receive Linux-only filesystem/capability flags, and request Hyper-V container isolation by default for an additional Windows kernel boundary. Disabling Hyper-V isolation requires the explicit unsafe-runner gate. The VM remains the primary guest boundary for Windows runners.
+Windows runner workloads and Windows runner routing are unsupported. GitRun accepts runner containers only on the local Linux Docker daemon; VM provisioning and guest management remain separate infrastructure capabilities and do not make Windows workloads routable.
 
 ## Git\*Run API trust boundary
 
@@ -122,15 +120,15 @@ Managed Linux runners attach to the stable, GitRun-owned bridge configured by `G
 
 **Existing-install migration:** older bridges may have ICC enabled. Drain the workflows, stop/remove or disconnect every runner attached to the network, then remove the now-empty managed network (default name: `gitrun-runner`). The scheduler creates it with ICC disabled on the next Linux runner creation. Do not remove a network with connected containers. GitRun deliberately fails closed rather than using an existing bridge whose isolation it cannot verify.
 
-Windows runner network isolation is a separate deployment boundary: Windows containers use a configured VM-backed Docker daemon and do not use the Linux bridge ICC option. Treat the guest VM firewall and per-VM network policy as required controls until live Windows container-to-container isolation is independently verified.
+Windows runner workloads are unsupported and have no runner-network isolation path in GitRun. The Linux runner bridge and ICC controls apply only to supported local Linux Docker runners.
 
 Docker uses the host's configured seccomp/AppArmor policy. GitRun-specific hardened AppArmor/seccomp profiles are not yet universally shipped because their availability and compatibility are host/deployment dependent. Operators requiring stronger syscall/LSM confinement should provide and enforce suitable profiles explicitly.
 
-## VM boundary and lifecycle
+## VM provisioning boundary (separate from runner routing)
 
-VM-backed runners use KVM/libvirt or VirtualBox. Every VM Docker endpoint requires an absolute credential directory containing `ca.pem`, `cert.pem` and `key.pem`, with mutual TLS; the private key must not be group/world-accessible. Private guest-IP validation applies across supported hypervisors.
+GitRun can provision and manage virtual machines through KVM/libvirt or VirtualBox as a separate infrastructure capability. This does not enable VM-backed runner routing: runner containers are accepted only on the local Linux Docker daemon, and remote Docker hosts inside guests are rejected. When VM provisioning or guest-management operations use a Docker endpoint, its credential directory must be absolute and contain `ca.pem`, `cert.pem` and `key.pem` with mutual TLS; the private key must not be group/world-accessible. Private guest-IP validation applies across supported hypervisors.
 
-VM Docker endpoint verification checks reachability, daemon version and API response. It is deliberately called **endpoint health verification**, not hardware/guest attestation.
+VM endpoint checks used by provisioning/management verify reachability, daemon version and API response. They are deliberately called **endpoint health verification**, not hardware/guest attestation, and do not authorize runner placement on that endpoint.
 
 Snapshot create/restore primitives are available for operator-controlled use, but they are not wired into an accepted ephemeral runner lifecycle. VM configuration currently rejects `EphemeralSnapshotRollback` because no authoritative runner-idle boundary protects a restore, and rejects `EphemeralVm` because per-workload VM recreation is not implemented. Only `Standard` and `AlwaysOnExperimental` are currently accepted.
 

@@ -2600,6 +2600,7 @@ fn setup_diagnostic(stage: &str, path: Option<&Path>) {
     }
 }
 
+#[cfg(not(any(kani, verus)))]
 fn ensure_directory(path: &Path, mode: u32) -> Result<(), SetupError> {
     setup_diagnostic("ensure_directory", Some(path));
     match fs::symlink_metadata(path) {
@@ -3402,7 +3403,9 @@ fn repair_system_runtime_directory(
     let parent = directory.parent().ok_or_else(|| {
         SetupError::Command("runtime state directory has no parent directory".into())
     })?;
+    setup_diagnostic("repair_runtime_directory_parent_chain", Some(parent));
     ensure_root_owned_directory_chain(parent)?;
+    setup_diagnostic("repair_runtime_directory_inspect", Some(directory));
 
     match fs::symlink_metadata(directory) {
         Ok(metadata) => {
@@ -3439,8 +3442,17 @@ fn repair_system_runtime_directory(
     // directories are deliberately left untouched; in particular, user-owned
     // vault/settings payloads and crash-recovery records are not recursively
     // chowned or deleted.
-    run_command(Command::new("/usr/bin/chown").args(["0:0"]).arg(directory))?;
-    fs::set_permissions(directory, fs::Permissions::from_mode(0o755))?;
+    setup_diagnostic("repair_runtime_directory_chown", Some(directory));
+    let chown = trusted_command_path("chown")
+        .ok_or_else(|| SetupError::MissingCommand("trusted chown executable".into()))?;
+    run_command(Command::new(chown).args(["0:0"]).arg(directory))?;
+    setup_diagnostic("repair_runtime_directory_permissions", Some(directory));
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o755)).map_err(|error| {
+        SetupError::Command(format!(
+            "set permissions on runtime state directory {}: {error}",
+            directory.display()
+        ))
+    })?;
 
     let metadata = fs::symlink_metadata(directory)?;
     if metadata.file_type().is_symlink()
@@ -3565,8 +3577,10 @@ fn publish_root_owned_snapshot(
     let result = (|| {
         destination.write_all(&snapshot)?;
         destination.sync_all()?;
+        let chown = trusted_command_path("chown")
+            .ok_or_else(|| SetupError::MissingCommand("trusted chown executable".into()))?;
         run_command(
-            Command::new("/usr/bin/chown")
+            Command::new(chown)
                 .arg(format!("{uid}:{gid}"))
                 .arg(&temporary),
         )?;
@@ -3769,11 +3783,9 @@ fn secure_system_config_file_inner(
 
 #[cfg(not(any(kani, verus)))]
 fn chown_path(path: &Path, uid: u32) -> Result<(), SetupError> {
-    run_command(
-        Command::new("/usr/bin/chown")
-            .arg(uid.to_string())
-            .arg(path),
-    )
+    let chown = trusted_command_path("chown")
+        .ok_or_else(|| SetupError::MissingCommand("trusted chown executable".into()))?;
+    run_command(Command::new(chown).arg(uid.to_string()).arg(path))
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -3798,11 +3810,12 @@ fn supported_linux_architecture() -> bool {
 
 #[cfg(not(any(kani, verus)))]
 fn running_as_root() -> bool {
-    Command::new("/usr/bin/id")
-        .args(["-u"])
-        .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "0")
-        .unwrap_or(false)
+    trusted_command_path("id")
+        .and_then(|id| Command::new(id).arg("-u").output().ok())
+        .is_some_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).trim() == "0"
+        })
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -3816,8 +3829,31 @@ fn trusted_command_path(name: &str) -> Option<&'static str> {
         "apt-get" => Some("/usr/bin/apt-get"),
         "getent" => Some("/usr/bin/getent"),
         "usermod" => Some("/usr/sbin/usermod"),
-        "chown" => Some("/usr/bin/chown"),
-        "id" => Some("/usr/bin/id"),
+        "chown" => [
+            "/usr/bin/chown",
+            "/bin/chown",
+            "/usr/sbin/chown",
+            "/sbin/chown",
+        ]
+        .into_iter()
+        .find(|path| {
+            fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file()
+                    && metadata.uid() == 0
+                    && metadata.permissions().mode() & 0o022 == 0
+                    && metadata.permissions().mode() & 0o111 != 0
+            })
+        }),
+        "id" => ["/usr/bin/id", "/bin/id", "/usr/sbin/id", "/sbin/id"]
+            .into_iter()
+            .find(|path| {
+                fs::metadata(path).is_ok_and(|metadata| {
+                    metadata.is_file()
+                        && metadata.uid() == 0
+                        && metadata.permissions().mode() & 0o022 == 0
+                        && metadata.permissions().mode() & 0o111 != 0
+                })
+            }),
         _ => None,
     }
 }

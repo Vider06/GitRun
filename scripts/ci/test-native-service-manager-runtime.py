@@ -316,7 +316,7 @@ class ServiceManagerCase:
             f"[DIAG][{self.manager}][{self.phase}] installer_exit={install.returncode}",
             flush=True,
         )
-        for line in (install.stdout or "").splitlines():
+        for line in ((install.stdout or "") + "\n" + (install.stderr or "")).splitlines():
             if line.startswith("[DIAG][setup]") or line.startswith(
                 "native service-manager operation failed:"
             ):
@@ -520,6 +520,26 @@ class ServiceManagerCase:
             f"during {context}{details}"
         )
 
+    def wait_for_ipc(self, context: str) -> None:
+        """Wait for a responsive Control Manager, not merely a possibly stale socket inode."""
+        deadline = time.monotonic() + 60
+        command = "runuser -u gitrun-ci -- python3 -c " + shell_quote(IPC_PROBE)
+        while time.monotonic() < deadline:
+            result = self.exec_root(
+                command,
+                check=False,
+                capture=True,
+                timeout=15,
+            )
+            if result.returncode == 0 and "IPC_OK" in (result.stdout or ""):
+                return
+            time.sleep(1)
+        details = self.diagnostic_snapshot(f"ipc_readiness_timeout context={context}")
+        raise RuntimeError(
+            f"{self.manager}: Control Manager IPC did not become responsive "
+            f"during {context}\\n{details}"
+        )
+
     def probe(self) -> None:
         allowed = self.exec_root(
             "runuser -u gitrun-ci -- python3 -c " + shell_quote(IPC_PROBE),
@@ -638,6 +658,11 @@ class ServiceManagerCase:
         self.phase = "active_upgrade:post_package_hook"
         self.wait_for_socket()
         self.assert_active(True)
+        if self.manager == "runit":
+            # sv restart is asynchronous. A stale socket inode can survive
+            # briefly while the old process exits, so require a successful
+            # authenticated IPC round-trip before probing the remaining cases.
+            self.wait_for_ipc("active package upgrade")
         self.probe()
         print(f"{self.manager}: active-state native repair and package upgrade PASS")
 

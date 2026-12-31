@@ -3860,11 +3860,13 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
         except ProcessLookupError:
             pass
         reader.join(timeout=0.1)
-        if reader.is_alive():
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        # The direct child may have exited while a descendant in the same
+        # process group remains alive with stdout closed. Kill the group after
+        # the grace period regardless of the reader state.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         try:
             process.wait(timeout=1.0)
         except subprocess.TimeoutExpired:

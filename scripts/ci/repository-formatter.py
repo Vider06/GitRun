@@ -63,15 +63,15 @@ def tracked_files() -> list[Path]:
 
 def download(url: str, destination: Path, expected_sha256: str) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if len(expected_sha256) != 64 or any(
+        character not in "0123456789abcdefABCDEF" for character in expected_sha256
+    ):
+        raise RuntimeError("download requires a pinned 64-character SHA-256 checksum")
     request = urllib.request.Request(
         url, headers={"User-Agent": "GitRun-Repository-Formatter"}
     )
     with urllib.request.urlopen(request, timeout=120) as response:
         payload = response.read()
-    if len(expected_sha256) != 64 or any(
-        character not in "0123456789abcdefABCDEF" for character in expected_sha256
-    ):
-        raise RuntimeError("download requires a pinned 64-character SHA-256 checksum")
     actual = hashlib.sha256(payload).hexdigest()
     if actual.lower() != expected_sha256.lower():
         raise RuntimeError(

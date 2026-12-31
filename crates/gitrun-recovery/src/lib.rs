@@ -601,7 +601,7 @@ pub fn service_unit_is_valid() -> bool {
             ),
         ]
         .into_iter()
-        .all(|(path, expected)| installed_service_resource_matches(path, expected)),
+        .all(|(path, expected)| installed_service_resource_matches(path, &expected)),
     }
 }
 

@@ -4174,7 +4174,11 @@ mod tests {
     #[test]
     fn btrfs_runner_home_is_rejected_until_subvolume_creation_is_confined() {
         assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Tmpfs).is_ok());
-        assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).is_ok());
+        if cfg!(target_arch = "x86_64") {
+            assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).is_ok());
+        } else {
+            assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).is_err());
+        }
         let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
             .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
         assert!(error

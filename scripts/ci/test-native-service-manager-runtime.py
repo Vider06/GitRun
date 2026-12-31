@@ -473,7 +473,7 @@ class ServiceManagerCase:
                                                f"{'active' if actual else 'inactive'}")
             raise RuntimeError(
                 f"{self.manager}: native service manager did not report {state}"
-                f"\\n{details}"
+                f"\n{details}"
             )
 
     def wait_for_socket(
@@ -492,27 +492,9 @@ class ServiceManagerCase:
                 return
             time.sleep(1)
         state = "ready" if present else "absent"
-        details = ""
-        if self.manager == "systemd":
-            diagnostic = self.exec_root(
-                "systemctl status gitrun-control.service --no-pager -l 2>&1 || true; "
-                "journalctl -b -u gitrun-control.service --no-pager -n 100 2>&1 || true; "
-                "systemctl cat gitrun-control.service 2>&1 || true; "
-                "systemctl show gitrun-control.service "
-                "-p ActiveState -p SubState -p MainPID -p Result "
-                "-p ExecMainCode -p ExecMainStatus -p ExecStart "
-                "-p User -p Group -p RuntimeDirectory -p RuntimeDirectoryMode "
-                "-p NoNewPrivileges -p ProtectSystem -p ReadWritePaths "
-                "-p FragmentPath -p DropInPaths; "
-                "ls -ld /run/gitrun-control /var/log/gitrun 2>&1 || true; "
-                "ls -l /run/gitrun-control 2>&1 || true; "
-                "stat -c '%A %U:%G %n' /usr/local/bin/gitrun /usr/bin/gitrun "
-                "/usr/libexec/gitrun/gitrun-service 2>&1 || true; "
-                "ps -eo pid,ppid,stat,comm,args | grep '[g]itrun' || true",
-                check=False,
-                capture=True,
-            )
-            details = f"\n{diagnostic.stdout or ''}"
+        details = self.diagnostic_snapshot(
+            f"socket_{state}_timeout context={context}"
+        )
         raise RuntimeError(
             f"{self.manager}: Control Manager socket did not become {state} "
             f"during {context}{details}"

@@ -1518,17 +1518,31 @@ mod linux {
 
         #[test]
         fn nonleader_exec_clears_the_replacement_leaders_vfork_block() {
-            let former_tid = 101;
-            let exec_pid = 100;
-            let mut blocked = HashSet::from([exec_pid]);
+            let leader_pid = 100;
+            let sibling_tid = 101;
+            let vfork_child = 200;
+            let mut tracees = HashSet::from([leader_pid, sibling_tid]);
+            let mut blocked = HashSet::new();
 
-            clear_nonleader_exec_vfork_state(former_tid, exec_pid, &mut blocked);
+            // The thread-group leader is blocked in vfork while a sibling
+            // thread executes; Linux may report the replacement image under
+            // the leader PID without delivering a separate VFORK_DONE first.
+            register_ptrace_child_event(
+                leader_pid,
+                PTRACE_EVENT_VFORK as i32,
+                vfork_child,
+                &mut tracees,
+                &mut blocked,
+            );
+            assert!(blocked.contains(&leader_pid));
+
+            clear_nonleader_exec_vfork_state(sibling_tid, leader_pid, &mut blocked);
 
             assert!(
-                !blocked.contains(&exec_pid),
+                !blocked.contains(&leader_pid),
                 "the replacement process must not remain excluded from peer freezing"
             );
-            assert!(!blocked.contains(&former_tid));
+            assert!(!blocked.contains(&sibling_tid));
         }
 
         #[test]

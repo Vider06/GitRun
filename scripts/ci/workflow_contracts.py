@@ -17,7 +17,10 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
             continue
         steps_indent = len(steps_match.group(1))
         for candidate in lines[index + 1 :]:
-            if candidate.strip() and len(candidate) - len(candidate.lstrip()) <= steps_indent:
+            if (
+                candidate.strip()
+                and len(candidate) - len(candidate.lstrip()) <= steps_indent
+            ):
                 break
             if re.match(r"^\s+run:", candidate):
                 run_lines.append(candidate.strip())

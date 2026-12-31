@@ -326,7 +326,7 @@ class ServiceManagerCase:
             details = self.diagnostic_snapshot("initial_native_install_failed")
             raise RuntimeError(
                 f"{self.manager}: native service install exited "
-                f"{install.returncode}\\n{details}"
+                f"{install.returncode}\n{details}"
             )
         self.exec_root(
             "(id gitrun-ci >/dev/null 2>&1 || "

@@ -210,6 +210,8 @@ def shell_language(path: Path) -> str | None:
         return "bash"
     if "zsh" in first_line:
         return "zsh"
+    if "openrc-run" in first_line:
+        return "posix"
     if "sh" in first_line or path.suffix.lower() == ".sh":
         return "posix"
     return None

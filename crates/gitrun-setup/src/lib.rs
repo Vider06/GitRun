@@ -5140,6 +5140,10 @@ mod tests {
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
 
         let uid = fs::metadata(&root).unwrap().uid();
+        let gid = super::primary_gid_for_uid(uid).unwrap();
+        use std::os::unix::ffi::OsStrExt;
+        let settings_path = std::ffi::CString::new(settings.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::chown(settings_path.as_ptr(), uid, gid) }, 0);
         assert!(super::preflight_reinstall_path(&root, "state directory", true, Some(uid)).is_ok());
         assert!(
             super::preflight_reinstall_path(&settings, "settings file", false, Some(uid)).is_ok()

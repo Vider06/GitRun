@@ -640,7 +640,7 @@ class ServiceManagerCase:
         if self.manager != "openrc":
             return
         script = r"""
-import fcntl, os, subprocess
+import fcntl, os, subprocess, time
 path = "/run/gitrun-control-maintenance.lock"
 fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -657,6 +657,7 @@ result = subprocess.run(
 os.close(fd)
 if result.returncode:
     raise SystemExit("repair-service failed: " + result.stderr[-1000:])
+time.sleep(0.5)
 probe = os.open(path, os.O_RDWR)
 try:
     fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)

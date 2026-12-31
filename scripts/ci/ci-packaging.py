@@ -259,7 +259,7 @@ def server_build():
         service = pkgstage / "usr/libexec/gitrun/gitrun-service"
         service.parent.mkdir(parents=True)
         install(ROOT / "packaging/gitrun-service", service, 0o755)
-        for name in ("gitrun", "gitrun-gsr"):
+        for name in ("gitrun", "gitrun-gsr", "gitrun-control"):
             dest = pkgstage / "etc/init.d" / name
             install(ROOT / "packaging/openrc" / name, dest, 0o755)
         init_contents = [
@@ -269,7 +269,7 @@ def server_build():
                 "file_info": {"mode": 0o755},
             }
         ]
-        for name in ("gitrun", "gitrun-gsr"):
+        for name in ("gitrun", "gitrun-gsr", "gitrun-control"):
             init_contents.append(
                 {
                     "src": str(pkgstage / "etc/init.d" / name),
@@ -356,6 +356,7 @@ def server_build():
                 "usr/libexec/gitrun/gitrun-service",
                 "etc/init.d/gitrun",
                 "etc/init.d/gitrun-gsr",
+                "etc/init.d/gitrun-control",
             ):
                 if required not in listing:
                     raise RuntimeError(

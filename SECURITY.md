@@ -79,9 +79,9 @@ GSR validates the API/operation contract, effective repository policy, resource 
 
 The API socket is therefore an authorization boundary, not a sandbox. A Linux runner that has been explicitly granted host Docker socket access retains Docker host authority. Protect the socket filesystem location and keep GitRun's runtime state directory accessible only to the service/dashboard accounts that require it.
 
-## VM-backed runners
+## Runner host and VM provisioning
 
-VM-backed Logic Containers can route jobs to Docker daemons inside KVM/libvirt or VirtualBox guests. Protect the guest Docker endpoint and base disk image as trusted infrastructure. VM configuration does not remove the need to review repository trust, workflow permissions or guest credentials.
+GitRun runner routing requires a local Linux Docker daemon on the GitRun host. Remote Docker daemons, including daemons inside KVM/libvirt or VirtualBox guests, are rejected as runner targets. Virtual machines may still be provisioned and managed as separate infrastructure, but VM provisioning does not make a guest Docker daemon a supported runner-routing destination. Protect VM images and guest credentials independently.
 
 ## Hardening controls
 
@@ -89,7 +89,7 @@ GitRun now exposes explicit host-pressure thresholds. With resource-pressure pro
 
 Runner package caches default to repository isolation. Global cache sharing is an explicit configuration choice.
 
-Windows VM-backed runners require Docker TLS credentials, and dynamic Windows runners are ephemeral. Linux runners can additionally select a Docker network, seccomp profile, and AppArmor profile.
+Windows runner workloads and Windows runner routing are unsupported. Linux runners can additionally select a Docker network, seccomp profile, and AppArmor profile.
 
 Unexpected runner exits are security events: the container is quarantined and removed rather than restarted in place. GitDockRun resource operations also require an exact repository/run/job/requester binding.
 

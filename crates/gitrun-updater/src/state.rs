@@ -863,6 +863,34 @@ const CONTROL_MANAGER_SOCKET: &str = "/run/gitrun-control/manager.sock";
 const CONTROL_MANAGER_MAX_MESSAGE: usize = 1024 * 1024;
 
 #[cfg(not(any(kani, verus)))]
+fn service_status_is_active(
+    manager: gitrun_platform::ServiceManager,
+    success: bool,
+    output: &[u8],
+) -> bool {
+    success
+        && (manager != gitrun_platform::ServiceManager::Runit
+            || String::from_utf8_lossy(output)
+                .lines()
+                .any(|line| line.starts_with("run: ")))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn control_manager_service_is_active(manager: gitrun_platform::ServiceManager) -> bool {
+    let command = gitrun_platform::service_command(
+        manager,
+        gitrun_platform::ServiceAction::Status,
+        ManagedService::ControlManager,
+    );
+    command.candidates.iter().any(|candidate| {
+        let Ok(output) = std::process::Command::new(candidate).args(&command.args).output() else {
+            return false;
+        };
+        service_status_is_active(manager, output.status.success(), &output.stdout)
+    })
+}
+
+#[cfg(not(any(kani, verus)))]
 fn control_manager_enabled() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -872,6 +900,7 @@ fn control_manager_enabled() -> bool {
         };
         Path::new("/etc/gitrun/gitrun.env").is_file()
             && gitrun_platform::service_is_installed(manager, ManagedService::ControlManager)
+            && control_manager_service_is_active(manager)
             && std::fs::symlink_metadata(CONTROL_MANAGER_SOCKET)
                 .is_ok_and(|metadata| metadata.file_type().is_socket())
     }

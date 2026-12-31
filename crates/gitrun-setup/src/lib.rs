@@ -2938,6 +2938,52 @@ fn add_user_to_control_group(uid: u32) -> Result<(), SetupError> {
     }
 }
 
+/// Return the exact native service resources that setup would install for
+/// this manager and binary path. Recovery uses this to validate repaired
+/// definitions without assuming the embedded /usr/local/bin template.
+#[cfg(not(any(kani, verus)))]
+pub fn expected_native_service_resources(
+    manager: gitrun_platform::ServiceManager,
+    binary_path: &Path,
+) -> Result<Vec<(PathBuf, String)>, SetupError> {
+    match manager {
+        gitrun_platform::ServiceManager::Systemd => {
+            let scheduler_template = if Path::new("/usr/local/bin/gitrun-recovery").is_file() {
+                resources::SYSTEMD_SERVICE
+            } else {
+                resources::SYSTEMD_SERVICE_DIRECT
+            };
+            Ok(vec![
+                (
+                    PathBuf::from("/etc/systemd/system/gitrun.service"),
+                    systemd_unit_for_binary(scheduler_template, binary_path)?,
+                ),
+                (
+                    PathBuf::from("/etc/systemd/system/gitrun-gsr.service"),
+                    systemd_unit_for_binary(resources::SYSTEMD_GSR_SERVICE, binary_path)?,
+                ),
+                (
+                    PathBuf::from("/etc/systemd/system/gitrun-control.service"),
+                    systemd_unit_for_binary(resources::SYSTEMD_CONTROL_MANAGER_SERVICE, binary_path)?,
+                ),
+            ])
+        }
+        gitrun_platform::ServiceManager::OpenRc => Ok(vec![
+            (PathBuf::from("/etc/init.d/gitrun"), resources::OPENRC_GITRUN.into()),
+            (PathBuf::from("/etc/init.d/gitrun-gsr"), resources::OPENRC_GITRUN_GSR.into()),
+            (PathBuf::from("/etc/init.d/gitrun-control"), resources::OPENRC_GITRUN_CONTROL.into()),
+        ]),
+        gitrun_platform::ServiceManager::Runit => Ok(vec![
+            (PathBuf::from("/etc/sv/gitrun/run"), resources::RUNIT_GITRUN_RUN.into()),
+            (PathBuf::from("/etc/sv/gitrun/log/run"), resources::RUNIT_GITRUN_LOG_RUN.into()),
+            (PathBuf::from("/etc/sv/gitrun-gsr/run"), resources::RUNIT_GITRUN_GSR_RUN.into()),
+            (PathBuf::from("/etc/sv/gitrun-gsr/log/run"), resources::RUNIT_GITRUN_GSR_LOG_RUN.into()),
+            (PathBuf::from("/etc/sv/gitrun-control/run"), resources::RUNIT_GITRUN_CONTROL_RUN.into()),
+            (PathBuf::from("/etc/sv/gitrun-control/log/run"), resources::RUNIT_GITRUN_CONTROL_LOG_RUN.into()),
+        ]),
+    }
+}
+
 /// Repair/install the system control service during an elevated installation
 /// or upgrade. The caller must choose the intended desktop operator explicitly.
 #[cfg(not(any(kani, verus)))]

@@ -619,9 +619,20 @@ def check_setup_native_lifecycle_contract(errors: list[str]) -> None:
         errors.append(
             "runit service links must not be enabled while setup is still writing configuration"
         )
-    if "ensure_runit_service_link(service)" not in start_services:
+    single_start = setup.split("fn start_gitrun_service", 1)[1].split(
+        "fn start_gitrun_services", 1
+    )[0]
+    if "ensure_runit_service_link(service)" not in single_start:
         errors.append(
-            "runit service links must be created only in the service-start phase"
+            "runit service links must be created by the shared service-start helper"
+        )
+    if "start_gitrun_service(manager, &program, service" not in start_services:
+        errors.append(
+            "bootstrap must use the shared single-service start helper"
+        )
+    if "prepare_system_directories(owner_uid)" not in setup:
+        errors.append(
+            "bootstrap must use the shared persistent-directory preparation helper"
         )
 
 

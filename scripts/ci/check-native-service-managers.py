@@ -194,8 +194,17 @@ def main() -> int:
                 "runit links must not be enabled while setup is still writing resources",
                 errors,
             )
-        if "ensure_runit_service_link(service)" not in start_body:
-            fail("runit links must be created in the service-start phase", errors)
+        single_start = setup.split("fn start_gitrun_service", 1)[1].split(
+            "fn start_gitrun_services", 1
+        )[0]
+        if "ensure_runit_service_link(service)" not in single_start:
+            fail("runit links must be created by the shared service-start helper", errors)
+        if "start_gitrun_service(manager, &program, service" not in start_body:
+            fail("bootstrap must use the shared single-service start helper", errors)
+        if "prepare_system_directories(owner_uid)" not in setup:
+            fail("bootstrap must use the shared persistent-directory preparation helper", errors)
+        if "start_control_manager_service" not in setup:
+            fail("E2E must be able to start the control manager through GitRun", errors)
         if "/etc/init.d/gitrun" not in install_body or "/etc/sv" not in install_body:
             fail("setup must install native OpenRC and runit service trees", errors)
 

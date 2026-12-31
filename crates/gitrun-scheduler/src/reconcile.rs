@@ -602,6 +602,41 @@ mod tests {
     }
 
     #[test]
+    fn pending_conversion_can_free_idle_dynamic_slot_when_global_cap_is_full() {
+        let mut input = base_input();
+        input.min_runners = 1;
+        input.max_runners = 1;
+        input.pending_permanent_conversions = 1;
+        input.containers = vec![ContainerView {
+            name: "idle-dynamic".into(),
+            health: ContainerHealth::Running,
+            permanent: false,
+        }];
+        input.runners = vec![RunnerView {
+            name: "idle-dynamic".into(),
+            online: true,
+            busy: false,
+        }];
+        input.idle = vec![IdleInfo {
+            name: "idle-dynamic".into(),
+            idle_for: Duration::from_secs(999),
+        }];
+
+        let actions = plan(&input);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::RemoveIdle { name } if name == "idle-dynamic"
+            )),
+            "an idle dynamic slot must be freed so the pending permanent runner can be recreated"
+        );
+        assert!(
+            !actions.iter().any(|action| matches!(action, Action::CreateRunner { .. })),
+            "the pending conversion must continue to consume the global runner cap"
+        );
+    }
+
+    #[test]
     fn desired_count_respects_minimum_when_idle() {
         let input = base_input();
         assert_eq!(desired_count(&input), 3);

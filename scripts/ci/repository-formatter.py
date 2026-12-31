@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -283,15 +284,49 @@ def restore_executable_modes() -> None:
             raise RuntimeError(f"failed to restore executable mode: {path}")
 
 
+def dispatch_ci(branch: str) -> None:
+    token = os.environ.get("GITHUB_TOKEN")
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    if not token or not repository:
+        raise RuntimeError("GITHUB_TOKEN and GITHUB_REPOSITORY are required to dispatch CI")
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    url = f"{api}/repos/{repository}/actions/workflows/ci.yml/dispatches"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({"ref": branch}).encode("utf-8"),
+        method="POST",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if response.status != 204:
+                raise RuntimeError(f"GitRun CI dispatch returned HTTP {response.status}")
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"GitRun CI dispatch failed: HTTP {error.code}: {detail}"
+        ) from error
+    print(f"Dispatched GitRun CI for latest branch head: {branch}")
+
+
 def commit_and_push() -> None:
     execute(["git", "add", "-u", "--", "."])
     status = subprocess.run(
         ["git", "diff", "--cached", "--quiet", "--exit-code"], cwd=ROOT, check=False
     )
+    branch = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME")
+    if not branch:
+        raise RuntimeError("GitHub branch context is missing; refusing formatter push")
     if status.returncode == 0:
         print(
             "No formatting or executable-mode changes detected; skipping commit and push."
         )
+        dispatch_ci(branch)
         return
     if status.returncode != 1:
         raise RuntimeError("cannot inspect staged formatter changes")
@@ -305,11 +340,8 @@ def commit_and_push() -> None:
         ]
     )
     execute(["git", "commit", "-m", "style: format repository sources"])
-    branch = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME")
-    if not branch:
-        raise RuntimeError("GitHub branch context is missing; refusing formatter push")
     execute(["git", "push", "origin", f"HEAD:{branch}"])
-
+    dispatch_ci(branch)
 
 def main() -> None:
     files = tracked_files()

@@ -709,7 +709,10 @@ def check_recovery_service_manager_contract(errors: list[str]) -> None:
     missing = [item for item in service_markers if item not in recovery_service]
     missing.extend(
         item
-        for item in ("resources::OPENRC_GITRUN_CONTROL", "resources::RUNIT_GITRUN_CONTROL_RUN")
+        for item in (
+            "resources::OPENRC_GITRUN_CONTROL",
+            "resources::RUNIT_GITRUN_CONTROL_RUN",
+        )
         if item not in setup_service
     )
     if missing:

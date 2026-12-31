@@ -45,7 +45,7 @@ IMAGES = {
         "&& xbps-install -y -u xbps "
         "&& xbps-install -S "
         "&& xbps-install -y runit-void python3 shadow util-linux procps-ng iproute2 "
-        "&& test -L /var/service && test -d /var/service",
+        "&& test -L /var/service",
     ),
 }
 
@@ -245,6 +245,8 @@ class ServiceManagerCase:
         while time.monotonic() < deadline:
             process = self.exec_root("ps -p 1 -o comm=", check=False, capture=True)
             if process.returncode == 0 and self.init_name in process.stdout.lower():
+                if self.manager == "runit":
+                    self.exec_root("test -L /var/service && test -d /var/service")
                 print(f"{self.manager}: real PID 1 is {process.stdout.strip()}")
                 return
             time.sleep(2)

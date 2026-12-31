@@ -474,7 +474,7 @@ fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
         .and_then(|path| fs::canonicalize(path).ok())
 }
 
-#[cfg(all(feature = "desktop", not(any(kani, verus))))]
+#[cfg(not(any(kani, verus)))]
 fn find_trusted_pkexec() -> Option<PathBuf> {
     let path = PathBuf::from("/usr/bin/pkexec");
     is_trusted_root_executable(&path)
@@ -544,6 +544,15 @@ pub fn service_unit_is_valid() -> bool {
     let Some(manager) = gitrun_platform::detect_service_manager() else {
         return false;
     };
+    let Some(binary) = find_trusted_installed_gitrun_binary() else {
+        return false;
+    };
+    let Some(binary) = binary.to_str() else {
+        return false;
+    };
+    // Setup renders service resources for the actual installed executable,
+    // which may be /usr/bin/gitrun or /usr/local/bin/gitrun.
+    let expected = |template: &str| template.replace("/usr/local/bin/gitrun", binary);;
     if ![
         ManagedService::Scheduler,
         ManagedService::Gsr,
@@ -562,33 +571,33 @@ pub fn service_unit_is_valid() -> bool {
             let scheduler_valid = ManagedService::Scheduler
                 .systemd_unit_paths()
                 .iter()
-                .any(|path| trusted_systemd_unit_matches(path, SYSTEMD_UNIT));
+                .any(|path| trusted_systemd_unit_matches(path, &expected(SYSTEMD_UNIT)));
             let gsr_valid = ManagedService::Gsr
                 .systemd_unit_paths()
                 .iter()
-                .any(|path| trusted_systemd_unit_matches(path, GSR_SYSTEMD_UNIT));
+                .any(|path| trusted_systemd_unit_matches(path, &expected(GSR_SYSTEMD_UNIT)));
             let control_valid = ManagedService::ControlManager
                 .systemd_unit_paths()
                 .iter()
-                .any(|path| trusted_systemd_unit_matches(path, CONTROL_SYSTEMD_UNIT));
+                .any(|path| trusted_systemd_unit_matches(path, &expected(CONTROL_SYSTEMD_UNIT)));
             scheduler_valid && gsr_valid && control_valid
         }
         ServiceManager::OpenRc => [
-            ("/etc/init.d/gitrun", OPENRC_GITRUN),
-            ("/etc/init.d/gitrun-gsr", OPENRC_GITRUN_GSR),
-            ("/etc/init.d/gitrun-control", OPENRC_GITRUN_CONTROL),
+            ("/etc/init.d/gitrun", expected(OPENRC_GITRUN)),
+            ("/etc/init.d/gitrun-gsr", expected(OPENRC_GITRUN_GSR)),
+            ("/etc/init.d/gitrun-control", expected(OPENRC_GITRUN_CONTROL)),
         ]
         .into_iter()
         .all(|(path, expected)| installed_service_resource_matches(path, expected)),
         ServiceManager::Runit => [
-            ("/etc/sv/gitrun/run", RUNIT_GITRUN_RUN),
-            ("/etc/sv/gitrun/log/run", RUNIT_GITRUN_LOG_RUN),
-            ("/etc/sv/gitrun-gsr/run", RUNIT_GITRUN_GSR_RUN),
-            ("/etc/sv/gitrun-gsr/log/run", RUNIT_GITRUN_GSR_LOG_RUN),
-            ("/etc/sv/gitrun-control/run", RUNIT_GITRUN_CONTROL_RUN),
+            ("/etc/sv/gitrun/run", expected(RUNIT_GITRUN_RUN)),
+            ("/etc/sv/gitrun/log/run", expected(RUNIT_GITRUN_LOG_RUN)),
+            ("/etc/sv/gitrun-gsr/run", expected(RUNIT_GITRUN_GSR_RUN)),
+            ("/etc/sv/gitrun-gsr/log/run", expected(RUNIT_GITRUN_GSR_LOG_RUN)),
+            ("/etc/sv/gitrun-control/run", expected(RUNIT_GITRUN_CONTROL_RUN)),
             (
                 "/etc/sv/gitrun-control/log/run",
-                RUNIT_GITRUN_CONTROL_LOG_RUN,
+                expected(RUNIT_GITRUN_CONTROL_LOG_RUN),
             ),
         ]
         .into_iter()

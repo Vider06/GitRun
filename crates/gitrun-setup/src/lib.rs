@@ -1325,14 +1325,31 @@ fn preflight_reinstall_path(
             }
         )));
     }
-    let mode = metadata.permissions().mode();
-    if (expect_directory && mode & 0o022 != 0) || (!expect_directory && mode & 0o077 != 0) {
+    let mode = metadata.permissions().mode() & 0o777;
+    let settings_file = label == "settings file";
+    let unsafe_mode = if expect_directory {
+        mode & 0o022 != 0
+    } else if settings_file {
+        !matches!(mode, 0o600 | 0o640)
+    } else {
+        mode & 0o077 != 0
+    };
+    if unsafe_mode {
         return Err(SetupError::Command(format!(
             "reinstall refused before teardown: {label} {} has unsafe permissions",
             path.display()
         )));
     }
     let uid = metadata.uid();
+    if settings_file {
+        let expected_gid = owner_uid.map(primary_gid_for_uid).transpose()?.unwrap_or(0);
+        if metadata.gid() != expected_gid {
+            return Err(SetupError::Command(format!(
+                "reinstall refused before teardown: {label} {} has an unexpected group",
+                path.display()
+            )));
+        }
+    }
     if uid != 0 && owner_uid != Some(uid) {
         return Err(SetupError::Command(format!(
             "reinstall refused before teardown: {label} {} is owned by UID {uid}, but the trusted legacy desktop UID is unavailable or does not match; rerun through the installer with the correct desktop owner identity",
@@ -5049,11 +5066,12 @@ mod tests {
         let lock = root.join("gitrun.env.lock");
         fs::write(&settings, b"SAFE=value\n").unwrap();
         fs::write(&lock, b"").unwrap();
-        fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o640)).unwrap();
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
 
         let uid = fs::metadata(&root).unwrap().uid();
         assert!(super::preflight_reinstall_path(&root, "state directory", true, Some(uid)).is_ok());
+        assert!(super::preflight_reinstall_path(&settings, "settings file", false, Some(uid)).is_ok());
         assert!(super::preflight_reinstall_path(&lock, "settings lock", false, Some(uid)).is_ok());
 
         let hard_link = root.join("settings-alias");

@@ -313,8 +313,7 @@ class ServiceManagerCase:
             timeout=120,
         )
         print(
-            f"[DIAG][{self.manager}][{self.phase}] "
-            f"installer_exit={install.returncode}",
+            f"[DIAG][{self.manager}][{self.phase}] installer_exit={install.returncode}",
             flush=True,
         )
         for line in (install.stdout or "").splitlines():

@@ -2592,14 +2592,9 @@ fn build_image(tag: &str, context: &Path, dockerfile: &Path) -> Result<(), Setup
 
 #[cfg(not(any(kani, verus)))]
 fn setup_diagnostic(stage: &str, path: Option<&Path>) {
-    if std::env::var_os("GITRUN_SETUP_DIAGNOSTICS").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
-    {
+    if std::env::var_os("GITRUN_SETUP_DIAGNOSTICS").as_deref() == Some(std::ffi::OsStr::new("1")) {
         match path {
-            Some(path) => eprintln!(
-                "[DIAG][setup] stage={stage} path={}",
-                path.display()
-            ),
+            Some(path) => eprintln!("[DIAG][setup] stage={stage} path={}", path.display()),
             None => eprintln!("[DIAG][setup] stage={stage}"),
         }
     }
@@ -2613,18 +2608,24 @@ fn ensure_directory(path: &Path, mode: u32) -> Result<(), SetupError> {
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(SetupError::Command(format!(
-            "inspect directory {}: {error}", path.display()
-        ))),
+        Err(error) => {
+            return Err(SetupError::Command(format!(
+                "inspect directory {}: {error}",
+                path.display()
+            )))
+        }
     }
-    fs::create_dir_all(path).map_err(|error| SetupError::Command(format!(
-        "create directory {}: {error}", path.display()
-    )))?;
+    fs::create_dir_all(path).map_err(|error| {
+        SetupError::Command(format!("create directory {}: {error}", path.display()))
+    })?;
     // Re-check the final entry without following it. For privileged bootstrap
     // paths, the parent is secured before this helper is called.
-    let metadata = fs::symlink_metadata(path).map_err(|error| SetupError::Command(format!(
-        "inspect created directory {}: {error}", path.display()
-    )))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        SetupError::Command(format!(
+            "inspect created directory {}: {error}",
+            path.display()
+        ))
+    })?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(SetupError::InvalidRuntimeDir);
     }
@@ -3351,16 +3352,26 @@ fn ensure_root_owned_directory_chain(directory: &Path) -> Result<(), SetupError>
         let metadata = match fs::symlink_metadata(&prefix) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&prefix).map_err(|error| SetupError::Command(format!(
-                    "create trusted directory {}: {error}", prefix.display()
-                )))?;
-                fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755))
-                    .map_err(|error| SetupError::Command(format!(
-                        "set permissions on trusted directory {}: {error}", prefix.display()
-                    )))?;
-                fs::symlink_metadata(&prefix).map_err(|error| SetupError::Command(format!(
-                    "inspect trusted directory {} after creation: {error}", prefix.display()
-                )))?
+                fs::create_dir(&prefix).map_err(|error| {
+                    SetupError::Command(format!(
+                        "create trusted directory {}: {error}",
+                        prefix.display()
+                    ))
+                })?;
+                fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755)).map_err(
+                    |error| {
+                        SetupError::Command(format!(
+                            "set permissions on trusted directory {}: {error}",
+                            prefix.display()
+                        ))
+                    },
+                )?;
+                fs::symlink_metadata(&prefix).map_err(|error| {
+                    SetupError::Command(format!(
+                        "inspect trusted directory {} after creation: {error}",
+                        prefix.display()
+                    ))
+                })?
             }
             Err(error) => return Err(error.into()),
         };
@@ -3414,9 +3425,12 @@ fn repair_system_runtime_directory(
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(directory).map_err(|error| SetupError::Command(format!(
-                "create runtime state directory {}: {error}", directory.display()
-            )))?;
+            fs::create_dir_all(directory).map_err(|error| {
+                SetupError::Command(format!(
+                    "create runtime state directory {}: {error}",
+                    directory.display()
+                ))
+            })?;
         }
         Err(error) => return Err(error.into()),
     }

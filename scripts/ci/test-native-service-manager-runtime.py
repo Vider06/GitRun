@@ -622,6 +622,20 @@ class ServiceManagerCase:
             "&& mv -f /usr/bin/.gitrun-next /usr/bin/gitrun"
         )
 
+    def assert_running_gitrun_uses_installed_inode(self) -> None:
+        command = (
+            "expected=$(stat -Lc '%d:%i' /usr/bin/gitrun) || exit 1; "
+            "found=0; "
+            "for executable in /proc/[0-9]*/exe; do "
+            "actual=$(stat -Lc '%d:%i' \"$executable\" 2>/dev/null || true); "
+            "if [ \"$actual\" = \"$expected\" ]; then found=1; break; fi; "
+            "done; "
+            "if [ \"$found\" -ne 1 ]; then "
+            "echo 'no running GitRun process uses the installed executable inode' >&2; "
+            "exit 1; fi"
+        )
+        self.exec_root(command)
+
     def run_upgrade_hook(self) -> None:
         self.phase = "active_upgrade:package_hook"
         if self.manager == "systemd":
@@ -656,10 +670,15 @@ class ServiceManagerCase:
         self.exec_root("/usr/bin/gitrun-service-manager-install")
         self.wait_for_socket()
         self.assert_active(True)
+        # Replace the executable a second time after native repair has already
+        # restarted services. The package hook must restart the process again;
+        # a successful no-op hook must not pass merely because IPC still works.
+        self.replace_binary_for_upgrade()
         self.run_upgrade_hook()
         self.phase = "active_upgrade:post_package_hook"
         self.wait_for_socket()
         self.assert_active(True)
+        self.assert_running_gitrun_uses_installed_inode()
         if self.manager == "runit":
             # sv restart is asynchronous. A stale socket inode can survive
             # briefly while the old process exits, so require a successful

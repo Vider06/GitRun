@@ -1943,7 +1943,7 @@ fn is_interactive_terminal_setup(command: &Command) -> bool {
     matches!(command, Command::Setup { terminal: true })
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(any(kani, verus))))]
 fn mark_descriptor_close_on_exec(fd: std::os::fd::RawFd) -> Result<(), std::io::Error> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
@@ -1952,7 +1952,7 @@ fn mark_descriptor_close_on_exec(fd: std::os::fd::RawFd) -> Result<(), std::io::
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(any(kani, verus))))]
 fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
     use std::os::fd::RawFd;
     use std::os::unix::fs::MetadataExt;
@@ -1998,7 +1998,7 @@ fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(any(kani, verus))))]
 fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
     Ok(())
 }
@@ -6888,7 +6888,7 @@ mod debian_reinstall_artifact_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(any(kani, verus))))]
 mod maintenance_lock_fd_tests {
     use super::mark_descriptor_close_on_exec;
     use std::os::fd::RawFd;

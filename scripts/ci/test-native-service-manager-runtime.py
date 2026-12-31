@@ -44,7 +44,8 @@ IMAGES = {
         "&& xbps-install -S "
         "&& xbps-install -y -u xbps "
         "&& xbps-install -S "
-        "&& xbps-install -y runit-void python3 shadow util-linux procps-ng",
+        "&& xbps-install -y runit-void python3 shadow util-linux procps-ng iproute2 "
+        "&& mkdir -p /var/service",
     ),
 }
 
@@ -264,6 +265,7 @@ class ServiceManagerCase:
             "apk_pre_remove": ROOT / "packaging/apk-pre-remove",
             "xbps_install": ROOT / "packaging/xbps/INSTALL",
             "xbps_remove": ROOT / "packaging/xbps/REMOVE",
+            "version": ROOT / "version.txt",
         }
         for name, source in resources.items():
             if not source.is_file():
@@ -274,11 +276,12 @@ class ServiceManagerCase:
         self.stage_resources()
         self.exec_root(
             "mkdir -p /usr/bin /usr/local/bin /usr/libexec/gitrun "
-            "/etc/gitrun /var/log/gitrun /var/service /opt/gitrun"
+            "/etc/gitrun /var/log/gitrun /opt/gitrun /usr/share/gitrun"
         )
         self.copy(self.directory / "binary", "/usr/bin/gitrun")
         self.copy(self.directory / "launcher", "/usr/libexec/gitrun/gitrun-service")
         self.copy(self.installer, "/usr/bin/gitrun-service-manager-install")
+        self.copy(self.directory / "version", "/usr/share/gitrun/version.txt")
         for name, destination in (
             ("deb_postinst", "/tmp/gitrun-deb-postinst"),
             ("deb_prerm", "/tmp/gitrun-deb-prerm"),
@@ -362,18 +365,11 @@ class ServiceManagerCase:
             raise RuntimeError("native installer unexpectedly enabled runit service")
 
     def start_service(self) -> None:
-        if self.manager == "systemd":
-            self.exec_root("systemctl enable --now gitrun-control.service")
-        elif self.manager == "openrc":
-            self.exec_root(
-                "rc-update add gitrun-control default "
-                "&& rc-service gitrun-control start"
-            )
-        else:
-            self.exec_root(
-                "ln -sfn /etc/sv/gitrun-control /var/service/gitrun-control "
-                "&& sv up /var/service/gitrun-control"
-            )
+        # Exercise GitRun's production single-service start path. In particular,
+        # runit links the service and waits for runsv's supervise/ok handshake.
+        self.exec_root(
+            "/usr/bin/gitrun-service-manager-install --start-control-manager"
+        )
 
     def stop_service(self) -> None:
         if self.manager == "systemd":

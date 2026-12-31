@@ -1987,8 +1987,8 @@ fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
         || fd_metadata.st_uid != 0
         || fd_metadata.st_mode & libc::S_IFMT != libc::S_IFREG
         || fd_metadata.st_nlink != 1
-        || fd_metadata.st_dev as u64 != path_metadata.dev()
-        || fd_metadata.st_ino as u64 != path_metadata.ino()
+        || fd_metadata.st_dev != path_metadata.dev()
+        || fd_metadata.st_ino != path_metadata.ino()
     {
         std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
         return Ok(());

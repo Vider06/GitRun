@@ -636,6 +636,44 @@ class ServiceManagerCase:
         )
         self.exec_root(command)
 
+    def verify_openrc_maintenance_lock_release_after_service_restart(self) -> None:
+        if self.manager != "openrc":
+            return
+        script = r"""
+import fcntl, os, subprocess
+path = "/run/gitrun-control-maintenance.lock"
+fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+env = os.environ.copy()
+env["GITRUN_MAINTENANCE_LOCK_FD"] = str(fd)
+result = subprocess.run(
+    ["/usr/bin/gitrun", "--no-cat", "repair-service"],
+    env=env,
+    pass_fds=(fd,),
+    capture_output=True,
+    text=True,
+    timeout=120,
+)
+os.close(fd)
+if result.returncode:
+    raise SystemExit("repair-service failed: " + result.stderr[-1000:])
+probe = os.open(path, os.O_RDWR)
+try:
+    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    raise SystemExit("restarted OpenRC supervisor retained the maintenance lock")
+finally:
+    os.close(probe)
+print("MAINTENANCE_LOCK_RELEASED")
+"""
+        result = self.exec_root(
+            "python3 -c " + shell_quote(script), capture=True, timeout=150
+        )
+        if "MAINTENANCE_LOCK_RELEASED" not in result.stdout:
+            raise RuntimeError("OpenRC maintenance lock remained held after service restart")
+        self.wait_for_socket()
+        self.wait_for_ipc("OpenRC maintenance lock handoff")
+
     def run_upgrade_hook(self) -> None:
         self.phase = "active_upgrade:package_hook"
         if self.manager == "systemd":
@@ -684,6 +722,7 @@ class ServiceManagerCase:
             # authenticated IPC round-trip before probing the remaining cases.
             self.wait_for_ipc("active package upgrade")
         self.assert_running_gitrun_uses_installed_inode()
+        self.verify_openrc_maintenance_lock_release_after_service_restart()
         self.probe()
         print(f"{self.manager}: active-state native repair and package upgrade PASS")
 

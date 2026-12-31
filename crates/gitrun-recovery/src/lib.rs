@@ -698,7 +698,8 @@ pub fn restart_service() -> Result<(), String> {
 
     let gitrun = find_trusted_installed_gitrun_binary()
         .ok_or("trusted installed GitRun executable was not found for privileged service repair")?;
-    let privilege_helper = gitrun_platform::trusted_privilege_escalation_binary()
+    let privilege_helper = find_trusted_pkexec()
+        .or_else(gitrun_platform::trusted_privilege_escalation_binary)
         .ok_or("no trusted pkexec, sudo or doas privilege helper was found")?;
     let status = Command::new(privilege_helper)
         .arg(gitrun)

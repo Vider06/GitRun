@@ -4361,6 +4361,7 @@ fn validate_env_file_value(key: &str, value: &str) -> Result<(), String> {
 #[cfg(not(any(kani, verus)))]
 mod tests {
     use gitrun_platform::PackageManager;
+    use std::path::Path;
 
     #[test]
     fn expected_systemd_resources_follow_the_installed_binary_path() {

@@ -16,4 +16,5 @@ ADD --checksum=sha256:20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0
 RUN chmod 0755 /tmp/rustup-init \
     && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none \
     && rm -f /tmp/rustup-init \
+    && rustup set auto-self-update disable \
     && rustup toolchain install 1.99.0 --profile minimal --target x86_64-unknown-linux-musl

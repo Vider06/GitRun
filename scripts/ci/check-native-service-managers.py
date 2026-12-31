@@ -341,6 +341,24 @@ def main() -> int:
                 f"gitrun-setup: missing {manager} Control Manager setup branch", errors
             )
 
+    runit_restart_block = setup.split("fn restart_active_gitrun_services", 1)
+    if len(runit_restart_block) != 2:
+        fail("gitrun-setup: missing active-service repair implementation", errors)
+    else:
+        runit_restart_body = runit_restart_block[1].split(
+            "fn systemd_unit_for_binary", 1
+        )[0]
+        if (
+            "expected_runit_service_link(&link, service_name)" not in runit_restart_body
+            or "read_link(link)" not in setup
+            or "symlink_metadata(link)" not in setup
+        ):
+            fail(
+                "gitrun-setup: runit upgrade repair must verify the exact managed "
+                "service symlink before invoking sv status",
+                errors,
+            )
+
     stop_block = setup.split("fn stop_gitrun_services", 1)
     stop_body = (
         stop_block[1].split("fn cleanup_residual_paths", 1)[0]
@@ -429,6 +447,24 @@ def main() -> int:
     ):
         if marker not in xbps_builder:
             fail(f"XBPS package builder does not enforce {marker}", errors)
+
+    xbps_packaging = read("scripts/ci/ci-packaging.py", errors)
+    xbps_stage = xbps_packaging.split('xbps_stage = TEMP / "xbps-stage"', 1)
+    if len(xbps_stage) != 2:
+        fail("Server XBPS packaging must create its dedicated staging tree", errors)
+    else:
+        xbps_stage_body = xbps_stage[1].split('xroot = TEMP / "xbps"', 1)[0]
+        for marker in (
+            '"etc/sv/gitrun-control"',
+            '"etc/sv/gitrun-control/log"',
+            '("packaging/runit/gitrun-control/run", "etc/sv/gitrun-control/run")',
+            '("packaging/runit/gitrun-control/log/run", "etc/sv/gitrun-control/log/run")',
+        ):
+            if marker not in xbps_stage_body:
+                fail(
+                    f"Server XBPS staging omits Control Manager resource {marker}",
+                    errors,
+                )
 
     release = read(".github/workflows/release.yml", errors)
     for marker in (

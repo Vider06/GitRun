@@ -3040,6 +3040,18 @@ pub fn ensure_control_manager_service_with_binary(
 /// This deliberately does not enable, add to a runlevel, or link any service:
 /// administrator-managed disabled and stopped states therefore survive repair.
 #[cfg(not(any(kani, verus)))]
+fn expected_runit_service_link(link: &Path, service: &str) -> bool {
+    let expected_target = Path::new("/etc/sv").join(service);
+    let Ok(metadata) = fs::symlink_metadata(link) else {
+        return false;
+    };
+    if !metadata.file_type().is_symlink() {
+        return false;
+    }
+    fs::read_link(link).is_ok_and(|target| target == expected_target)
+}
+
+#[cfg(not(any(kani, verus)))]
 fn restart_active_gitrun_services(
     manager: gitrun_platform::ServiceManager,
     program: &Path,
@@ -3051,6 +3063,18 @@ fn restart_active_gitrun_services(
         ManagedService::Scheduler,
         ManagedService::Gsr,
     ] {
+        if manager == gitrun_platform::ServiceManager::Runit {
+            let service_name = match service {
+                ManagedService::ControlManager => "gitrun-control",
+                ManagedService::Scheduler => "gitrun",
+                ManagedService::Gsr => "gitrun-gsr",
+            };
+            let link = Path::new("/var/service").join(service_name);
+            if !expected_runit_service_link(&link, service_name) {
+                continue;
+            }
+        }
+
         let command = gitrun_platform::service_command(manager, ServiceAction::Status, service);
         let active = command.candidates.iter().any(|candidate| {
             Path::new(candidate) == program
@@ -5325,6 +5349,41 @@ mod github_app_key_path_security_tests {
         assert_eq!(mode, 0o644, "rejected path must not be chmodded");
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(all(test, unix, not(any(kani, verus))))]
+mod runit_service_link_tests {
+    use super::expected_runit_service_link;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn only_the_expected_runit_service_symlink_is_considered_managed() {
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-runit-link-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        let link = root.join("gitrun-control");
+        symlink("/etc/sv/gitrun-control", &link).unwrap();
+        assert!(expected_runit_service_link(&link, "gitrun-control"));
+
+        fs::remove_file(&link).unwrap();
+        symlink("/tmp/untrusted-service", &link).unwrap();
+        assert!(!expected_runit_service_link(&link, "gitrun-control"));
+
+        fs::remove_file(&link).unwrap();
+        fs::create_dir(&link).unwrap();
+        assert!(!expected_runit_service_link(&link, "gitrun-control"));
+
+        fs::remove_dir_all(root).unwrap();
     }
 }
 

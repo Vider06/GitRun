@@ -375,7 +375,15 @@ def server_build():
     xbps_stage = TEMP / "xbps-stage"
     shutil.rmtree(xbps_stage, ignore_errors=True)
     shutil.copytree(stage, xbps_stage)
-    for d in ("usr/libexec/gitrun", "etc/sv/gitrun/log", "etc/sv/gitrun-gsr/log"):
+    for d in (
+        "usr/libexec/gitrun",
+        "etc/sv/gitrun",
+        "etc/sv/gitrun/log",
+        "etc/sv/gitrun-gsr",
+        "etc/sv/gitrun-gsr/log",
+        "etc/sv/gitrun-control",
+        "etc/sv/gitrun-control/log",
+    ):
         (xbps_stage / d).mkdir(parents=True, exist_ok=True)
     for source, dest in (
         ("packaging/gitrun-service", "usr/libexec/gitrun/gitrun-service"),
@@ -385,6 +393,8 @@ def server_build():
         ("packaging/runit/gitrun/log/run", "etc/sv/gitrun/log/run"),
         ("packaging/runit/gitrun-gsr/run", "etc/sv/gitrun-gsr/run"),
         ("packaging/runit/gitrun-gsr/log/run", "etc/sv/gitrun-gsr/log/run"),
+        ("packaging/runit/gitrun-control/run", "etc/sv/gitrun-control/run"),
+        ("packaging/runit/gitrun-control/log/run", "etc/sv/gitrun-control/log/run"),
     ):
         install(ROOT / source, xbps_stage / dest, 0o755)
     xroot = TEMP / "xbps"

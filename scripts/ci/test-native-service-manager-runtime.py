@@ -573,7 +573,7 @@ class ServiceManagerCase:
         print(f"{self.manager}: IPC authorization and protocol checks PASS")
 
     def reboot(self) -> None:
-        self.docker("restart", "--time", "30", self.container, timeout=180)
+        self.docker("restart", "--timeout", "30", self.container, timeout=180)
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             result = self.exec_root("ps -p 1 -o comm=", check=False, capture=True)

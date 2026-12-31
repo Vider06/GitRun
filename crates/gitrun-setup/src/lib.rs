@@ -2946,6 +2946,14 @@ pub fn expected_native_service_resources(
     manager: gitrun_platform::ServiceManager,
     binary_path: &Path,
 ) -> Result<Vec<(PathBuf, String)>, SetupError> {
+    if binary_path != Path::new("/usr/local/bin/gitrun")
+        && binary_path != Path::new("/usr/bin/gitrun")
+    {
+        return Err(SetupError::InvalidInstallBinary(format!(
+            "unsupported system binary path: {}",
+            binary_path.display()
+        )));
+    }
     match manager {
         gitrun_platform::ServiceManager::Systemd => {
             let scheduler_template = if Path::new("/usr/local/bin/gitrun-recovery").is_file() {

@@ -36,6 +36,12 @@ def ghfile(var, data):
 
 def run(args, env=None, check=True, capture=False, cwd=ROOT):
     print("+", " ".join(args), flush=True)
+    if args and Path(str(args[0])).name.startswith("python"):
+        print(
+            f"[DIAGNOSTIC] Python subprocess invoked | script={args[1] if len(args) > 1 else '<module>'} "
+            f"| monotonic={time.monotonic():.6f}",
+            flush=True,
+        )
     p = subprocess.run(
         args, cwd=cwd, env=env, text=True, capture_output=capture, check=False
     )
@@ -3873,8 +3879,6 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
                 f"{label}\t{'ok' if returncode == 0 else ('warn' if advisory else 'fail')}\t{elapsed}\n"
             )
     if returncode:
-        tail = display_output.splitlines()[-40:]
-        print("\n".join(tail))
         detail = (
             f"timed out after {timeout}s" if timed_out else f"exit code {returncode}"
         )

@@ -535,8 +535,7 @@ pub fn service_unit_is_valid() -> bool {
     // Ask setup for the same binary-specific and recovery/direct template
     // selection used by installation and repair. This keeps validation aligned
     // with the resources actually written by the privileged setup path.
-    let Ok(expected_resources) =
-        gitrun_setup::expected_native_service_resources(manager, &binary)
+    let Ok(expected_resources) = gitrun_setup::expected_native_service_resources(manager, &binary)
     else {
         return false;
     };

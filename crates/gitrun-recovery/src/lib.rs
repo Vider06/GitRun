@@ -442,10 +442,11 @@ fn is_trusted_root_executable(_path: &Path) -> bool {
 
 #[cfg(not(any(kani, verus)))]
 fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
+    // Keep the configured install path (rather than its canonical target):
+    // service setup writes this exact path into generated unit definitions.
     installed_gitrun_candidates()
         .into_iter()
         .find(|path| is_trusted_root_executable(path))
-        .and_then(|path| fs::canonicalize(path).ok())
 }
 
 #[cfg(not(any(kani, verus)))]

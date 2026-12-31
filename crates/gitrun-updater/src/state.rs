@@ -1069,6 +1069,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stopped_runit_control_manager_does_not_claim_ipc_is_available() {
+        let manager = gitrun_platform::ServiceManager::Runit;
+        assert!(service_status_is_active(
+            manager,
+            true,
+            b"run: /var/service/gitrun-control: (pid 123) 10s"
+        ));
+        assert!(!service_status_is_active(
+            manager,
+            true,
+            b"down: /var/service/gitrun-control: 0s"
+        ));
+        assert!(!service_status_is_active(
+            manager,
+            false,
+            b"run: /var/service/gitrun-control: (pid 123) 10s"
+        ));
+    }
+
+    #[test]
     fn update_policy_has_stable_persisted_names_and_default() {
         assert_eq!(UpdaterSettings::default().policy.as_str(), "security_full");
         assert_eq!(

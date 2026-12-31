@@ -201,6 +201,7 @@ class ServiceManagerCase:
         self.container = f"gitrun-e2e-{manager}-{uuid.uuid4().hex[:8]}"
         self.temporary = tempfile.TemporaryDirectory()
         self.directory = Path(self.temporary.name)
+        self.phase = "container_setup"
 
     def docker(self, *args: str, **kwargs: object) -> subprocess.CompletedProcess[str]:
         return run(["docker", *args], **kwargs)
@@ -403,12 +404,76 @@ class ServiceManagerCase:
             first_line and first_line[0].startswith("run: /var/service/gitrun-control:")
         )
 
+    def diagnostic_snapshot(self, reason: str) -> str:
+        # Keep failure diagnostics metadata-only: never dump environments,
+        # command arguments, configuration contents, or unrestricted journals.
+        common = (
+            "printf '%s\\n' '[DIAG] managed path metadata'; "
+            "for path in /run/gitrun-control "
+            "/run/gitrun-control/manager.sock "
+            "/etc/systemd/system/gitrun-control.service "
+            "/etc/init.d/gitrun-control "
+            "/etc/sv/gitrun-control "
+            "/etc/sv/gitrun-control/run "
+            "/etc/sv/gitrun-control/log/run "
+            "/var/service/gitrun-control "
+            "/var/service/gitrun-control/supervise "
+            "/var/service/gitrun-control/supervise/ok; do "
+            "if [ -L \"$path\" ]; then "
+            "stat -c 'symlink mode=%a owner=%u:%g path=%n' \"$path\" 2>&1; "
+            "readlink \"$path\" 2>&1; "
+            "elif [ -e \"$path\" ]; then "
+            "stat -c 'type=%F mode=%a owner=%u:%g path=%n' \"$path\" 2>&1; "
+            "else printf 'missing path=%s\\n' \"$path\"; fi; done; "
+            "printf '%s\\n' '[DIAG] relevant process identities'; "
+            "ps -eo pid,ppid,stat,comm | "
+            "grep -E '(^ *PID|runsv|gitrun)' || true"
+        )
+        if self.manager == "systemd":
+            manager = (
+                "printf '%s\\n' '[DIAG] systemd state'; "
+                "systemctl show gitrun-control.service "
+                "-p ActiveState -p SubState -p MainPID -p Result "
+                "-p ExecMainCode -p ExecMainStatus -p FragmentPath "
+                "-p UnitFileState 2>&1; "
+                "systemctl is-active gitrun-control.service 2>&1; "
+                "printf 'systemctl_is_active_exit=%s\\n' \"$?\""
+            )
+        elif self.manager == "openrc":
+            manager = (
+                "printf '%s\\n' '[DIAG] OpenRC state'; "
+                "rc-service gitrun-control status 2>&1; "
+                "printf 'rc_service_status_exit=%s\\n' \"$?\"; "
+                "rc-update show default 2>&1 | "
+                "grep -F gitrun-control || true"
+            )
+        else:
+            manager = (
+                "printf '%s\\n' '[DIAG] runit state'; "
+                "sv status /var/service/gitrun-control 2>&1; "
+                "printf 'sv_status_exit=%s\\n' \"$?\"; "
+                "if [ -e /var/service/gitrun-control/supervise/ok ]; then "
+                "printf '%s\\n' 'supervise_ok=present'; "
+                "else printf '%s\\n' 'supervise_ok=missing'; fi"
+            )
+        result = self.exec_root(
+            f"printf '%s\\n' '[DIAG] manager={self.manager} "
+            f"phase={self.phase} reason={reason}'; {common}; {manager}",
+            check=False,
+            capture=True,
+            timeout=20,
+        )
+        return result.stdout or "(diagnostic command produced no output)"
+
     def assert_active(self, expected: bool) -> None:
         actual = self.service_is_active()
         if actual != expected:
             state = "active" if expected else "inactive"
+            details = self.diagnostic_snapshot(f"expected={state} actual="
+                                               f"{'active' if actual else 'inactive'}")
             raise RuntimeError(
                 f"{self.manager}: native service manager did not report {state}"
+                f"\\n{details}"
             )
 
     def wait_for_socket(
@@ -534,21 +599,40 @@ class ServiceManagerCase:
         )
 
     def run_upgrade_hook(self) -> None:
+        self.phase = "active_upgrade:package_hook"
         if self.manager == "systemd":
-            self.exec_root("sh /usr/share/gitrun/ci-hooks/deb-postinst configure")
+            command = "sh /usr/share/gitrun/ci-hooks/deb-postinst configure"
         elif self.manager == "openrc":
-            self.exec_root("sh /usr/share/gitrun/ci-hooks/apk-post-upgrade")
+            command = "sh /usr/share/gitrun/ci-hooks/apk-post-upgrade"
         else:
-            self.exec_root(
-                "ACTION=post UPDATE=yes sh /usr/share/gitrun/ci-hooks/xbps-install"
+            command = "ACTION=post UPDATE=yes sh /usr/share/gitrun/ci-hooks/xbps-install"
+        result = self.exec_root(command, check=False, capture=True, timeout=120)
+        print(
+            f"[DIAG][{self.manager}][{self.phase}] "
+            f"hook_exit={result.returncode}",
+            flush=True,
+        )
+        # Package hooks may emit fixed lifecycle warnings. Do not forward
+        # arbitrary output that could contain paths or operational data.
+        for line in (result.stdout or "").splitlines():
+            if line.startswith("gitrun XBPS: warning:"):
+                print(f"[DIAG][{self.manager}][{self.phase}] {line}", flush=True)
+        if result.returncode:
+            details = self.diagnostic_snapshot("package_hook_failed")
+            raise RuntimeError(
+                f"{self.manager}: package upgrade hook exited "
+                f"{result.returncode}\\n{details}"
             )
 
     def active_upgrade(self) -> None:
+        self.phase = "active_upgrade:binary_replaced"
         self.replace_binary_for_upgrade()
+        self.phase = "active_upgrade:native_repair"
         self.exec_root("/usr/bin/gitrun-service-manager-install")
         self.wait_for_socket()
         self.assert_active(True)
         self.run_upgrade_hook()
+        self.phase = "active_upgrade:post_package_hook"
         self.wait_for_socket()
         self.assert_active(True)
         self.probe()
@@ -732,21 +816,31 @@ def main() -> None:
         try:
             print(f"=== {manager}: real PID-1 integration ===", flush=True)
             case.start_container()
+            case.phase = "initial_install"
             case.install_fixture()
+            case.phase = "initial_inactive_assertion"
             case.assert_active(False)
             case.wait_for_socket(False, "fresh install must remain stopped")
+            case.phase = "initial_start"
             case.start_service()
             case.wait_for_socket()
             case.assert_active(True)
             case.probe()
+            case.phase = "reboot"
             case.reboot()
+            case.phase = "restart"
             case.restart()
+            case.phase = "crash_recovery"
             case.crash_recovery()
+            case.phase = "active_upgrade"
             case.active_upgrade()
+            case.phase = "disabled_upgrade"
             case.disabled_upgrade()
+            case.phase = "final_start"
             case.start_service()
             case.wait_for_socket()
             case.assert_active(True)
+            case.phase = "uninstall"
             case.uninstall()
         except Exception as error:
             failures.append(f"{manager}: {error}")

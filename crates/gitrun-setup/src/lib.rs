@@ -2972,22 +2972,52 @@ pub fn expected_native_service_resources(
                 ),
                 (
                     PathBuf::from("/etc/systemd/system/gitrun-control.service"),
-                    systemd_unit_for_binary(resources::SYSTEMD_CONTROL_MANAGER_SERVICE, binary_path)?,
+                    systemd_unit_for_binary(
+                        resources::SYSTEMD_CONTROL_MANAGER_SERVICE,
+                        binary_path,
+                    )?,
                 ),
             ])
         }
         gitrun_platform::ServiceManager::OpenRc => Ok(vec![
-            (PathBuf::from("/etc/init.d/gitrun"), resources::OPENRC_GITRUN.into()),
-            (PathBuf::from("/etc/init.d/gitrun-gsr"), resources::OPENRC_GITRUN_GSR.into()),
-            (PathBuf::from("/etc/init.d/gitrun-control"), resources::OPENRC_GITRUN_CONTROL.into()),
+            (
+                PathBuf::from("/etc/init.d/gitrun"),
+                resources::OPENRC_GITRUN.into(),
+            ),
+            (
+                PathBuf::from("/etc/init.d/gitrun-gsr"),
+                resources::OPENRC_GITRUN_GSR.into(),
+            ),
+            (
+                PathBuf::from("/etc/init.d/gitrun-control"),
+                resources::OPENRC_GITRUN_CONTROL.into(),
+            ),
         ]),
         gitrun_platform::ServiceManager::Runit => Ok(vec![
-            (PathBuf::from("/etc/sv/gitrun/run"), resources::RUNIT_GITRUN_RUN.into()),
-            (PathBuf::from("/etc/sv/gitrun/log/run"), resources::RUNIT_GITRUN_LOG_RUN.into()),
-            (PathBuf::from("/etc/sv/gitrun-gsr/run"), resources::RUNIT_GITRUN_GSR_RUN.into()),
-            (PathBuf::from("/etc/sv/gitrun-gsr/log/run"), resources::RUNIT_GITRUN_GSR_LOG_RUN.into()),
-            (PathBuf::from("/etc/sv/gitrun-control/run"), resources::RUNIT_GITRUN_CONTROL_RUN.into()),
-            (PathBuf::from("/etc/sv/gitrun-control/log/run"), resources::RUNIT_GITRUN_CONTROL_LOG_RUN.into()),
+            (
+                PathBuf::from("/etc/sv/gitrun/run"),
+                resources::RUNIT_GITRUN_RUN.into(),
+            ),
+            (
+                PathBuf::from("/etc/sv/gitrun/log/run"),
+                resources::RUNIT_GITRUN_LOG_RUN.into(),
+            ),
+            (
+                PathBuf::from("/etc/sv/gitrun-gsr/run"),
+                resources::RUNIT_GITRUN_GSR_RUN.into(),
+            ),
+            (
+                PathBuf::from("/etc/sv/gitrun-gsr/log/run"),
+                resources::RUNIT_GITRUN_GSR_LOG_RUN.into(),
+            ),
+            (
+                PathBuf::from("/etc/sv/gitrun-control/run"),
+                resources::RUNIT_GITRUN_CONTROL_RUN.into(),
+            ),
+            (
+                PathBuf::from("/etc/sv/gitrun-control/log/run"),
+                resources::RUNIT_GITRUN_CONTROL_LOG_RUN.into(),
+            ),
         ]),
     }
 }
@@ -4371,9 +4401,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resources.len(), 3);
-        assert!(resources[0].1.contains("ExecStart=/usr/bin/gitrun scheduler"));
-        assert!(resources[1].1.contains("ExecStart=/usr/bin/gitrun gsr-watchdog"));
-        assert!(resources[2].1.contains("ExecStart=/usr/bin/gitrun control-manager"));
+        assert!(resources[0]
+            .1
+            .contains("ExecStart=/usr/bin/gitrun scheduler"));
+        assert!(resources[1]
+            .1
+            .contains("ExecStart=/usr/bin/gitrun gsr-watchdog"));
+        assert!(resources[2]
+            .1
+            .contains("ExecStart=/usr/bin/gitrun control-manager"));
     }
 
     #[cfg(unix)]

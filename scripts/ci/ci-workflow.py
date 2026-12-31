@@ -16,6 +16,12 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+print(
+    f"[DIAGNOSTIC] Python started | script={Path(__file__).name} "
+    f"| monotonic={time.monotonic():.6f}",
+    flush=True,
+)
+
 ROOT = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
 
 
@@ -378,15 +384,18 @@ def run_cargo_group(commands):
         )
         output = []
         assert process.stdout
+        is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
         for line in process.stdout:
             output.append(line)
+            # Stream useful output immediately. Cargo's JSON build events are
+            # filtered per line, preserving rendered compiler diagnostics
+            # without flooding Actions logs with artifact metadata.
+            rendered = cargo_console_text(line) if is_cargo else line
+            if rendered:
+                print(rendered, end="", flush=True)
         return_code = process.wait()
         data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
-        if args and Path(str(args[0])).name == "cargo":
-            cargo_console_output(data)
-        else:
-            print(data, end="")
         if any("message-format=json" in arg for arg in args):
             cargo_json_annotations(data, render=False)
         elapsed = int(time.monotonic() - started)

@@ -348,7 +348,7 @@ def check_native_init_package_resources(errors: list[str]) -> None:
             # alternation operator. Validate this contract as shell syntax,
             # not as one byte-for-byte spelling.
             if relative == "packaging/gitrun-service" and marker == "GITHUB_TOKEN|GITRUN_*":
-                present = re.search(r"(?m)^\s*GITHUB_TOKEN\s*\|\s*GITRUN_\\*\s*\)", source) is not None
+                present = re.search(r"(?m)^\s*GITHUB_TOKEN\s*\|\s*GITRUN_\*\s*\)", source) is not None
             else:
                 present = marker in source
             if not present:

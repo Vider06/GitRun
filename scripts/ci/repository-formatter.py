@@ -288,7 +288,9 @@ def dispatch_ci(branch: str) -> None:
     token = os.environ.get("GITHUB_TOKEN")
     repository = os.environ.get("GITHUB_REPOSITORY")
     if not token or not repository:
-        raise RuntimeError("GITHUB_TOKEN and GITHUB_REPOSITORY are required to dispatch CI")
+        raise RuntimeError(
+            "GITHUB_TOKEN and GITHUB_REPOSITORY are required to dispatch CI"
+        )
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     url = f"{api}/repos/{repository}/actions/workflows/ci.yml/dispatches"
     request = urllib.request.Request(
@@ -305,7 +307,9 @@ def dispatch_ci(branch: str) -> None:
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             if response.status != 204:
-                raise RuntimeError(f"GitRun CI dispatch returned HTTP {response.status}")
+                raise RuntimeError(
+                    f"GitRun CI dispatch returned HTTP {response.status}"
+                )
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")
         raise RuntimeError(
@@ -343,6 +347,7 @@ def commit_and_push() -> None:
     execute(["git", "commit", "-m", "style: format repository sources"])
     execute(["git", "push", "origin", f"HEAD:{branch}"])
     dispatch_ci(branch)
+
 
 def main() -> None:
     files = tracked_files()

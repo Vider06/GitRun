@@ -3,6 +3,8 @@
   "includes": ["**/*.svg", "**/*.desktop"],
   "excludes": ["**/target/**", "**/node_modules/**", "**/.git/**"],
   "plugins": ["npm:dprint-plugin-markup@0.28.0", "npm:@dprint/ini@0.2.0"],
-  "markup": {"indentWidth": 2, "lineWidth": 100},
+  "lineWidth": 100,
+  "indentWidth": 2,
+  "markup": {},
   "ini": {"associations": ["**/*.desktop"], "indentEntries": "never"}
 }

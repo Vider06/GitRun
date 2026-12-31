@@ -1490,7 +1490,6 @@ pub fn bootstrap_linux_with_auth_and_profile(
     let config_dir = PathBuf::from("/etc/gitrun");
     let state_dir = PathBuf::from("/var/lib/gitrun");
     let log_dir = PathBuf::from("/var/log/gitrun");
-    let cache_dir = PathBuf::from("/var/cache/gitrun");
     let root = PathBuf::from("/opt/gitrun");
 
     setup_progress(2, "Preparing GitRun system directories");

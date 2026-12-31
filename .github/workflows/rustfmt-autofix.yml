@@ -18,7 +18,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
-      actions: write
       contents: write
     steps:
       - name: Checkout
@@ -36,6 +35,4 @@ jobs:
           toolchain: 1.99.0
           components: rustfmt
       - name: Format tracked repository sources and publish changes
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/repository-formatter.py

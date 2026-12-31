@@ -3897,6 +3897,11 @@ fn execute_mount_namespace(
                                 } as *const OpenHow,
                                 std::mem::size_of::<OpenHow>(),
                             ) as libc::c_int;
+                            let restore_target_errno = if restore_fd < 0 {
+                                *libc::__errno_location()
+                            } else {
+                                0
+                            };
 
                             let reopened_staging_fd = libc::syscall(
                                 libc::SYS_openat2,
@@ -3910,6 +3915,11 @@ fn execute_mount_namespace(
                                 } as *const OpenHow,
                                 std::mem::size_of::<OpenHow>(),
                             ) as libc::c_int;
+                            let reopen_errno = if reopened_staging_fd < 0 {
+                                *libc::__errno_location()
+                            } else {
+                                0
+                            };
                             let reopened_mount_id = if reopened_staging_fd >= 0 {
                                 mount_id_from_fd(reopened_staging_fd)
                             } else {
@@ -3962,7 +3972,7 @@ fn execute_mount_namespace(
                                 }
                                 let _ = libc::close(restore_fd);
                             } else {
-                                restore_errno = *libc::__errno_location();
+                                restore_errno = restore_target_errno;
                             }
 
                             if reopened_staging_fd >= 0 {
@@ -3970,11 +3980,12 @@ fn execute_mount_namespace(
                             }
                             let _ = libc::dprintf(
                                 2,
-                                c"[gitrun] unmount failed errno=%d (%s); expected_mount_id=%u; reopened_mount_id=%u; restore_errno=%d (%s); restored=%d\\n".as_ptr(),
+                                c"[gitrun] unmount failed errno=%d (%s); expected_mount_id=%u; reopened_mount_id=%u; reopen_errno=%d; restore_errno=%d (%s); restored=%d\n".as_ptr(),
                                 umount_errno,
                                 libc::strerror(umount_errno),
                                 expected_mount_id,
                                 reopened_mount_id.unwrap_or(0),
+                                reopen_errno,
                                 restore_errno,
                                 libc::strerror(restore_errno),
                                 if restored { 1 } else { 0 },

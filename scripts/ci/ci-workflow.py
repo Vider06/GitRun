@@ -2185,13 +2185,14 @@ def garr_apt_canary():
             )
 
 
-
 def repository_validation_tools():
     apt_install(["desktop-file-utils", "libxml2-utils", "pngcheck"])
     for tool in ("desktop-file-validate", "xmllint", "pngcheck", "sha256sum"):
         executable = shutil.which(tool)
         if executable is None:
-            raise RuntimeError(f"repository asset validator is unavailable after installation: {tool}")
+            raise RuntimeError(
+                f"repository asset validator is unavailable after installation: {tool}"
+            )
         print(f"{tool}: {executable}")
 
 

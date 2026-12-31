@@ -51,31 +51,31 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       ca-certificates curl git jq tar gzip sudo python3 python3-pip \
-       build-essential pkg-config libssl-dev clang cmake shellcheck \
-       libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev \
-       libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev \
-       libfontconfig1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-       librsvg2-dev libxdo-dev patchelf xdg-utils unzip xz-utils \
-       gnupg gh \
+        ca-certificates curl git jq tar gzip sudo python3 python3-pip \
+        build-essential pkg-config libssl-dev clang cmake shellcheck \
+        libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev \
+        libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev \
+        libfontconfig1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+        librsvg2-dev libxdo-dev patchelf xdg-utils unzip xz-utils \
+        gnupg gh \
     && install -m 0755 -d /etc/apt/keyrings \
     && curl -fsSL --proto '=https' --tlsv1.2 \
-       https://download.docker.com/linux/debian/gpg \
-       -o /etc/apt/keyrings/docker.asc \
+        https://download.docker.com/linux/debian/gpg \
+        -o /etc/apt/keyrings/docker.asc \
     && test "$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | awk -F: '$1 == "fpr" {print $10; exit}')" = "$DOCKER_GPG_FINGERPRINT" \
     && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" \
-       > /etc/apt/sources.list.d/docker.list \
+        >/etc/apt/sources.list.d/docker.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-       "docker-ce-cli=${DOCKER_CLI_VERSION}" \
-       "docker-buildx-plugin=${DOCKER_BUILDX_VERSION}" \
-       "docker-compose-plugin=${DOCKER_COMPOSE_VERSION}" \
+        "docker-ce-cli=${DOCKER_CLI_VERSION}" \
+        "docker-buildx-plugin=${DOCKER_BUILDX_VERSION}" \
+        "docker-compose-plugin=${DOCKER_COMPOSE_VERSION}" \
     && rm -rf /var/lib/apt/lists/*
 
 # Install PowerShell directly from its immutable GitHub release artifact.
 RUN curl -fsSL --proto '=https' --tlsv1.2 \
-      -o /tmp/powershell.tar.gz \
-      "https://github.com/PowerShell/PowerShell/releases/download/v${POWERSHELL_VERSION}/powershell-${POWERSHELL_VERSION}-linux-x64.tar.gz" \
+    -o /tmp/powershell.tar.gz \
+    "https://github.com/PowerShell/PowerShell/releases/download/v${POWERSHELL_VERSION}/powershell-${POWERSHELL_VERSION}-linux-x64.tar.gz" \
     && echo "${POWERSHELL_SHA256}  /tmp/powershell.tar.gz" | sha256sum -c - \
     && mkdir -p "/opt/microsoft/powershell/${POWERSHELL_VERSION}" \
     && tar -xzf /tmp/powershell.tar.gz -C "/opt/microsoft/powershell/${POWERSHELL_VERSION}" \
@@ -104,8 +104,8 @@ RUN useradd --create-home --shell /bin/bash runner \
 WORKDIR /home/runner/actions-runner
 
 RUN curl -fsSL --proto '=https' --tlsv1.2 \
-      -o runner.tar.gz \
-      "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz" \
+    -o runner.tar.gz \
+    "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz" \
     && echo "${RUNNER_SHA256}  runner.tar.gz" | sha256sum -c - \
     && tar xzf runner.tar.gz \
     && rm runner.tar.gz \
@@ -131,15 +131,15 @@ RUN chmod 0755 /entrypoint.sh \
 # replaced by the root-owned runtime tmpfs policy before the runner starts.
 RUN install -d -o root -g root -m 0755 /run/gitrun \
     && printf '%s\n' \
-       'GITRUN_GSR_COMMAND_POLICY_ENABLED=true' \
-       'GITRUN_GSR_ALLOW_UNSAFE_RUNNER=false' \
-       'GITRUN_GSR_COMMAND_BASELINE_BLACKLIST_ENABLED=true' \
-       'GITRUN_GSR_COMMAND_BLACKLIST_ENABLED=false' \
-       'GITRUN_GSR_COMMAND_BLACKLIST=' \
-       'GITRUN_GSR_COMMAND_WHITELIST_ENABLED=false' \
-       'GITRUN_GSR_COMMAND_WHITELIST=' \
-       'GITRUN_GSR_VIOLATION_ACTION=kill' \
-       > /run/gitrun/gsr-policy.env \
+        'GITRUN_GSR_COMMAND_POLICY_ENABLED=true' \
+        'GITRUN_GSR_ALLOW_UNSAFE_RUNNER=false' \
+        'GITRUN_GSR_COMMAND_BASELINE_BLACKLIST_ENABLED=true' \
+        'GITRUN_GSR_COMMAND_BLACKLIST_ENABLED=false' \
+        'GITRUN_GSR_COMMAND_BLACKLIST=' \
+        'GITRUN_GSR_COMMAND_WHITELIST_ENABLED=false' \
+        'GITRUN_GSR_COMMAND_WHITELIST=' \
+        'GITRUN_GSR_VIOLATION_ACTION=kill' \
+        >/run/gitrun/gsr-policy.env \
     && chown root:root /run/gitrun/gsr-policy.env \
     && chmod 0444 /run/gitrun/gsr-policy.env
 
@@ -168,9 +168,9 @@ RUN /bin/sh -c 'test "$(printf sh)" = sh' \
     && /usr/bin/bash -c 'test "$(printf bash)" = bash'
 
 LABEL org.opencontainers.image.title="GitRun Actions runner" \
-      org.opencontainers.image.description="GitHub Actions runner with GitSecureRun enforcement" \
-      org.opencontainers.image.source="https://github.com/Vider06/GitRun" \
-      org.gitrun.gsr-supervisor-protocol="1"
+    org.opencontainers.image.description="GitHub Actions runner with GitSecureRun enforcement" \
+    org.opencontainers.image.source="https://github.com/Vider06/GitRun" \
+    org.gitrun.gsr-supervisor-protocol="1"
 
 # Run the bootstrap script with the original Bash binary. At runtime, the /run/gitrun tmpfs
 # hides the build-time policy file, so the bootstrap must create the runtime policy before

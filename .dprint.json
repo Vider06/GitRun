@@ -5,6 +5,6 @@
   "plugins": ["npm:dprint-plugin-markup@0.28.0", "npm:@dprint/ini@0.2.0"],
   "lineWidth": 100,
   "indentWidth": 2,
-  "markup": {"associations": ["**/*.svg"]},
-  "ini": {"associations": ["**/*.desktop"], "indentEntries": "never"}
+  "markup": { "associations": ["**/*.svg"] },
+  "ini": { "associations": ["**/*.desktop"], "indentEntries": "never" }
 }

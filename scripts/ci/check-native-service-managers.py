@@ -231,7 +231,10 @@ def main() -> int:
     if "/tmp/gitrun-" in runtime_e2e:
         fail("E2E package hooks must survive container reboot outside /tmp", errors)
     if "test -L /var/service && test -d /var/service" not in runtime_e2e:
-        fail("E2E must verify the package-provided runit service directory after init", errors)
+        fail(
+            "E2E must verify the package-provided runit service directory after init",
+            errors,
+        )
 
     cross_config = read("Cross.toml", errors)
     if "RUSTUP_TOOLCHAIN" not in cross_config or "dockerfile" not in cross_config:

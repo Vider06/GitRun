@@ -527,7 +527,9 @@ class ServiceManagerCase:
         elif self.manager == "openrc":
             self.exec_root("sh /usr/share/gitrun/ci-hooks/apk-post-upgrade")
         else:
-            self.exec_root("ACTION=post UPDATE=yes sh /usr/share/gitrun/ci-hooks/xbps-install")
+            self.exec_root(
+                "ACTION=post UPDATE=yes sh /usr/share/gitrun/ci-hooks/xbps-install"
+            )
 
     def active_upgrade(self) -> None:
         self.replace_binary_for_upgrade()
@@ -588,7 +590,9 @@ class ServiceManagerCase:
         elif self.manager == "openrc":
             self.exec_root("sh /usr/share/gitrun/ci-hooks/apk-pre-remove")
         else:
-            self.exec_root("ACTION=pre UPDATE=no sh /usr/share/gitrun/ci-hooks/xbps-remove")
+            self.exec_root(
+                "ACTION=pre UPDATE=no sh /usr/share/gitrun/ci-hooks/xbps-remove"
+            )
 
     def uninstall(self) -> None:
         self.run_remove_hook()
@@ -624,7 +628,7 @@ class ServiceManagerCase:
         self.exec_root(
             "userdel gitrun-ci 2>/dev/null || true; "
             "userdel gitrun-outsider 2>/dev/null || true; "
-             "rm -f /usr/share/gitrun/ci-hooks/deb-postinst "
+            "rm -f /usr/share/gitrun/ci-hooks/deb-postinst "
             "/usr/share/gitrun/ci-hooks/deb-prerm "
             "/usr/share/gitrun/ci-hooks/apk-post-upgrade "
             "/usr/share/gitrun/ci-hooks/apk-pre-remove "

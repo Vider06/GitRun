@@ -29,7 +29,9 @@ def tracked_files() -> list[Path]:
 def require_tool(name: str) -> str:
     executable = shutil.which(name)
     if not executable:
-        raise RuntimeError(f"required repository asset validator is unavailable: {name}")
+        raise RuntimeError(
+            f"required repository asset validator is unavailable: {name}"
+        )
     return executable
 
 
@@ -67,12 +69,16 @@ def validate_checksums() -> None:
             raise RuntimeError(f"tracked checksum manifest is missing: {relative}")
         valid_lines = []
         checked = 0
-        for number, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
+        for number, line in enumerate(
+            manifest.read_text(encoding="utf-8").splitlines(), 1
+        ):
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             match = re.fullmatch(r"([0-9a-fA-F]{64})\s+[* ]?(.+?)\s*", line)
             if not match:
-                raise RuntimeError(f"{relative}:{number}: malformed SHA-256 manifest entry")
+                raise RuntimeError(
+                    f"{relative}:{number}: malformed SHA-256 manifest entry"
+                )
             filename = match.group(2)
             if (ROOT / filename).is_file():
                 valid_lines.append(line)
@@ -98,7 +104,9 @@ def validate_checksums() -> None:
                     check=False,
                 )
                 if result.stdout:
-                    print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+                    print(
+                        result.stdout, end="" if result.stdout.endswith("\n") else "\n"
+                    )
                 if result.returncode:
                     raise SystemExit(f"checksum verification failed: {relative}")
             finally:

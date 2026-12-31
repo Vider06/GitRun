@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import queue
 import time
 import urllib.error
 import urllib.request
@@ -3798,34 +3800,68 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
     )
     logdir.mkdir(parents=True, exist_ok=True)
     print(f"::group::▶ {label}")
-    print("+", " ".join(map(str, args)))
-    timed_out = False
-    try:
-        p = subprocess.run(
-            list(map(str, args)),
-            cwd=cwd,
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
-            timeout=timeout,
-        )
-        output = p.stdout or ""
-        returncode = p.returncode
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        output = exc.stdout or ""
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", errors="replace")
-        returncode = 124
-    (logdir / (slug + ".log")).write_text(output, encoding="utf-8")
+    print("+", " ".join(map(str, args)), flush=True)
     is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
-    display_output = cargo_console_text(output) if is_cargo else output
-    print(
-        display_output,
-        end="" if display_output.endswith("\n") or not display_output else "\n",
+    is_python = bool(args) and Path(str(args[0])).name.startswith("python")
+    if is_python:
+        print(
+            f"[DIAGNOSTIC] Python subprocess invoked | script={args[1] if len(args) > 1 else '<module>'} "
+            f"| monotonic={time.monotonic():.6f}",
+            flush=True,
+        )
+
+    timed_out = False
+    process = subprocess.Popen(
+        list(map(str, args)),
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
     )
+    assert process.stdout is not None
+    lines = queue.Queue()
+
+    def collect_output():
+        try:
+            for item in process.stdout:
+                lines.put(item)
+        finally:
+            lines.put(None)
+
+    reader = threading.Thread(target=collect_output, name="ci-output-reader", daemon=True)
+    reader.start()
+    output = []
+
+    while True:
+        wait_for = None
+        if timeout is not None:
+            wait_for = max(0.0, timeout - (time.monotonic() - started))
+        try:
+            item = lines.get(timeout=wait_for)
+        except queue.Empty:
+            timed_out = True
+            process.kill()
+            break
+        if item is None:
+            break
+        output.append(item)
+        rendered = cargo_console_text(item) if is_cargo else item
+        if rendered:
+            print(rendered, end="", flush=True)
+
+    if timed_out:
+        # Drain the reader after termination so the log file still contains
+        # every byte emitted before the child exited.
+        while lines.get() is not None:
+            pass
+    returncode = process.wait()
+    output_text = "".join(output)
+    (logdir / (slug + ".log")).write_text(output_text, encoding="utf-8")
+    if timed_out:
+        returncode = 124
+    display_output = cargo_console_text(output_text) if is_cargo else output_text
     elapsed = int(time.monotonic() - started)
     print("::endgroup::")
     steps = os.getenv("CI_STEPS")

@@ -3982,7 +3982,7 @@ fn execute_mount_namespace(
                             if reopened_staging_fd >= 0 {
                                 let _ = libc::close(reopened_staging_fd);
                             }
-                            let mut diagnostic = [0_i8; 512];
+                            let mut diagnostic = [0 as libc::c_char; 512];
                             let diagnostic_len = libc::snprintf(
                                 diagnostic.as_mut_ptr(),
                                 diagnostic.len(),

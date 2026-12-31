@@ -294,6 +294,10 @@ jobs:
         run: python3 scripts/check-version-consistency.py --cargo-only
       - name: Install YAML parser
         run: python3 scripts/ci/ci-workflow.py install-yaml-parser
+      - name: Install repository asset validators
+        run: python3 scripts/ci/ci-workflow.py repository-validation-tools
+      - name: Validate SVG, desktop entries, PNG assets and checksum manifests
+        run: python3 scripts/ci/check-repository-assets.py
       - name: Hygiene and syntax checks
         env:
           EVENT: ${{ github.event_name }}
@@ -499,7 +503,7 @@ jobs:
   # ───────────────────────────────────────────────────────────── rust-lint ──
   rust-lint:
     name: Rust lint (fmt, clippy, docs)
-    needs: [cargo-lock, python-quality, workflows]
+    needs: [cargo-lock, python-quality, workflows, repository]
     if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60

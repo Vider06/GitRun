@@ -2185,6 +2185,16 @@ def garr_apt_canary():
             )
 
 
+
+def repository_validation_tools():
+    apt_install(["desktop-file-utils", "libxml2-utils", "pngcheck"])
+    for tool in ("desktop-file-validate", "xmllint", "pngcheck", "sha256sum"):
+        executable = shutil.which(tool)
+        if executable is None:
+            raise RuntimeError(f"repository asset validator is unavailable after installation: {tool}")
+        print(f"{tool}: {executable}")
+
+
 def docker_tools():
     arch = os.getenv("RUNNER_ARCH", "X64").lower()
     if arch == "x64":
@@ -4996,6 +5006,7 @@ CMDS = {
     "rust-headless": rust_headless,
     "sync-markdown": sync_markdown,
     "native-service-contracts": native_service_contracts,
+    "repository-validation-tools": repository_validation_tools,
     "native-service-runtime-e2e": native_service_runtime_e2e,
     "release-contracts": release_contracts,
     "python-quality": python_quality,

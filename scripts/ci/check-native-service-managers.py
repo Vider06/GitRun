@@ -219,6 +219,8 @@ def main() -> int:
     for required in (
         "iproute2",
         '"version": ROOT / "version.txt"',
+        '"usr/share/gitrun/ci-hooks/deb-postinst"',
+        '"usr/share/gitrun/ci-hooks/xbps-install"',
         '"/usr/share/gitrun/version.txt"',
         "--start-control-manager",
     ):

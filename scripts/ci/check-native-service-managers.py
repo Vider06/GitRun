@@ -96,7 +96,7 @@ REQUIRED = {
     ),
     "packaging/gitrun-service": (
         "/etc/gitrun/gitrun.env",
-        "GITHUB_TOKEN|GITRUN_*",
+        "GITHUB_TOKEN | GITRUN_*",
         'exec "$executable"',
     ),
 }
@@ -219,8 +219,8 @@ def main() -> int:
     for required in (
         "iproute2",
         '"version": ROOT / "version.txt"',
-        '"usr/share/gitrun/ci-hooks/deb-postinst"',
-        '"usr/share/gitrun/ci-hooks/xbps-install"',
+        '"/usr/share/gitrun/ci-hooks/deb-postinst"',
+        '"/usr/share/gitrun/ci-hooks/xbps-install"',
         '"/usr/share/gitrun/version.txt"',
         "--start-control-manager",
     ):

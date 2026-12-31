@@ -3156,7 +3156,8 @@ fn expected_runit_service_link(link: &Path, service: &str) -> bool {
 fn runit_status_is_running(output: &[u8]) -> bool {
     String::from_utf8_lossy(output)
         .lines()
-        .any(|line| line.starts_with("run: "))
+        .next()
+        .is_some_and(|line| line.starts_with("run: "))
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -5591,6 +5592,9 @@ mod runit_status_tests {
         ));
         assert!(!runit_status_is_running(
             b"fail: /var/service/gitrun-control: unable to change to service directory"
+        ));
+        assert!(!runit_status_is_running(
+            b"down: /var/service/gitrun-control: 0s\nrun: /var/service/gitrun-control/log: (pid 42) 5s"
         ));
     }
 }

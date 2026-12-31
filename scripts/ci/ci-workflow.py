@@ -3322,10 +3322,8 @@ def install_cross():
         ["cargo", "install", "cross", "--locked", "--version", "0.2.5"],
     ):
         raise SystemExit(1)
-    ghfile(
-        "GITHUB_PATH",
-        str(Path(os.getenv("CARGO_HOME", ROOT / ".gitrun-cargo")) / "bin") + "\n",
-    )
+    cargo_home = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo"))
+    ghfile("GITHUB_PATH", str(cargo_home / "bin") + "\n")
 
 
 def cross_build():
@@ -3969,9 +3967,8 @@ def native_service_runtime_e2e():
 
     # Alpine uses musl. Build a matching installer driver instead of trying to
     # execute the runner's GNU/glibc binary inside the OpenRC container.
-    cross_binary = (
-        Path(os.environ.get("CARGO_HOME", ROOT / ".gitrun-cargo")) / "bin" / "cross"
-    )
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    cross_binary = cargo_home / "bin" / "cross"
     if not cross_binary.is_file():
         install_cross()
     if not cross_binary.is_file():

@@ -749,6 +749,10 @@ jobs:
     steps:
       - *checkout
       - *boot
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       - name: Download canonical GNU/Linux Server executable
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -760,6 +764,8 @@ jobs:
           name: server-build-x86_64-unknown-linux-musl
           path: canonical/musl
       - name: Install and exercise all native service managers under real PID 1
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_VERSION }}
         run: python3 scripts/ci/ci-workflow.py native-service-runtime-e2e
       - *report
       - *job_result

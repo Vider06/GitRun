@@ -2192,6 +2192,11 @@ fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()
 }
 
 #[cfg(not(any(kani, verus)))]
+fn runner_home_tmpfs_mount_argument(size: &str) -> String {
+    format!("/home/runner/actions-runner:rw,nosuid,nodev,exec,size={size}")
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn create_runner(spec: &RunnerSpec) -> Result<()> {
     create_runner_on(&DockerHost::Local, spec)
 }
@@ -2852,10 +2857,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
             RunnerHomeBackend::Tmpfs => {
                 args.extend([
                     "--tmpfs".into(),
-                    format!(
-                        "/home/runner/actions-runner:rw,nosuid,nodev,exec,size={}",
-                        spec.runner_home_size
-                    ),
+                    runner_home_tmpfs_mount_argument(spec.runner_home_size),
                 ]);
             }
             RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs => {
@@ -4053,6 +4055,14 @@ fn ensure_label(labels: &str, extra: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_runner_home_tmpfs_mount_is_executable_and_bounded() {
+        assert_eq!(
+            runner_home_tmpfs_mount_argument("8g"),
+            "/home/runner/actions-runner:rw,nosuid,nodev,exec,size=8g"
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

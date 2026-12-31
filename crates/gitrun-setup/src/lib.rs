@@ -5467,6 +5467,24 @@ mod verus_verification {
     }
 }
 
+#[cfg(all(test, unix, not(any(kani, verus))))]
+mod runit_status_tests {
+    use super::runit_status_is_running;
+
+    #[test]
+    fn only_a_run_status_counts_as_active() {
+        assert!(runit_status_is_running(
+            b"run: /var/service/gitrun-control: (pid 123) 10s"
+        ));
+        assert!(!runit_status_is_running(
+            b"down: /var/service/gitrun-control: 0s"
+        ));
+        assert!(!runit_status_is_running(
+            b"fail: /var/service/gitrun-control: unable to change to service directory"
+        ));
+    }
+}
+
 #[cfg(kani)]
 #[allow(dead_code)]
 fn main() {}

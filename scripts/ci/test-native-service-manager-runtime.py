@@ -603,7 +603,7 @@ class ServiceManagerCase:
             details = self.diagnostic_snapshot("package_hook_failed")
             raise RuntimeError(
                 f"{self.manager}: package upgrade hook exited "
-                f"{result.returncode}\\n{details}"
+                f"{result.returncode}\n{details}"
             )
 
     def active_upgrade(self) -> None:

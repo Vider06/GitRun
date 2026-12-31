@@ -400,8 +400,7 @@ class ServiceManagerCase:
         )
         first_line = (result.stdout or "").strip().splitlines()
         return bool(
-            first_line
-            and first_line[0].startswith("run: /var/service/gitrun-control:")
+            first_line and first_line[0].startswith("run: /var/service/gitrun-control:")
         )
 
     def assert_active(self, expected: bool) -> None:

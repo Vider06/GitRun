@@ -3321,7 +3321,11 @@ fn mountinfo_by_id(pid: i32, mount_id: u32) -> Result<Option<MountInfo>, String>
 }
 
 #[cfg(target_os = "linux")]
-fn mount_id_from_at(dirfd: libc::c_int, path: *const libc::c_char, flags: libc::c_int) -> Option<u32> {
+fn mount_id_from_at(
+    dirfd: libc::c_int,
+    path: *const libc::c_char,
+    flags: libc::c_int,
+) -> Option<u32> {
     // statx(2) exposes the same mount ID that appears in /proc/<pid>/mountinfo.
     // Use a fixed, correctly aligned kernel statx buffer so this helper remains
     // allocation-free when called in the post-fork namespace worker.

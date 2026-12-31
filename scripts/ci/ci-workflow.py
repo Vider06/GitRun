@@ -3842,7 +3842,9 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
         finally:
             lines.put(None)
 
-    reader = threading.Thread(target=collect_output, name="ci-output-reader", daemon=True)
+    reader = threading.Thread(
+        target=collect_output, name="ci-output-reader", daemon=True
+    )
     reader.start()
     output = []
 

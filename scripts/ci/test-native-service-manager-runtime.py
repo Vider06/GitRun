@@ -419,10 +419,10 @@ class ServiceManagerCase:
             "/var/service/gitrun-control "
             "/var/service/gitrun-control/supervise "
             "/var/service/gitrun-control/supervise/ok; do "
-            "if [ -L \"$path\" ]; then "
+            'if [ -L "$path" ]; then '
             "stat -c 'symlink mode=%a owner=%u:%g path=%n' \"$path\" 2>&1; "
-            "readlink \"$path\" 2>&1; "
-            "elif [ -e \"$path\" ]; then "
+            'readlink "$path" 2>&1; '
+            'elif [ -e "$path" ]; then '
             "stat -c 'type=%F mode=%a owner=%u:%g path=%n' \"$path\" 2>&1; "
             "else printf 'missing path=%s\\n' \"$path\"; fi; done; "
             "printf '%s\\n' '[DIAG] relevant process identities'; "
@@ -469,8 +469,9 @@ class ServiceManagerCase:
         actual = self.service_is_active()
         if actual != expected:
             state = "active" if expected else "inactive"
-            details = self.diagnostic_snapshot(f"expected={state} actual="
-                                               f"{'active' if actual else 'inactive'}")
+            details = self.diagnostic_snapshot(
+                f"expected={state} actual={'active' if actual else 'inactive'}"
+            )
             raise RuntimeError(
                 f"{self.manager}: native service manager did not report {state}"
                 f"\n{details}"
@@ -492,9 +493,7 @@ class ServiceManagerCase:
                 return
             time.sleep(1)
         state = "ready" if present else "absent"
-        details = self.diagnostic_snapshot(
-            f"socket_{state}_timeout context={context}"
-        )
+        details = self.diagnostic_snapshot(f"socket_{state}_timeout context={context}")
         raise RuntimeError(
             f"{self.manager}: Control Manager socket did not become {state} "
             f"during {context}{details}"
@@ -587,11 +586,12 @@ class ServiceManagerCase:
         elif self.manager == "openrc":
             command = "sh /usr/share/gitrun/ci-hooks/apk-post-upgrade"
         else:
-            command = "ACTION=post UPDATE=yes sh /usr/share/gitrun/ci-hooks/xbps-install"
+            command = (
+                "ACTION=post UPDATE=yes sh /usr/share/gitrun/ci-hooks/xbps-install"
+            )
         result = self.exec_root(command, check=False, capture=True, timeout=120)
         print(
-            f"[DIAG][{self.manager}][{self.phase}] "
-            f"hook_exit={result.returncode}",
+            f"[DIAG][{self.manager}][{self.phase}] hook_exit={result.returncode}",
             flush=True,
         )
         # Package hooks may emit fixed lifecycle warnings. Do not forward

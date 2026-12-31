@@ -385,11 +385,24 @@ class ServiceManagerCase:
     def service_is_active(self) -> bool:
         if self.manager == "systemd":
             command = "systemctl is-active --quiet gitrun-control.service"
-        elif self.manager == "openrc":
+            return self.exec_root(command, check=False).returncode == 0
+        if self.manager == "openrc":
             command = "rc-service gitrun-control status"
-        else:
-            command = "sv status /var/service/gitrun-control"
-        return self.exec_root(command, check=False).returncode == 0
+            return self.exec_root(command, check=False).returncode == 0
+
+        # runit sv status can return success while reporting a service as
+        # down (and its logger as running). Inspect the status for the target
+        # service itself rather than treating the exit code as its state.
+        result = self.exec_root(
+            "sv status /var/service/gitrun-control",
+            check=False,
+            capture=True,
+        )
+        first_line = (result.stdout or "").strip().splitlines()
+        return bool(
+            first_line
+            and first_line[0].startswith("run: /var/service/gitrun-control:")
+        )
 
     def assert_active(self, expected: bool) -> None:
         actual = self.service_is_active()

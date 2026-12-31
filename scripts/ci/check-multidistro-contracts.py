@@ -344,7 +344,14 @@ def check_native_init_package_resources(errors: list[str]) -> None:
             errors.append(f"missing native init resource: {relative}")
             continue
         for marker in markers:
-            if marker not in source:
+            # Shell case patterns permit formatting whitespace around the
+            # alternation operator. Validate this contract as shell syntax,
+            # not as one byte-for-byte spelling.
+            if relative == "packaging/gitrun-service" and marker == "GITHUB_TOKEN|GITRUN_*":
+                present = re.search(r"(?m)^\s*GITHUB_TOKEN\s*\|\s*GITRUN_\\*\s*\)", source) is not None
+            else:
+                present = marker in source
+            if not present:
                 errors.append(
                     f"{relative} is missing required contract marker: {marker}"
                 )

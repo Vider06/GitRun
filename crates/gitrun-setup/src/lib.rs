@@ -3290,6 +3290,59 @@ pub fn repair_installed_runtime_permissions(config_path: &Path) -> Result<(), Se
     Ok(())
 }
 
+/// Ensure a trusted system-directory chain exists without following
+/// symlinks. Missing ancestors are created one component at a time only after
+/// their parent has been validated as root-owned and non-writable by
+/// group/other. This supports minimal distributions that omit /var/lib.
+#[cfg(not(any(kani, verus)))]
+fn ensure_root_owned_directory_chain(directory: &Path) -> Result<(), SetupError> {
+    if !directory.is_absolute()
+        || directory
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(SetupError::Command(
+            "trusted system directory must be absolute and contain no parent traversal".into(),
+        ));
+    }
+
+    let mut prefix = PathBuf::from("/");
+    for component in directory.components() {
+        match component {
+            std::path::Component::RootDir => continue,
+            std::path::Component::Normal(name) => prefix.push(name),
+            _ => {
+                return Err(SetupError::Command(
+                    "trusted system directory contains unsupported path components".into(),
+                ))
+            }
+        }
+
+        let metadata = match fs::symlink_metadata(&prefix) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&prefix)?;
+                fs::set_permissions(&prefix, fs::Permissions::from_mode(0o755))?;
+                fs::symlink_metadata(&prefix)?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(SetupError::Command(format!(
+                "trusted system path {} must be a real directory",
+                prefix.display()
+            )));
+        }
+        if metadata.uid() != 0 || metadata.permissions().mode() & 0o022 != 0 {
+            return Err(SetupError::Command(format!(
+                "trusted system directory {} must be root-owned and not group/world-writable",
+                prefix.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(any(kani, verus)))]
 fn repair_system_runtime_directory(
     directory: &Path,
@@ -3300,7 +3353,7 @@ fn repair_system_runtime_directory(
     let parent = directory.parent().ok_or_else(|| {
         SetupError::Command("runtime state directory has no parent directory".into())
     })?;
-    validate_root_owned_directory_chain(parent)?;
+    ensure_root_owned_directory_chain(parent)?;
 
     match fs::symlink_metadata(directory) {
         Ok(metadata) => {

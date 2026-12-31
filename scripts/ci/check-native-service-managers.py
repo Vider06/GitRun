@@ -226,8 +226,12 @@ def main() -> int:
     ):
         if required not in runtime_e2e:
             fail(f"native service-manager E2E is missing {required!r}", errors)
-    if '"/etc/gitrun /var/log/gitrun /var/service /opt/gitrun"' in runtime_e2e:
-        fail("E2E fixture must not manufacture the runit service directory", errors)
+    if "&& mkdir -p /var/service" in runtime_e2e:
+        fail("E2E fixture must preserve the native runit /var/service link", errors)
+    if "/tmp/gitrun-" in runtime_e2e:
+        fail("E2E package hooks must survive container reboot outside /tmp", errors)
+    if "test -L /var/service && test -d /var/service" not in runtime_e2e:
+        fail("E2E must verify the package-provided runit service directory", errors)
 
     cross_config = read("Cross.toml", errors)
     if "RUSTUP_TOOLCHAIN" not in cross_config or "dockerfile" not in cross_config:

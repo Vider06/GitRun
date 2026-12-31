@@ -3321,7 +3321,7 @@ fn mountinfo_by_id(pid: i32, mount_id: u32) -> Result<Option<MountInfo>, String>
 }
 
 #[cfg(target_os = "linux")]
-fn mount_id_from_fd(fd: libc::c_int) -> Option<u32> {
+fn mount_id_from_at(dirfd: libc::c_int, path: *const libc::c_char, flags: libc::c_int) -> Option<u32> {
     // statx(2) exposes the same mount ID that appears in /proc/<pid>/mountinfo.
     // Use a fixed, correctly aligned kernel statx buffer so this helper remains
     // allocation-free when called in the post-fork namespace worker.
@@ -3331,9 +3331,9 @@ fn mount_id_from_fd(fd: libc::c_int) -> Option<u32> {
     let result = unsafe {
         libc::syscall(
             libc::SYS_statx,
-            fd,
-            c"".as_ptr(),
-            libc::AT_EMPTY_PATH,
+            dirfd,
+            path,
+            flags,
             STATX_MNT_ID_MASK,
             statx_buffer.as_mut_ptr(),
         )
@@ -3349,6 +3349,11 @@ fn mount_id_from_fd(fd: libc::c_int) -> Option<u32> {
     let mount_id =
         unsafe { std::ptr::read_unaligned(bytes.add(STATX_MNT_ID_OFFSET).cast::<u64>()) };
     u32::try_from(mount_id).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn mount_id_from_fd(fd: libc::c_int) -> Option<u32> {
+    mount_id_from_at(fd, c"".as_ptr(), libc::AT_EMPTY_PATH)
 }
 
 #[cfg(target_os = "linux")]
@@ -3872,9 +3877,14 @@ fn execute_mount_namespace(
                                 libc::_exit(66);
                             }
                         };
+
+                        // Do not keep an O_PATH reference to the mounted tree
+                        // across umount2(): such a reference can itself make the
+                        // mount busy. If unmount fails, reopen and revalidate the
+                        // mount before attempting recovery.
+                        let _ = libc::close(relocated_staging_fd);
                         if libc::umount2(staging_path.as_ptr(), 0) != 0 {
-                            // Restore a busy mount to its recorded target. This reopened
-                            // descriptor pins the relocated mount after identity checks.
+                            let umount_errno = *libc::__errno_location();
                             let restore_fd = libc::syscall(
                                 libc::SYS_openat2,
                                 root_fd,
@@ -3887,21 +3897,88 @@ fn execute_mount_namespace(
                                 } as *const OpenHow,
                                 std::mem::size_of::<OpenHow>(),
                             ) as libc::c_int;
-                            let restored = if restore_fd >= 0 {
-                                let result = libc::syscall(
-                                    libc::SYS_move_mount,
-                                    relocated_staging_fd,
-                                    c"".as_ptr(),
-                                    restore_fd,
-                                    c"".as_ptr(),
-                                    0x04 | 0x40,
-                                );
-                                let _ = libc::close(restore_fd);
-                                result == 0
+
+                            let reopened_staging_fd = libc::syscall(
+                                libc::SYS_openat2,
+                                run_fd,
+                                staging_name.as_ptr(),
+                                &OpenHow {
+                                    flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                                        as u64,
+                                    mode: 0,
+                                    resolve: 0x02 | 0x04 | 0x08,
+                                } as *const OpenHow,
+                                std::mem::size_of::<OpenHow>(),
+                            ) as libc::c_int;
+                            let reopened_mount_id = if reopened_staging_fd >= 0 {
+                                mount_id_from_fd(reopened_staging_fd)
                             } else {
-                                false
+                                None
                             };
-                            let _ = libc::close(relocated_staging_fd);
+
+                            let mut restore_errno = 0;
+                            let mut restored = false;
+                            if restore_fd >= 0 {
+                                if reopened_mount_id == Some(expected_mount_id) {
+                                    let moved = libc::syscall(
+                                        libc::SYS_move_mount,
+                                        reopened_staging_fd,
+                                        c"".as_ptr(),
+                                        restore_fd,
+                                        c"".as_ptr(),
+                                        0x04 | 0x40,
+                                    );
+                                    if moved == 0 {
+                                        restored = true;
+                                    } else {
+                                        restore_errno = *libc::__errno_location();
+                                    }
+                                }
+
+                                // Descriptor recovery can fail under descriptor
+                                // pressure. Fall back to the pinned staging
+                                // directory only after statx confirms the exact
+                                // expected mount is still attached there.
+                                if !restored
+                                    && mount_id_from_at(
+                                        run_fd,
+                                        staging_name.as_ptr(),
+                                        libc::AT_SYMLINK_NOFOLLOW,
+                                    ) == Some(expected_mount_id)
+                                {
+                                    let moved = libc::syscall(
+                                        libc::SYS_move_mount,
+                                        run_fd,
+                                        staging_name.as_ptr(),
+                                        restore_fd,
+                                        c"",
+                                        0x40,
+                                    );
+                                    if moved == 0 {
+                                        restored = true;
+                                    } else {
+                                        restore_errno = *libc::__errno_location();
+                                    }
+                                }
+                                let _ = libc::close(restore_fd);
+                            } else {
+                                restore_errno = *libc::__errno_location();
+                            }
+
+                            if reopened_staging_fd >= 0 {
+                                let _ = libc::close(reopened_staging_fd);
+                            }
+                            let _ = libc::dprintf(
+                                2,
+                                c"[gitrun] unmount failed errno=%d (%s); expected_mount_id=%u; reopened_mount_id=%u; restore_errno=%d (%s); restored=%d\\n".as_ptr(),
+                                umount_errno,
+                                libc::strerror(umount_errno),
+                                expected_mount_id,
+                                reopened_mount_id.unwrap_or(0),
+                                restore_errno,
+                                libc::strerror(restore_errno),
+                                if restored { 1 } else { 0 },
+                            );
                             if restored {
                                 let _ = libc::unlinkat(
                                     run_fd,
@@ -3912,7 +3989,6 @@ fn execute_mount_namespace(
                             let _ = libc::close(run_fd);
                             libc::_exit(if restored { 47 } else { 67 });
                         }
-                        let _ = libc::close(relocated_staging_fd);
                         let removed = libc::unlinkat(
                             run_fd,
                             staging_name.as_ptr(),

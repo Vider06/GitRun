@@ -45,7 +45,7 @@ IMAGES = {
         "&& xbps-install -y -u xbps "
         "&& xbps-install -S "
         "&& xbps-install -y runit-void python3 shadow util-linux procps-ng iproute2 "
-        "&& mkdir -p /var/service",
+        "&& test -L /var/service && test -d /var/service",
     ),
 }
 
@@ -276,19 +276,20 @@ class ServiceManagerCase:
         self.stage_resources()
         self.exec_root(
             "mkdir -p /usr/bin /usr/local/bin /usr/libexec/gitrun "
-            "/etc/gitrun /var/log/gitrun /opt/gitrun /usr/share/gitrun"
+            "/etc/gitrun /var/lib /var/cache /var/log/gitrun /opt/gitrun "
+            "/usr/share/gitrun/ci-hooks"
         )
         self.copy(self.directory / "binary", "/usr/bin/gitrun")
         self.copy(self.directory / "launcher", "/usr/libexec/gitrun/gitrun-service")
         self.copy(self.installer, "/usr/bin/gitrun-service-manager-install")
         self.copy(self.directory / "version", "/usr/share/gitrun/version.txt")
         for name, destination in (
-            ("deb_postinst", "/tmp/gitrun-deb-postinst"),
-            ("deb_prerm", "/tmp/gitrun-deb-prerm"),
-            ("apk_post_upgrade", "/tmp/gitrun-apk-post-upgrade"),
-            ("apk_pre_remove", "/tmp/gitrun-apk-pre-remove"),
-            ("xbps_install", "/tmp/gitrun-xbps-install"),
-            ("xbps_remove", "/tmp/gitrun-xbps-remove"),
+            ("deb_postinst", "/usr/share/gitrun/ci-hooks/deb-postinst"),
+            ("deb_prerm", "/usr/share/gitrun/ci-hooks/deb-prerm"),
+            ("apk_post_upgrade", "/usr/share/gitrun/ci-hooks/apk-post-upgrade"),
+            ("apk_pre_remove", "/usr/share/gitrun/ci-hooks/apk-pre-remove"),
+            ("xbps_install", "/usr/share/gitrun/ci-hooks/xbps-install"),
+            ("xbps_remove", "/usr/share/gitrun/ci-hooks/xbps-remove"),
         ):
             self.copy(self.directory / name, destination)
         self.exec_root(
@@ -520,11 +521,11 @@ class ServiceManagerCase:
 
     def run_upgrade_hook(self) -> None:
         if self.manager == "systemd":
-            self.exec_root("sh /tmp/gitrun-deb-postinst configure")
+            self.exec_root("sh /usr/share/gitrun/ci-hooks/deb-postinst configure")
         elif self.manager == "openrc":
-            self.exec_root("sh /tmp/gitrun-apk-post-upgrade")
+            self.exec_root("sh /usr/share/gitrun/ci-hooks/apk-post-upgrade")
         else:
-            self.exec_root("ACTION=post UPDATE=yes sh /tmp/gitrun-xbps-install")
+            self.exec_root("ACTION=post UPDATE=yes sh /usr/share/gitrun/ci-hooks/xbps-install")
 
     def active_upgrade(self) -> None:
         self.replace_binary_for_upgrade()
@@ -581,11 +582,11 @@ class ServiceManagerCase:
 
     def run_remove_hook(self) -> None:
         if self.manager == "systemd":
-            self.exec_root("sh /tmp/gitrun-deb-prerm remove")
+            self.exec_root("sh /usr/share/gitrun/ci-hooks/deb-prerm remove")
         elif self.manager == "openrc":
-            self.exec_root("sh /tmp/gitrun-apk-pre-remove")
+            self.exec_root("sh /usr/share/gitrun/ci-hooks/apk-pre-remove")
         else:
-            self.exec_root("ACTION=pre UPDATE=no sh /tmp/gitrun-xbps-remove")
+            self.exec_root("ACTION=pre UPDATE=no sh /usr/share/gitrun/ci-hooks/xbps-remove")
 
     def uninstall(self) -> None:
         self.run_remove_hook()
@@ -621,9 +622,12 @@ class ServiceManagerCase:
         self.exec_root(
             "userdel gitrun-ci 2>/dev/null || true; "
             "userdel gitrun-outsider 2>/dev/null || true; "
-            "rm -f /tmp/gitrun-deb-postinst /tmp/gitrun-deb-prerm "
-            "/tmp/gitrun-apk-post-upgrade /tmp/gitrun-apk-pre-remove "
-            "/tmp/gitrun-xbps-install /tmp/gitrun-xbps-remove "
+             "rm -f /usr/share/gitrun/ci-hooks/deb-postinst "
+            "/usr/share/gitrun/ci-hooks/deb-prerm "
+            "/usr/share/gitrun/ci-hooks/apk-post-upgrade "
+            "/usr/share/gitrun/ci-hooks/apk-pre-remove "
+            "/usr/share/gitrun/ci-hooks/xbps-install "
+            "/usr/share/gitrun/ci-hooks/xbps-remove "
             "/usr/bin/gitrun-service-manager-install; "
             "groupdel gitrun-control 2>/dev/null || true"
         )

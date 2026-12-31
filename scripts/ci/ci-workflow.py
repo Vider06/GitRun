@@ -3836,14 +3836,16 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
 
     while True:
         wait_for = None
-        if timeout is not None:
+        if timeout is not None and process.poll() is None:
             wait_for = max(0.0, timeout - (time.monotonic() - started))
         try:
             item = lines.get(timeout=wait_for)
         except queue.Empty:
-            timed_out = True
-            process.kill()
-            break
+            if process.poll() is None:
+                timed_out = True
+                process.kill()
+                break
+            continue
         if item is None:
             break
         output.append(item)

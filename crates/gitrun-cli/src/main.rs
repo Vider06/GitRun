@@ -1944,6 +1944,15 @@ fn is_interactive_terminal_setup(command: &Command) -> bool {
 }
 
 #[cfg(unix)]
+fn mark_descriptor_close_on_exec(fd: std::os::fd::RawFd) -> Result<(), std::io::Error> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
     use std::os::fd::RawFd;
     use std::os::unix::fs::MetadataExt;
@@ -1984,10 +1993,7 @@ fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
         std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
         return Ok(());
     }
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    mark_descriptor_close_on_exec(fd)?;
     std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
     Ok(())
 }
@@ -6879,5 +6885,31 @@ mod debian_reinstall_artifact_tests {
             "GitRun-Server-v1.9.0-aarch64-unknown-linux-gnu-server.tar.gz",
         )]);
         assert!(select_reinstall_debian_artifact(&release).is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod maintenance_lock_fd_tests {
+    use super::mark_descriptor_close_on_exec;
+    use std::os::fd::RawFd;
+
+    #[test]
+    fn detached_maintenance_lock_descriptor_is_close_on_exec() {
+        let mut descriptors: [RawFd; 2] = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(descriptors.as_mut_ptr()) }, 0);
+        let fd = descriptors[0];
+        let initial_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(initial_flags >= 0);
+        assert_eq!(initial_flags & libc::FD_CLOEXEC, 0);
+
+        mark_descriptor_close_on_exec(fd).unwrap();
+        let secured_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(secured_flags >= 0);
+        assert_ne!(secured_flags & libc::FD_CLOEXEC, 0);
+
+        unsafe {
+            libc::close(descriptors[0]);
+            libc::close(descriptors[1]);
+        }
     }
 }

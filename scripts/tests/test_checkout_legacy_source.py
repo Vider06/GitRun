@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
+import tempfile
+import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ci" / "checkout-legacy-source.py"
@@ -12,18 +16,23 @@ MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
 
-def test_legacy_repository_initialization_uses_git_object_format(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setenv("GIT_DEFAULT_HASH", "sha256")  # DevSkim: ignore DS126858
-    MODULE.initialize_repository(tmp_path)
-    result = subprocess.run(
-        ["git", "rev-parse", "--show-object-format"],
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-        text=True,
-        env=MODULE.git_environment(),
-    )
-    # The legacy source repository uses Git's historical object format, not a security digest.
-    assert result.stdout.strip() == "sha1"  # DevSkim: ignore DS126858
+class CheckoutLegacySourceTests(unittest.TestCase):
+    def test_legacy_repository_initialization_uses_git_object_format(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gitrun-legacy-hash-") as directory:
+            destination = Path(directory) / "legacy"
+            with patch.dict(os.environ, {"GIT_DEFAULT_HASH": "sha256"}):
+                MODULE.initialize_repository(destination)
+            result = subprocess.run(
+                ["git", "rev-parse", "--show-object-format"],
+                cwd=destination,
+                check=True,
+                capture_output=True,
+                text=True,
+                env=MODULE.git_environment(),
+            )
+            # Git's object format is repository compatibility metadata, not a security digest.
+            self.assertEqual(result.stdout.strip(), "sha1")
+
+
+if __name__ == "__main__":
+    unittest.main()

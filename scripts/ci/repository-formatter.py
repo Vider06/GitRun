@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL_DIR = (
     Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "gitrun-format-tools"
 )
+TAPLO_SHA256 = "8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156"
 SHFMT_SHA256 = "".join(
     (
         "76e77641faa02581",
@@ -67,8 +68,12 @@ def download(url: str, destination: Path, expected_sha256: str) -> None:
     )
     with urllib.request.urlopen(request, timeout=120) as response:
         payload = response.read()
+    if len(expected_sha256) != 64 or any(
+        character not in "0123456789abcdefABCDEF" for character in expected_sha256
+    ):
+        raise RuntimeError("download requires a pinned 64-character SHA-256 checksum")
     actual = hashlib.sha256(payload).hexdigest()
-    if expected_sha256 and actual != expected_sha256:
+    if actual.lower() != expected_sha256.lower():
         raise RuntimeError(
             f"download checksum mismatch for {url}: expected {expected_sha256}, got {actual}"
         )
@@ -132,7 +137,7 @@ def ensure_taplo() -> Path:
         download(
             "https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-linux-x86_64.gz",
             compressed,
-            "",
+            TAPLO_SHA256,
         )
         binary.write_bytes(gzip.decompress(compressed.read_bytes()))
         binary.chmod(0o755)

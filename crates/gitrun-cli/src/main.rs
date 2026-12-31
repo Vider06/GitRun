@@ -2003,6 +2003,11 @@ fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
     Ok(())
 }
 
+#[cfg(any(kani, verus))]
+fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
+    Ok(())
+}
+
 fn main() {
     if let Err(error) = restore_maintenance_lock_close_on_exec() {
         std::eprintln!("GitRun: unable to secure inherited maintenance lock descriptor: {error}");

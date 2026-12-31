@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Format all explicitly supported tracked GitRun source and configuration files."""
 from __future__ import annotations
-import hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile, urllib.request
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]

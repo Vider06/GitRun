@@ -369,7 +369,7 @@ pub fn prepare_directories(
 /// /usr/share/gitrun/version.txt are installed by the package.
 #[cfg(not(any(kani, verus)))]
 pub fn prepare_system_directories(owner_uid: Option<u32>) -> Result<(), SetupError> {
-    eprintln!("[DIAG][setup] stage=prepare_system_directories");
+    setup_diagnostic("prepare_system_directories", None);
     let config_dir = Path::new("/etc/gitrun");
     let state_dir = Path::new("/var/lib/gitrun");
     let log_dir = Path::new("/var/log/gitrun");
@@ -2591,8 +2591,22 @@ fn build_image(tag: &str, context: &Path, dockerfile: &Path) -> Result<(), Setup
 }
 
 #[cfg(not(any(kani, verus)))]
+fn setup_diagnostic(stage: &str, path: Option<&Path>) {
+    if std::env::var_os("GITRUN_SETUP_DIAGNOSTICS").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        match path {
+            Some(path) => eprintln!(
+                "[DIAG][setup] stage={stage} path={}",
+                path.display()
+            ),
+            None => eprintln!("[DIAG][setup] stage={stage}"),
+        }
+    }
+}
+
 fn ensure_directory(path: &Path, mode: u32) -> Result<(), SetupError> {
-    eprintln!("[DIAG][setup] stage=ensure_directory path={}", path.display());
+    setup_diagnostic("ensure_directory", Some(path));
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(SetupError::InvalidRuntimeDir);
@@ -3373,7 +3387,7 @@ fn repair_system_runtime_directory(
 ) -> Result<(), SetupError> {
     validate_runtime_directory_path(directory)?;
 
-    eprintln!("[DIAG][setup] stage=repair_runtime_directory path={}", directory.display());
+    setup_diagnostic("repair_runtime_directory", Some(directory));
     let parent = directory.parent().ok_or_else(|| {
         SetupError::Command("runtime state directory has no parent directory".into())
     })?;

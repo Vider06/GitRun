@@ -3966,6 +3966,38 @@ def native_service_runtime_e2e():
     if not installer.is_file():
         raise SystemExit("native service-manager installer test driver was not built")
     installer.chmod(0o755)
+
+    # Alpine uses musl. Build a matching installer driver instead of trying to
+    # execute the runner's GNU/glibc binary inside the OpenRC container.
+    cross_binary = Path(os.environ.get("CARGO_HOME", ROOT / ".gitrun-cargo")) / "bin" / "cross"
+    if not cross_binary.is_file():
+        install_cross()
+    if not cross_binary.is_file():
+        raise RuntimeError("cross was not installed for the musl E2E installer build")
+    musl_target = "x86_64-unknown-linux-musl"
+    if not run_logged(
+        "Build musl native service-manager installer test driver",
+        [
+            str(cross_binary),
+            "build",
+            "--locked",
+            "-p",
+            "gitrun-setup",
+            "--example",
+            "native-service-manager-e2e",
+            "--target",
+            musl_target,
+        ],
+        timeout=1800,
+    ):
+        raise SystemExit(1)
+    musl_installer = (
+        ROOT / "target" / musl_target / "debug" / "examples"
+        / "native-service-manager-e2e"
+    )
+    if not musl_installer.is_file():
+        raise SystemExit("musl native service-manager installer test driver was not built")
+    musl_installer.chmod(0o755)
     for binary in (gnu_binary, musl_binary):
         if not binary.is_file():
             raise SystemExit(
@@ -3987,6 +4019,8 @@ def native_service_runtime_e2e():
             str(musl_binary),
             "--installer",
             str(installer),
+            "--musl-installer",
+            str(musl_installer),
         ],
         timeout=3500,
     ):

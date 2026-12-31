@@ -44,7 +44,7 @@ IMAGES = {
         "&& xbps-install -S "
         "&& xbps-install -y -u xbps "
         "&& xbps-install -S "
-        "&& xbps-install -y runit-void python3 shadow util-linux procps",
+        "&& xbps-install -y runit-void python3 shadow util-linux procps-ng",
     ),
 }
 
@@ -274,7 +274,7 @@ class ServiceManagerCase:
         self.stage_resources()
         self.exec_root(
             "mkdir -p /usr/bin /usr/local/bin /usr/libexec/gitrun "
-            "/etc/gitrun /var/log/gitrun /var/service"
+            "/etc/gitrun /var/log/gitrun /var/service /opt/gitrun"
         )
         self.copy(self.directory / "binary", "/usr/bin/gitrun")
         self.copy(self.directory / "launcher", "/usr/libexec/gitrun/gitrun-service")
@@ -686,13 +686,15 @@ def main() -> None:
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--musl-binary", type=Path, required=True)
     parser.add_argument("--installer", type=Path, required=True)
+    parser.add_argument("--musl-installer", type=Path, required=True)
     arguments = parser.parse_args()
     gnu_binary = arguments.binary.resolve()
     musl_binary = arguments.musl_binary.resolve()
     installer = arguments.installer.resolve()
+    musl_installer = arguments.musl_installer.resolve()
     if sys.platform != "linux":
         raise SystemExit("Linux host required")
-    for binary in (gnu_binary, musl_binary, installer):
+    for binary in (gnu_binary, musl_binary, installer, musl_installer):
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise SystemExit(f"missing executable {binary}")
     docker = shutil.which("docker")
@@ -707,7 +709,8 @@ def main() -> None:
     failures = []
     for manager in ("systemd", "openrc", "runit"):
         binary = musl_binary if manager == "openrc" else gnu_binary
-        case = ServiceManagerCase(manager, binary, installer)
+        manager_installer = musl_installer if manager == "openrc" else installer
+        case = ServiceManagerCase(manager, binary, manager_installer)
         try:
             print(f"=== {manager}: real PID-1 integration ===", flush=True)
             case.start_container()

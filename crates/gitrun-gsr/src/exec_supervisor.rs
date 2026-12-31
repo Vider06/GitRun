@@ -1615,7 +1615,7 @@ mod linux {
         }
 
         #[test]
-        fn seccomp_blocks_untraced_clone_and_makes_clone3_fall_back() {
+        fn seccomp_blocks_untraced_clone_and_xfs_project_id_changes() {
             let _process_test_guard = OS_PROCESS_TEST_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1670,6 +1670,28 @@ mod linux {
                     );
                     if x32_execve_result != -1 || *libc::__errno_location() != libc::ENOSYS {
                         libc::_exit(106);
+                    }
+
+                    // Workflow-owned files must not be able to change their
+                    // XFS project ID and escape the runner-home quota.
+                    let quota_probe = libc::open(
+                        c"/dev/null".as_ptr(),
+                        libc::O_RDONLY | libc::O_CLOEXEC,
+                    );
+                    if quota_probe < 0 {
+                        libc::_exit(107);
+                    }
+                    let mut fsxattr = [0u64; 4];
+                    let fssetxattr_result = libc::syscall(
+                        libc::SYS_ioctl,
+                        quota_probe,
+                        FS_IOC_FSSETXATTR as libc::c_ulong,
+                        fsxattr.as_mut_ptr(),
+                    );
+                    let fssetxattr_errno = *libc::__errno_location();
+                    libc::close(quota_probe);
+                    if fssetxattr_result != -1 || fssetxattr_errno != libc::EPERM {
+                        libc::_exit(108);
                     }
                     libc::_exit(0);
                 }

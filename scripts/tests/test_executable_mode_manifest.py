@@ -49,7 +49,8 @@ class ExecutableModeManifestTests(unittest.TestCase):
         commit = formatter.index("    commit_and_push()")
         self.assertLess(restore, commit)
         self.assertIn("scripts/ci/executable-files.txt", formatter)
-        self.assertIn("git update-index --chmod=+x", formatter)
+        self.assertIn("update-index", formatter)
+        self.assertIn("--chmod=+x", formatter)
 
 
 if __name__ == "__main__":

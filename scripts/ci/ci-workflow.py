@@ -3920,6 +3920,9 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             if rendered:
                 print(rendered, end="", flush=True)
         reader.join(timeout=0.1)
+    reader.join(timeout=0.1)
+    if not reader.is_alive():
+        process.stdout.close()
     returncode = (
         process.returncode if process.returncode is not None else process.wait()
     )

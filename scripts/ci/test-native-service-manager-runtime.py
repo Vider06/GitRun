@@ -305,7 +305,29 @@ class ServiceManagerCase:
             "&& chmod 0600 /etc/gitrun/gitrun.env "
             "&& chmod 0750 /var/log/gitrun"
         )
-        self.exec_root("/usr/bin/gitrun-service-manager-install")
+        self.phase = "initial_native_service_install"
+        install = self.exec_root(
+            "GITRUN_SETUP_DIAGNOSTICS=1 /usr/bin/gitrun-service-manager-install",
+            check=False,
+            capture=True,
+            timeout=120,
+        )
+        print(
+            f"[DIAG][{self.manager}][{self.phase}] "
+            f"installer_exit={install.returncode}",
+            flush=True,
+        )
+        for line in (install.stdout or "").splitlines():
+            if line.startswith("[DIAG][setup]") or line.startswith(
+                "native service-manager operation failed:"
+            ):
+                print(line, flush=True)
+        if install.returncode:
+            details = self.diagnostic_snapshot("initial_native_install_failed")
+            raise RuntimeError(
+                f"{self.manager}: native service install exited "
+                f"{install.returncode}\\n{details}"
+            )
         self.exec_root(
             "(id gitrun-ci >/dev/null 2>&1 || "
             "useradd -M -s /bin/sh -G gitrun-control gitrun-ci) "

@@ -2853,7 +2853,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
                 args.extend([
                     "--tmpfs".into(),
                     format!(
-                        "/home/runner/actions-runner:rw,nosuid,nodev,size={}",
+                        "/home/runner/actions-runner:rw,nosuid,nodev,exec,size={}",
                         spec.runner_home_size
                     ),
                 ]);

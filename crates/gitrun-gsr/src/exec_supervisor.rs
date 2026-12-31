@@ -692,6 +692,11 @@ mod linux {
                                 if former_tid != exec_pid {
                                     tracees.remove(&former_tid);
                                     vfork_blocked_parents.remove(&former_tid);
+                                    // A non-leader exec replaces the thread-group leader
+                                    // with exec_pid. The replacement is no longer blocked
+                                    // in vfork, even if the old leader notification arrives
+                                    // later or is not delivered.
+                                    vfork_blocked_parents.remove(&exec_pid);
                                     // A non-leader exec adopts the TGID as its
                                     // new PID. Do not try to resume the former
                                     // leader a second time with a stale signal.

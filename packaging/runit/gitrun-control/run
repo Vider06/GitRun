@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 
+# runsv forwards stdout to svlogd; include startup diagnostics written to stderr.
+exec 2>&1
+
 runtime_dir=/run/gitrun-control
 if [ -L "$runtime_dir" ]; then
   echo "gitrun-control: refusing symlink runtime directory" >&2

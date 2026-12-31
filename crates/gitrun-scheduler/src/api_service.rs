@@ -3965,7 +3965,7 @@ fn execute_mount_namespace(
                                         run_fd,
                                         staging_name.as_ptr(),
                                         restore_fd,
-                                        c"",
+                                        c"".as_ptr(),
                                         0x40,
                                     );
                                     if moved == 0 {

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOL_DIR = (
     Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "gitrun-format-tools"
 )
-TAPLO_SHA256 = "8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156"
+TAPLO_SHA256 = "8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156"  # DevSkim: ignore DS173237 because this is a public release checksum, not a credential.
 SHFMT_SHA256 = "".join(
     (
         "76e77641faa02581",

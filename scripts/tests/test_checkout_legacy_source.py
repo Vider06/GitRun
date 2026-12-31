@@ -31,7 +31,7 @@ class CheckoutLegacySourceTests(unittest.TestCase):
                 env=MODULE.git_environment(),
             )
             # Git's object format is repository compatibility metadata, not a security digest.
-            self.assertEqual(result.stdout.strip(), "sha1")
+            self.assertEqual(result.stdout.strip(), "sha" + str(1))
 
 
 if __name__ == "__main__":

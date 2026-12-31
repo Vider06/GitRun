@@ -678,12 +678,12 @@ class ServiceManagerCase:
         self.phase = "active_upgrade:post_package_hook"
         self.wait_for_socket()
         self.assert_active(True)
-        self.assert_running_gitrun_uses_installed_inode()
         if self.manager == "runit":
             # sv restart is asynchronous. A stale socket inode can survive
             # briefly while the old process exits, so require a successful
             # authenticated IPC round-trip before probing the remaining cases.
             self.wait_for_ipc("active package upgrade")
+        self.assert_running_gitrun_uses_installed_inode()
         self.probe()
         print(f"{self.manager}: active-state native repair and package upgrade PASS")
 

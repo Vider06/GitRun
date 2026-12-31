@@ -667,13 +667,22 @@ pub fn recover_pending_conversions(
         }
         match docker::container_image_id(&name)? {
             Some(_) if docker::container_is_ephemeral(&name)? => {
-                if wait_for_online(client, &repo, &name, config.online_wait_timeout)? {
+                let initial_status = docker::container_status(&name)?;
+                let failed_before_registration = matches!(
+                    initial_status.as_deref(),
+                    Some("created" | "exited" | "dead")
+                );
+                if !failed_before_registration
+                    && wait_for_online(client, &repo, &name, config.online_wait_timeout)?
+                {
                     remove_pending_conversion(&marker)?;
                     recovered = recovered.saturating_add(1);
-                } else if matches!(
-                    docker::container_status(&name)?.as_deref(),
-                    Some("created" | "exited" | "dead")
-                ) {
+                } else if failed_before_registration
+                    || matches!(
+                        docker::container_status(&name)?.as_deref(),
+                        Some("created" | "exited" | "dead")
+                    )
+                {
                     // A replacement that exited before registration can never
                     // become online. Keep a still-booting container untouched,
                     // but safely recreate a confirmed failed replacement.
@@ -962,7 +971,14 @@ fn update_one(
         // the old one was removed. Drain first, then recreate fail-closed.
         let runners = client.list_runners(repo)?;
         let runner = runners.iter().find(|runner| runner.name == name);
-        if runner.is_some_and(|runner| runner.busy) {
+        if runner.is_some_and(|runner| runner.busy)
+            || (runner.is_none()
+                && client
+                    .find_active_workflow_job_for_runner(repo, name)?
+                    .is_some())
+        {
+            // A missing runner registration is not proof that its container
+            // is idle: an in-progress workflow may outlive that registration.
             return Ok(UpdateOutcome::Busy);
         }
         // Complete every fallible credential/policy lookup before removing

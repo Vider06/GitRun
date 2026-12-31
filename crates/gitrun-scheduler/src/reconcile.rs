@@ -442,7 +442,6 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
     let minimum_total = input
         .min_runners
         .saturating_add(input.reserved_runners)
-        .saturating_add(input.pending_permanent_conversions)
         .saturating_add(scheduled_prewarm_count);
     if !input.ephemeral && current > minimum_total {
         let removable = current - minimum_total;

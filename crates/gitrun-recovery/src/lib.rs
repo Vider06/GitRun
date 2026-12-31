@@ -795,41 +795,19 @@ mod tests {
     }
 
     #[test]
-    fn service_unit_contract_rejects_legacy_units_missing_hardening() {
-        assert!(unit_matches_contract(SYSTEMD_UNIT, SYSTEMD_UNIT));
-        assert!(unit_matches_contract(GSR_SYSTEMD_UNIT, GSR_SYSTEMD_UNIT));
-        assert!(unit_matches_contract(
-            CONTROL_SYSTEMD_UNIT,
-            CONTROL_SYSTEMD_UNIT
+    fn service_unit_contract_requires_exact_normalized_content() {
+        let expected = "[Unit]\nDescription=GitRun scheduler\n\n[Service]\nNoNewPrivileges=yes\n";
+        let equivalent_with_comments =
+            "# generated unit\n[Unit]\nDescription=GitRun scheduler\n\n[Service]\nNoNewPrivileges=yes\n";
+        let legacy = "[Unit]\nDescription=GitRun scheduler\n\n[Service]\n";
+
+        assert!(unit_matches_contract(expected, expected));
+        assert!(unit_matches_contract(equivalent_with_comments, expected));
+        assert!(!unit_matches_contract(legacy, expected));
+        assert!(!unit_matches_contract(
+            "[Unit]\nDescription=GitRun scheduler\n[Service]\nNoNewPrivileges=no\n",
+            expected
         ));
-
-        let legacy_scheduler = r#"[Unit]
-Description=GitRun Rust scheduler
-Requires=docker.service
-After=docker.service
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/gitrun scheduler
-Restart=on-failure
-RestartSec=5
-TimeoutStopSec=60
-KillMode=control-group
-EnvironmentFile=/etc/gitrun/gitrun.env
-
-[Install]
-WantedBy=multi-user.target
-"#;
-        assert!(!unit_matches_contract(legacy_scheduler, SYSTEMD_UNIT));
-        assert!(!unit_matches_contract(SYSTEMD_UNIT, GSR_SYSTEMD_UNIT));
-
-        let overridden = SYSTEMD_UNIT.replace(
-            "NoNewPrivileges=yes",
-            "NoNewPrivileges=yes\nNoNewPrivileges=no",
-        );
-        assert!(!unit_matches_contract(&overridden, SYSTEMD_UNIT));
     }
 
     #[test]

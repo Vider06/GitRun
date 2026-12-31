@@ -694,17 +694,24 @@ def check_recovery_service_manager_contract(errors: list[str]) -> None:
     recovery_service = (ROOT / "crates/gitrun-recovery/src/lib.rs").read_text(
         encoding="utf-8"
     )
+    setup_service = (ROOT / "crates/gitrun-setup/src/lib.rs").read_text(
+        encoding="utf-8"
+    )
     service_markers = (
         "ManagedService::ControlManager",
         "ServiceManager::Systemd",
         "ServiceManager::OpenRc",
         "ServiceManager::Runit",
         "installed_service_resource_matches",
+        "expected_native_service_resources(manager, &binary)",
         "ensure_control_manager_service_with_binary",
-        "OPENRC_GITRUN_CONTROL",
-        "RUNIT_GITRUN_CONTROL_RUN",
     )
     missing = [item for item in service_markers if item not in recovery_service]
+    missing.extend(
+        item
+        for item in ("resources::OPENRC_GITRUN_CONTROL", "resources::RUNIT_GITRUN_CONTROL_RUN")
+        if item not in setup_service
+    )
     if missing:
         errors.append(
             "Recovery service validation/repair must cover all native managers; "

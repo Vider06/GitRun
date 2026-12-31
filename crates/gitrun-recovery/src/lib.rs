@@ -442,8 +442,17 @@ fn is_trusted_root_executable(_path: &Path) -> bool {
 
 #[cfg(not(any(kani, verus)))]
 fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
-    // Keep the configured install path (rather than its canonical target):
-    // service setup writes this exact path into generated unit definitions.
+    // Prefer the path this process was launched from so validation uses the
+    // same install path that setup used to generate the service definitions.
+    if let Some(invoked_path) = std::env::args_os().next().map(PathBuf::from) {
+        if invoked_path.is_absolute()
+            && (invoked_path == Path::new("/usr/local/bin/gitrun")
+                || invoked_path == Path::new("/usr/bin/gitrun"))
+            && is_trusted_root_executable(&invoked_path)
+        {
+            return Some(invoked_path);
+        }
+    }
     installed_gitrun_candidates()
         .into_iter()
         .find(|path| is_trusted_root_executable(path))

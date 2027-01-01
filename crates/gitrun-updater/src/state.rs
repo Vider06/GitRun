@@ -380,10 +380,17 @@ fn service_status_is_active(
     output: &[u8],
 ) -> bool {
     success
-        && (manager != gitrun_platform::ServiceManager::Runit
-            || String::from_utf8_lossy(output)
+        && match manager {
+            gitrun_platform::ServiceManager::Systemd => {
+                String::from_utf8_lossy(output).trim() == "active"
+            }
+            gitrun_platform::ServiceManager::OpenRc => String::from_utf8_lossy(output)
+                .to_ascii_lowercase()
+                .contains("status: started"),
+            gitrun_platform::ServiceManager::Runit => String::from_utf8_lossy(output)
                 .lines()
-                .any(|line| line.starts_with("run: ")))
+                .any(|line| line.starts_with("run: ")),
+        }
 }
 
 #[cfg(not(any(kani, verus)))]

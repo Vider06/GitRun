@@ -4357,7 +4357,11 @@ where
     // earlier now-stale lease is safe: the next reconciliation can confirm
     // that its exact kernel mount ID is absent.
     for mount in &owned_mounts {
-        let Some(index) = registry.mounts.iter().position(|record| record.id == mount.id) else {
+        let Some(index) = registry
+            .mounts
+            .iter()
+            .position(|record| record.id == mount.id)
+        else {
             return Err(format!(
                 "GitDockRun mount {} disappeared from its registry during cleanup",
                 mount.id

@@ -80,6 +80,18 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
         )
     if list(jobs)[-1] != "summary":
         errors.append("summary must be the final workflow job")
+    # Keep lightweight unit-test fixtures usable, but enforce the production
+    # attestation edge whenever the real attestation job is present.
+    if "verification-attestation" in jobs:
+        summary = jobs.get("summary")
+        if not isinstance(summary, dict):
+            errors.append("summary job must be defined")
+        else:
+            needs = summary.get("needs", [])
+            if isinstance(needs, str):
+                needs = [needs]
+            if not isinstance(needs, list) or "verification-attestation" not in needs:
+                errors.append("summary must depend on verification-attestation")
     return errors
 
 

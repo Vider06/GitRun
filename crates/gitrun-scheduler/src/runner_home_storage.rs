@@ -1332,6 +1332,15 @@ mod tests {
                 "gitrun-runner-home-{label}-{}-{id}",
                 std::process::id()
             ));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&path)
+                    .expect("create private isolated test directory");
+            }
+            #[cfg(not(unix))]
             std::fs::create_dir(&path).expect("create isolated test directory");
             Self(path)
         }

@@ -3875,6 +3875,10 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
 
     reader_finished = False
     while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            timed_out = True
+            terminate_owned_process_group()
+            break
         wait_for = None if deadline is None else max(0.0, deadline - time.monotonic())
         try:
             item = lines.get(timeout=wait_for)

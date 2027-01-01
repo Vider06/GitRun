@@ -2093,9 +2093,10 @@ pub struct RunnerSpec<'a> {
     pub docker_socket_gid: &'a str,
     /// Size string (e.g. "8g") enforced by the runner-home tmpfs mount.
     pub runner_home_size: &'a str,
-    /// Runner-home storage backend. `Tmpfs` uses the container memory limit;
-    /// XFS uses a project hard quota. Btrfs qgroup-backed runner homes are
-    /// currently rejected until Btrfs subvolume-create ioctls are confined.
+    /// Runner-home storage backend. `Tmpfs` is currently the only accepted
+    /// backend and is bounded by the container memory limit. XFS and Btrfs
+    /// remain disabled until their runtime enforcement is independently
+    /// protected against changes from inside the runner container.
     /// Unbounded Docker named volumes are rejected.
     pub home_backend: RunnerHomeBackend,
     /// Whether the Linux container root filesystem is mounted read-only.
@@ -2153,7 +2154,7 @@ pub struct RunnerSpec<'a> {
 }
 
 /// Where a runner container's home directory is backed. See
-/// `RunnerSpec::home_backend` (tmpfs or XFS project quota; Btrfs is rejected).
+/// `RunnerSpec::home_backend`; only bounded tmpfs is currently accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(not(any(kani, verus)))]
 pub enum RunnerHomeBackend {
@@ -2189,7 +2190,7 @@ fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()
             "Btrfs quota-backed runner homes are temporarily disabled: runner containers need a seccomp rule blocking Btrfs subvolume-create ioctls before qgroup limits can be trusted; use tmpfs".into(),
         )),
         RunnerHomeBackend::Volume => Err(DockerError::Command(
-            "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use bounded tmpfs or XFS project quota".into(),
+            "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use bounded tmpfs".into(),
         )),
     }
 }

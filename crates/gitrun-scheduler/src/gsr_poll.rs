@@ -613,6 +613,7 @@ pub fn run_with_hosts(
                 }
             }
         }
+        drop(_lifecycle_lock);
         sleep_interruptible(poll_interval, &should_stop);
     }
 }

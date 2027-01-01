@@ -3426,7 +3426,12 @@ fn doctor_service_check(service: &str) -> Result<String, String> {
     }
     let output = run_managed_service_action(managed, gitrun_platform::ServiceAction::Status)
         .map_err(|error| error.to_string())?;
-    if output.status.success() {
+    let running = output.status.success()
+        && (manager != gitrun_platform::ServiceManager::Runit
+            || String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.starts_with("run: ")));
+    if running {
         Ok("active".into())
     } else {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();

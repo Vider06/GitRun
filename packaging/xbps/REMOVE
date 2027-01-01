@@ -3,9 +3,11 @@ set -eu
 
 # A real removal stops GitRun and removes only the supervision links created by
 # setup. During an upgrade, keep the live services and links in place.
-case "${ACTION:-}" in
+action="${1:-}"
+update="${4:-no}"
+case "$action" in
 pre)
-  if [ "${UPDATE:-no}" != "yes" ]; then
+  if [ "$update" != "yes" ]; then
     for service in gitrun-gsr gitrun gitrun-control; do
       path="/var/service/$service"
       if [ -L "$path" ]; then

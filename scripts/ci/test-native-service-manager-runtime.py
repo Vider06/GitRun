@@ -702,7 +702,7 @@ print("MAINTENANCE_LOCK_RELEASED")
             command = "sh /usr/share/gitrun/ci-hooks/apk-post-upgrade"
         else:
             command = (
-                "ACTION=post UPDATE=yes sh /usr/share/gitrun/ci-hooks/xbps-install"
+                "sh /usr/share/gitrun/ci-hooks/xbps-install post '' '' yes"
             )
         result = self.exec_root(command, check=False, capture=True, timeout=120)
         print(
@@ -795,7 +795,7 @@ print("MAINTENANCE_LOCK_RELEASED")
             self.exec_root("sh /usr/share/gitrun/ci-hooks/apk-pre-remove")
         else:
             self.exec_root(
-                "ACTION=pre UPDATE=no sh /usr/share/gitrun/ci-hooks/xbps-remove"
+                "sh /usr/share/gitrun/ci-hooks/xbps-remove pre '' '' no"
             )
 
     def uninstall(self) -> None:

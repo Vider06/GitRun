@@ -225,7 +225,7 @@ The example environment file is [config/config.example.env](config/config.exampl
 | `GITRUN_LOG_DIR`                 | Runtime logs                                                      |
 | `GITRUN_VAULT_DIR`               | GitVault storage                                                  |
 | `GITRUN_RUNNER_IMAGE`            | Default runner image                                              |
-| `GITRUN_RUNNER_HOME_BACKEND`     | `tmpfs` or XFS project quota; Btrfs is temporarily unsupported    |
+| `GITRUN_RUNNER_HOME_BACKEND`     | `tmpfs` only (XFS and Btrfs are currently disabled)    |
 | `GITRUN_RUNNER_ROOTFS_READ_ONLY` | Read-only Linux runner root filesystem; enabled by default        |
 | `GITRUN_RUNNER_NETWORK`          | Dedicated network for managed Linux runners                       |
 | `GITRUN_RESOURCE_PRESSURE_PATHS` | Critical filesystem paths used for resource-pressure backpressure |

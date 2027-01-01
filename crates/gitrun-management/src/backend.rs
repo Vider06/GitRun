@@ -1554,6 +1554,13 @@ fn run_privileged_cli_helper(command_name: &str, arguments: &[String]) -> Result
             "--read-gitrun-settings-root" if arguments.is_empty() => {
                 control_manager_request("read", "gitrun_settings", serde_json::json!({}))?
             }
+            "--read-dock-requirements-root" if arguments.len() == 1 => {
+                control_manager_request(
+                    "read",
+                    "dock_requirements",
+                    serde_json::json!({ "repo": arguments[0] }),
+                )?
+            }
             "--read-vm-configs-root" if arguments.is_empty() => {
                 control_manager_request("read", "vm_configs", serde_json::json!({}))?
             }

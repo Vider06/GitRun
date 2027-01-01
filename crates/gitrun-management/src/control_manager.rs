@@ -825,12 +825,20 @@ fn schedule_detached_maintenance_task(
     let child = command
         .spawn()
         .map_err(|error| format!("unable to launch detached {label}: {error}"))?;
+    let pid = child.id();
+    std::thread::Builder::new()
+        .name("gitrun-maintenance-reaper".into())
+        .spawn(move || {
+            let mut child = child;
+            let _ = child.wait();
+        })
+        .map_err(|error| format!("unable to start maintenance child reaper: {error}"))?;
 
     Ok(serde_json::json!({
         "scheduled": true,
         "task": task,
         "label": label,
-        "pid": child.id(),
+        "pid": pid,
         "unit": "detached-process",
         "log_path": log_path.display().to_string(),
         "message": format!("{label} was launched as a detached root process. Output is written to {}.", log_path.display())

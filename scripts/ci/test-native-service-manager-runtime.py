@@ -413,6 +413,26 @@ class ServiceManagerCase:
                     f"{self.manager}: native installer did not create {path}"
                 )
 
+    def assert_systemd_stack_inactive(self, context: str) -> None:
+        if self.manager != "systemd":
+            return
+        for unit in (
+            "gitrun-control.service",
+            "gitrun-gsr.service",
+            "gitrun.service",
+        ):
+            result = self.exec_root(
+                f"systemctl show --property=ActiveState --value {unit}",
+                check=False,
+                capture=True,
+            )
+            state = result.stdout.strip()
+            if result.returncode or state != "inactive":
+                raise RuntimeError(
+                    f"systemd unit {unit} is not inactive during {context}: "
+                    f"state={state or 'unavailable'}"
+                )
+
     def assert_disabled(self) -> None:
         if self.manager == "systemd":
             result = self.exec_root(
@@ -803,12 +823,19 @@ print("MAINTENANCE_LOCK_RELEASED")
             # The Debian postinst hook restarts every active GitRun unit. Stop
             # the complete service stack so a dependent scheduler/GSR unit
             # cannot pull the Control Manager back up during a disabled upgrade.
+            # Disable and stop the complete stack. The Debian postinst hook
+            # restarts every active GitRun unit, and stopping only the control
+            # unit allows an enabled scheduler/watchdog to pull it back up.
+            self.exec_root(
+                "systemctl disable --now gitrun-control.service "
+                "gitrun-gsr.service gitrun.service",
+                check=False,
+            )
             self.exec_root(
                 "systemctl stop gitrun-control.service gitrun-gsr.service "
                 "gitrun.service",
                 check=False,
             )
-            self.exec_root("systemctl disable gitrun-control.service")
             result = self.exec_root(
                 "systemctl is-enabled gitrun-control.service",
                 check=False,
@@ -816,6 +843,7 @@ print("MAINTENANCE_LOCK_RELEASED")
             )
             if result.returncode == 0 or result.stdout.strip() != "disabled":
                 raise RuntimeError("systemd service was not disabled")
+            self.assert_systemd_stack_inactive("disabled upgrade setup")
         elif self.manager == "openrc":
             self.exec_root("rc-update del gitrun-control default", check=False)
             result = self.exec_root(
@@ -839,10 +867,12 @@ print("MAINTENANCE_LOCK_RELEASED")
         self.replace_binary_for_upgrade()
         self.exec_root("/usr/bin/gitrun-service-manager-install")
         self.assert_disabled()
+        self.assert_systemd_stack_inactive("after native repair")
         self.run_upgrade_hook()
         self.wait_for_socket(False, "disabled package upgrade")
         self.assert_active(False)
         self.assert_disabled()
+        self.assert_systemd_stack_inactive("after disabled package upgrade")
         print(
             f"{self.manager}: disabled-state native repair and package upgrade preservation PASS"
         )

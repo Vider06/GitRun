@@ -592,21 +592,22 @@ fn persist_gitrun_settings(
 fn persist_dashboard_config_unlocked(config: &Config) -> Result<(), String> {
     config.validate().map_err(|error| error.to_string())?;
     let path = config_path_for_write()?;
-    // Serialize the normal writable Control Manager path with permission
-    // repair and every other privileged config publisher. The lock is
-    // cross-process; a dashboard-local mutex cannot protect repair workers.
-    #[cfg(target_os = "linux")]
-    let _config_lock = if path == Path::new("/etc/gitrun/gitrun.env") {
-        Some(
-            gitrun_setup::lock_system_config_updates(&path)
-                .map_err(|error| error.to_string())?,
-        )
-    } else {
-        None
-    };
-
     match std::fs::OpenOptions::new().write(true).open(&path) {
         Ok(file) => {
+            // Serialize the normal writable Control Manager path with
+            // permission repair and every other privileged config publisher.
+            // Acquire only after confirming this process can write directly:
+            // the PermissionDenied branch delegates to a helper that takes
+            // the same lock itself.
+            #[cfg(target_os = "linux")]
+            let _config_lock = if path == Path::new("/etc/gitrun/gitrun.env") {
+                Some(
+                    gitrun_setup::lock_system_config_updates(&path)
+                        .map_err(|error| error.to_string())?,
+                )
+            } else {
+                None
+            };
             drop(file);
             gitrun_setup::update_env_file(&path, config).map_err(|error| error.to_string())?;
             if path == Path::new("/etc/gitrun/gitrun.env") {

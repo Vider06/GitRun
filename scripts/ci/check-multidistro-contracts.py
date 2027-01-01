@@ -314,8 +314,8 @@ def check_native_init_package_resources(errors: list[str]) -> None:
         ),
         "packaging/apk-pre-remove": ("rc-service", "rc-update del"),
         "packaging/apk-post-upgrade": ("rc-service", "restart"),
-        "packaging/xbps/INSTALL": ("ACTION", "sv restart", "UPDATE"),
-        "packaging/xbps/REMOVE": ("ACTION", "sv down", "UPDATE"),
+        "packaging/xbps/INSTALL": ('${1:-}', "sv restart", '${4:-}'),
+        "packaging/xbps/REMOVE": ('${1:-}', "sv down", '${4:-}'),
         "packaging/gitrun-migration-prerm": (
             "in-favour",
             "gitrun-server",

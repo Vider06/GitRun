@@ -57,7 +57,7 @@ class DashboardDistroDependencyTests(unittest.TestCase):
             if label == "Void Linux (musl, XBPS)"
         )
         self.assertIn("xbps-query -p pkgver", install)
-        self.assertIn('xbps-install -y \\"$package\\"', install)
+        self.assertIn('xbps-install -y "$package"', install)
         self.assertIn("for package in", install)
 
     def test_opensuse_probe_uses_verified_mirror_fallbacks(self) -> None:

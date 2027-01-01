@@ -694,6 +694,23 @@ pub fn recover_pending_conversions(
                         "pending GTUU recovery for {repo}/{name} found a Docker name collision; refusing to touch a container whose identity changed"
                     )).into());
                 }
+                let managed_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.managed",
+                )?;
+                let repo_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.repo",
+                )?;
+                if managed_label.as_deref() != Some("true")
+                    || repo_label.as_deref() != Some(repo.as_str())
+                {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} has missing or mismatched GitRun ownership labels"
+                    )).into());
+                }
                 let permanent_label = docker::container_label_on(
                     &docker::DockerHost::Local,
                     &container.id,

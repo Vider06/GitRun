@@ -177,6 +177,42 @@ jobs:
         )
         self.assertEqual(helper.ci_execution_contract_errors(valid_workflow), [])
 
+    def test_matrix_parallelism_contract_accepts_flow_and_block_mappings(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_matrix_contracts", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  flow: {strategy: {matrix: {os: [linux]}, max-parallel: 4}}
+  block:
+    strategy:
+      matrix:
+        os: [linux]
+      max-parallel: 4
+"""
+        self.assertEqual(helper.ci_matrix_parallelism_contract_errors(workflow), [])
+        invalid_flow = workflow.replace("max-parallel: 4", "max-parallel: 3", 1)
+        self.assertTrue(
+            any(
+                "flow matrix must set strategy.max-parallel: 4" in error
+                for error in helper.ci_matrix_parallelism_contract_errors(invalid_flow)
+            )
+        )
+        invalid_block = workflow.replace(
+            "max-parallel: 4", "max-parallel: 2", 1
+        ).replace("max-parallel: 4", "max-parallel: 3")
+        self.assertTrue(
+            any(
+                "block matrix must set strategy.max-parallel: 4" in error
+                for error in helper.ci_matrix_parallelism_contract_errors(invalid_block)
+            )
+        )
+
     def test_unnamed_run_step_is_checked(self) -> None:
         from importlib.util import module_from_spec, spec_from_file_location
 
@@ -237,6 +273,41 @@ class CargoConsoleJsonTests(unittest.TestCase):
         output = "42\n[]\nnull\n"
         self.assertEqual(CI.cargo_console_text(output), output)
         CI.cargo_json_annotations(output, render=False)
+
+    def test_non_object_json_preserves_command_log_and_failure_result(self) -> None:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cargo = root / "cargo"
+            cargo.write_text(
+                "#!/bin/sh\nprintf '42\\n[]\\nnull\\n'\nexit 7\n",
+                encoding="utf-8",
+            )
+            cargo.chmod(0o755)
+            logs = root / "logs"
+            steps = root / "steps"
+            with patch.dict(
+                os.environ,
+                {"CI_LOGS": str(logs), "CI_STEPS": str(steps)},
+                clear=False,
+            ):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertFalse(
+                        CI.run_cargo_group(
+                            [("non-object-json", [str(cargo), "--message-format=json"])]
+                        )
+                    )
+
+            self.assertEqual(
+                (logs / "non-object-json.log").read_text(encoding="utf-8"),
+                "42\n[]\nnull\n",
+            )
+            self.assertRegex(
+                steps.read_text(encoding="utf-8"),
+                r"^non-object-json\tfail\t\d+\n$",
+            )
 
 
 if __name__ == "__main__":

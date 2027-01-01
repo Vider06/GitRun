@@ -1396,12 +1396,7 @@ fn preflight_reinstall_path(
     if settings_file {
         let desktop_gid = owner_uid.map(primary_gid_for_uid).transpose()?;
         let owner_matches_desktop = uid != 0 && owner_uid == Some(uid);
-        if !settings_group_is_supported(
-            mode,
-            metadata.gid(),
-            desktop_gid,
-            owner_matches_desktop,
-        ) {
+        if !settings_group_is_supported(mode, metadata.gid(), desktop_gid, owner_matches_desktop) {
             return Err(SetupError::Command(format!(
                 "reinstall refused before teardown: {label} {} has an unsupported owner/group/mode combination",
                 path.display()

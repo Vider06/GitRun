@@ -1222,12 +1222,14 @@ fn capture_native_service_state(
         let output = run_managed_service_action(service, gitrun_platform::ServiceAction::Status)?;
         let active =
             doctor_service_status_is_active(manager, output.status.success(), &output.stdout);
-        if !active && !doctor_service_status_is_inactive(
+        if !active
+            && !doctor_service_status_is_inactive(
                 manager,
                 output.status.success(),
                 &output.stdout,
                 &output.stderr,
-            ) {
+            )
+        {
             return Err(std::io::Error::other(format!(
                 "cannot safely snapshot the original {:?} service state for rollback",
                 service
@@ -7165,7 +7167,13 @@ mod doctor_service_status_tests {
         // installed unit definition and ask the host systemd manager for its
         // actual ActiveState while the unit has never been started.
         let systemd_dir = std::path::Path::new("/run/systemd/system");
-        if !systemd_dir.is_dir() || !Command::new("systemctl").arg("show").arg("--property=Version").output().is_ok_and(|o| o.status.success()) {
+        if !systemd_dir.is_dir()
+            || !Command::new("systemctl")
+                .arg("show")
+                .arg("--property=Version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        {
             return;
         }
         let unit = format!("gitrun-snapshot-stopped-{}.service", std::process::id());

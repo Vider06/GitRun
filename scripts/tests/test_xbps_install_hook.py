@@ -50,6 +50,7 @@ class XbpsInstallHookTests(unittest.TestCase):
             "  fi\n"
             "  exit 0\n"
             "fi\n"
+            'if [ "$1" = -w ] && [ "$3" = down ] && [ "${SV_FAIL_DOWN:-0}" = 1 ]; then exit 1; fi\n'
             'if [ "$1" = -w ] && [ "$3" = up ] && [ "${SV_FAIL_UP:-0}" = 1 ]; then exit 1; fi\n'
             "exit 0\n",
             encoding="utf-8",
@@ -114,6 +115,20 @@ class XbpsInstallHookTests(unittest.TestCase):
                 f"status {self.service_root}/gitrun-gsr",
                 f"-w 15 down {self.service_root}/gitrun-gsr",
                 f"-w 30 up {self.service_root}/gitrun-gsr",
+            ],
+        )
+
+    def test_stop_timeout_restores_up_intent_before_failing(self) -> None:
+        result = self.run_hook(SV_FAIL_DOWN="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failed to stop active gitrun-control", result.stderr)
+        commands = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            commands,
+            [
+                f"status {self.service_root}/gitrun-control",
+                f"-w 15 down {self.service_root}/gitrun-control",
+                f"up {self.service_root}/gitrun-control",
             ],
         )
 

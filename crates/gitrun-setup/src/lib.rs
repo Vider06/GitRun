@@ -3210,15 +3210,20 @@ pub fn ensure_control_manager_service_with_binary(
             // case where package extraction installed the service definition
             // before fix-update, while preserving a deliberately disabled
             // service on every subsequent repair.
-            if manager != gitrun_platform::ServiceManager::Systemd
+            let scheduler_running = manager != gitrun_platform::ServiceManager::Systemd
                 && service_is_running(
                     manager,
                     &program,
                     gitrun_platform::ManagedService::Scheduler,
-                )
-                && !control_manager_migration_marker_exists()?
-            {
-                if !control_manager_activation_link_exists(manager) {
+                );
+            let migration_marker_exists = control_manager_migration_marker_exists()?;
+            let activation_link_exists = control_manager_activation_link_exists(manager);
+            if scheduler_running && !migration_marker_exists {
+                if control_manager_first_activation_required(
+                    scheduler_running,
+                    migration_marker_exists,
+                    activation_link_exists,
+                ) {
                     start_gitrun_service(manager, &program, "gitrun-control", false)?;
                     wait_for_control_manager_ipc()?;
                 }
@@ -3258,6 +3263,15 @@ fn expected_service_link(link: &Path, expected_target: &Path) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
+#[cfg(not(any(kani, verus)))]
+fn control_manager_first_activation_required(
+    scheduler_running: bool,
+    migration_marker_exists: bool,
+    activation_link_exists: bool,
+) -> bool {
+    scheduler_running && !migration_marker_exists && !activation_link_exists
+}
+
 fn control_manager_migration_marker_exists() -> Result<bool, SetupError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -3275,7 +3289,7 @@ fn control_manager_migration_marker_exists() -> Result<bool, SetupError> {
         || !metadata.is_file()
         || metadata.uid() != 0
         || metadata.nlink() != 1
-        || metadata.permissions().mode() & 0o077 != 0
+        || metadata.permissions().mode() & 0o777 != 0o600
         || fs::read_to_string(marker).ok().as_deref() != Some("v1\n")
     {
         return Err(SetupError::Command(
@@ -5838,3 +5852,29 @@ fn main() {}
 
 #[cfg(verus)]
 fn main() {}
+
+
+#[cfg(test)]
+mod control_manager_first_activation_tests {
+    use super::control_manager_first_activation_required;
+
+    #[test]
+    fn migrates_a_configured_legacy_host_once_when_no_activation_exists() {
+        assert!(control_manager_first_activation_required(true, false, false));
+    }
+
+    #[test]
+    fn preserves_an_intentionally_disabled_service_after_migration() {
+        assert!(!control_manager_first_activation_required(true, true, false));
+    }
+
+    #[test]
+    fn records_existing_activation_without_restarting_a_stopped_service() {
+        assert!(!control_manager_first_activation_required(true, false, true));
+    }
+
+    #[test]
+    fn does_not_activate_control_manager_without_a_running_scheduler() {
+        assert!(!control_manager_first_activation_required(false, false, false));
+    }
+}

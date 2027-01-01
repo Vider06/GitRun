@@ -3426,12 +3426,7 @@ fn doctor_service_check(service: &str) -> Result<String, String> {
     }
     let output = run_managed_service_action(managed, gitrun_platform::ServiceAction::Status)
         .map_err(|error| error.to_string())?;
-    let running = output.status.success()
-        && (manager != gitrun_platform::ServiceManager::Runit
-            || String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .any(|line| line.starts_with("run: ")));
-    if running {
+    if doctor_service_status_is_active(manager, output.status.success(), &output.stdout) {
         Ok("active".into())
     } else {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -3441,6 +3436,18 @@ fn doctor_service_check(service: &str) -> Result<String, String> {
             detail
         })
     }
+}
+
+fn doctor_service_status_is_active(
+    manager: gitrun_platform::ServiceManager,
+    command_succeeded: bool,
+    stdout: &[u8],
+) -> bool {
+    command_succeeded
+        && (manager != gitrun_platform::ServiceManager::Runit
+            || String::from_utf8_lossy(stdout)
+                .lines()
+                .any(|line| line.starts_with("run: ")))
 }
 
 fn doctor_expected_protected_json_permissions() -> bool {
@@ -6920,6 +6927,40 @@ mod maintenance_lock_fd_tests {
         unsafe {
             libc::close(descriptors[0]);
             libc::close(descriptors[1]);
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod doctor_service_status_tests {
+    use super::doctor_service_status_is_active;
+    use gitrun_platform::ServiceManager;
+
+    #[test]
+    fn runit_doctor_requires_the_running_status_prefix() {
+        assert!(doctor_service_status_is_active(
+            ServiceManager::Runit,
+            true,
+            b"run: /etc/sv/gitrun-gsr: (pid 123) 10s\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::Runit,
+            true,
+            b"down: /etc/sv/gitrun-gsr: 10s, normally up\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::Runit,
+            false,
+            b"run: /etc/sv/gitrun-gsr: (pid 123) 10s\n",
+        ));
+    }
+
+    #[test]
+    fn systemd_and_openrc_keep_their_success_status_semantics() {
+        for manager in [ServiceManager::Systemd, ServiceManager::OpenRc] {
+            assert!(doctor_service_status_is_active(manager, true, b""));
+            assert!(!doctor_service_status_is_active(manager, false, b""));
         }
     }
 }

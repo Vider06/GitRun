@@ -4,6 +4,7 @@ docker/manager-rs/entrypoint.sh
 docker/runner/entrypoint.sh
 packaging/apk-post-upgrade
 packaging/apk-pre-remove
+packaging/apk-pre-upgrade
 packaging/gitrun-migration-prerm
 packaging/gitrun-service
 packaging/openrc/gitrun

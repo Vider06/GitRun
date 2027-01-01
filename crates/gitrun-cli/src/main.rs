@@ -1302,6 +1302,11 @@ fn stop_scheduler_service_for_update() -> Result<(), Box<dyn std::error::Error>>
     if !gitrun_platform::service_is_installed(manager, gitrun_platform::ManagedService::Scheduler) {
         return Ok(());
     }
+    if !gitrun_platform::service_is_supervised(manager, gitrun_platform::ManagedService::Scheduler)
+        .map_err(std::io::Error::other)?
+    {
+        return Ok(());
+    }
     let output = run_managed_service_action(
         gitrun_platform::ManagedService::Scheduler,
         gitrun_platform::ServiceAction::Stop,
@@ -1323,6 +1328,11 @@ fn restart_scheduler_service() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     if !gitrun_platform::service_is_installed(manager, gitrun_platform::ManagedService::Scheduler) {
+        return Ok(());
+    }
+    if !gitrun_platform::service_is_supervised(manager, gitrun_platform::ManagedService::Scheduler)
+        .map_err(std::io::Error::other)?
+    {
         return Ok(());
     }
     let output = run_managed_service_action(

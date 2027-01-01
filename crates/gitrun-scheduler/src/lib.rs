@@ -1569,7 +1569,20 @@ fn reconcile_repo(
         idle_timeout: Duration::from_secs(config.idle_timeout),
     };
 
-    let actions = actions_for_resource_pressure(reconcile::plan(&input), allow_new_runner_creation);
+    let mut actions =
+        actions_for_resource_pressure(reconcile::plan(&input), allow_new_runner_creation);
+    if allow_new_runner_creation {
+        for record in state.orphan_recovery_records_for_repo(repo) {
+            if !actions.iter().any(|action| {
+                matches!(action, Action::RecreateOrphaned { name, .. } if name == &record.name)
+            }) {
+                actions.push(Action::RecreateOrphaned {
+                    name: record.name,
+                    permanent: record.permanent,
+                });
+            }
+        }
+    }
     let has_explicit_workload_route = input
         .queued_job_labels
         .iter()
@@ -1623,22 +1636,22 @@ fn reconcile_repo(
         let allocation_attempt: Result<Option<RunnerResourceAllocation>, String> =
             if adaptive_resources_enabled {
                 if let Action::RecreateOrphaned { name, .. } = &action {
-                    let prior = containers
+                    let backend_id = containers
                         .iter()
                         .find(|container| container.name == *name)
-                        .ok_or_else(|| {
-                            "orphaned runner disappeared from the recovery snapshot".to_owned()
+                        .map(|container| container.backend_id.as_str())
+                        .or_else(|| {
+                            state
+                                .orphan_recovery_record(name)
+                                .map(|record| record.backend_id.as_str())
                         });
-                    prior.and_then(|container| {
-                        if container.backend_id != "local"
-                            || !matches!(&container.host, docker::DockerHost::Local)
-                        {
-                            return Err(
-                                "adaptive recovery fallback is restricted to the saved local backend; refusing to apply local host capacity to a remote runner".into(),
-                            );
-                        }
+                    if backend_id != Some("local") {
+                        Err(
+                            "adaptive recovery fallback is restricted to the saved local backend; refusing to apply local host capacity to a remote or unknown runner".into(),
+                        )
+                    } else {
                         adaptive_resource_budget.allocate_recovery(config).map(Some)
-                    })
+                    }
                 } else {
                     match adaptive_resource_identity(&action, &containers) {
                         None => Ok(None),

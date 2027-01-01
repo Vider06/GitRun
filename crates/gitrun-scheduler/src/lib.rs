@@ -5068,9 +5068,11 @@ mod resource_pressure_reconciliation_tests {
             }),
             unavailable_reason: None,
         };
-        let mut config = Config::default();
-        config.container_cpus = "2".into();
-        config.container_memory = "2g".into();
+        let config = Config {
+            container_cpus: "2".into(),
+            container_memory: "2g".into(),
+            ..Config::default()
+        };
 
         let allocation = state.allocate_recovery(&config).unwrap();
         assert_eq!(allocation.cpus, "2");

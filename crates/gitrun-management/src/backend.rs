@@ -3133,7 +3133,7 @@ pub struct ApiPolicySummary {
     pub operations: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[cfg(not(any(kani, verus)))]
 pub struct DockRequirementSummary {
     pub file: String,

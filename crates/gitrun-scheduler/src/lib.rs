@@ -1622,23 +1622,40 @@ fn reconcile_repo(
             };
         let allocation_attempt: Result<Option<RunnerResourceAllocation>, String> =
             if adaptive_resources_enabled {
-                match adaptive_resource_identity(&action, &containers) {
-                    None => Ok(None),
-                    Some((job_name, job_labels)) => (|| {
-                        ensure_adaptive_resource_backend_is_local(
-                            state_dir,
-                            &job_labels,
-                            &workload_routing_profiles,
-                        )?;
-                        let estimate = kitty_runtime
-                            .resource_demand_estimate(repo, "", &job_name, &job_labels)
-                            .ok_or_else(|| {
-                                "Kitty could not produce a validated resource estimate; refusing to guess CPU/RAM".to_owned()
-                            })?;
-                        adaptive_resource_budget
-                            .allocate(estimate, config)
-                            .map(Some)
-                    })(),
+                if let Action::RecreateOrphaned { name, .. } = &action {
+                    let prior = containers
+                        .iter()
+                        .find(|container| container.name == *name)
+                        .ok_or_else(|| "orphaned runner disappeared from the recovery snapshot".to_owned());
+                    prior.and_then(|container| {
+                        if container.backend_id != "local"
+                            || !matches!(container.host, docker::DockerHost::Local)
+                        {
+                            return Err(
+                                "adaptive recovery fallback is restricted to the saved local backend; refusing to apply local host capacity to a remote runner".into(),
+                            );
+                        }
+                        adaptive_resource_budget.allocate_recovery(config).map(Some)
+                    })
+                } else {
+                    match adaptive_resource_identity(&action, &containers) {
+                        None => Ok(None),
+                        Some((job_name, job_labels)) => (|| {
+                            ensure_adaptive_resource_backend_is_local(
+                                state_dir,
+                                &job_labels,
+                                &workload_routing_profiles,
+                            )?;
+                            let estimate = kitty_runtime
+                                .resource_demand_estimate(repo, "", &job_name, &job_labels)
+                                .ok_or_else(|| {
+                                    "Kitty could not produce a validated resource estimate; refusing to guess CPU/RAM".to_owned()
+                                })?;
+                            adaptive_resource_budget
+                                .allocate(estimate, config)
+                                .map(Some)
+                        })(),
+                    }
                 }
             } else {
                 Ok(None)
@@ -1842,6 +1859,66 @@ impl AdaptiveResourceBudgetState {
             "host resource budget disappeared unexpectedly".to_owned()
         })?.allocate(estimate, config).ok_or_else(|| {
             "safe host CPU/RAM budget or operator ceilings are too small for another runner; deferring creation".to_owned()
+        })
+    }
+
+    fn allocate_recovery(&mut self, config: &Config) -> Result<RunnerResourceAllocation, String> {
+        const MIN_CPU_CORES: f64 = 0.25;
+        const MIN_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+        let budget = self.budget.as_mut().ok_or_else(|| {
+            format!(
+                "host capacity unavailable{}",
+                self.unavailable_reason
+                    .as_deref()
+                    .map(|error| format!(": {error}"))
+                    .unwrap_or_default()
+            )
+        })?;
+        let operator_cpu_cap = config
+            .container_cpus
+            .parse::<f64>()
+            .map_err(|_| "configured runner CPU limit is invalid".to_owned())?;
+        let operator_memory_cap = docker::parse_docker_bytes(&config.container_memory)
+            .filter(|bytes| *bytes > 0 && *bytes <= (1_u64 << 60))
+            .ok_or_else(|| "configured runner memory limit is invalid".to_owned())?;
+        if !operator_cpu_cap.is_finite() || operator_cpu_cap <= 0.0 || operator_cpu_cap > 256.0 {
+            return Err("configured runner CPU limit is outside safe bounds".into());
+        }
+
+        // Recovery cannot depend on a mutable Kitty profile: that profile may
+        // have been evicted. Reuse a bounded allocation derived from operator
+        // ceilings and the same shared host budget used for ordinary runners.
+        let requested_cpu = operator_cpu_cap.min(budget.available_cpu_cores());
+        let requested_memory = operator_memory_cap.min(budget.available_memory_bytes());
+        if requested_cpu < MIN_CPU_CORES || requested_memory < MIN_MEMORY_BYTES {
+            return Err(
+                "safe host CPU/RAM budget is too small for bounded runner recovery".into(),
+            );
+        }
+        let milli_cores = (requested_cpu * 1000.0).floor() as u64;
+        let cpu_cores = milli_cores as f64 / 1000.0;
+        if cpu_cores < MIN_CPU_CORES {
+            return Err("safe host CPU budget is too small for bounded runner recovery".into());
+        }
+        let next_memory = budget
+            .allocated_memory_bytes
+            .checked_add(requested_memory)
+            .ok_or_else(|| "recovery memory reservation overflow".to_owned())?;
+        let next_cpu = budget.allocated_cpu_cores + cpu_cores;
+        if !next_cpu.is_finite() {
+            return Err("recovery CPU reservation overflow".into());
+        }
+        budget.allocated_cpu_cores = next_cpu;
+        budget.allocated_memory_bytes = next_memory;
+        Ok(RunnerResourceAllocation {
+            cpus: format!("{cpu_cores:.3}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned(),
+            memory: requested_memory.to_string(),
+            workload_id: "recovery".into(),
+            learned: false,
+            reason: "bounded recovery fallback using configured runner ceilings and shared host capacity".into(),
         })
     }
 
@@ -2101,21 +2178,9 @@ fn adaptive_resource_identity(
             job_labels,
             ..
         } => Some((job_name.clone(), job_labels.clone())),
-        Action::RecreateOrphaned { name, .. } => {
-            let container = inventory.iter().find(|container| container.name == *name)?;
-            let labels = container
-                .workload_routing_id
-                .as_ref()
-                .map(|id| vec![format!("gitrun-job-{id}")])
-                .unwrap_or_default();
-            Some((
-                container
-                    .workflow_job
-                    .clone()
-                    .unwrap_or_else(|| "recovered runner".into()),
-                labels,
-            ))
-        }
+        // Recovery uses a bounded fallback based on the saved local backend
+        // and the shared host budget; it must not require a live Kitty profile.
+        Action::RecreateOrphaned { .. } => None,
         _ => None,
     }
 }

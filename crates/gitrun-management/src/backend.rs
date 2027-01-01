@@ -3342,19 +3342,33 @@ fn load_dock_requirements_for_repo(
     }
 
     #[cfg(target_os = "linux")]
-    let requests: Vec<gitrun_core::DockRequest> =
-        if trusted_system_cli_path().is_some() && Path::new("/etc/gitrun/gitrun.env").is_file() {
-            let output =
-                run_privileged_cli_helper("--read-dock-requirements-root", &[repo.to_owned()])?;
-            serde_json::from_str(output.trim())
-                .map_err(|error| format!("decode authorized GitDockRun requirements: {error}"))?
-        } else {
-            read_dock_requirements_local(config, repo)?
-        };
+    if trusted_system_cli_path().is_some() && Path::new("/etc/gitrun/gitrun.env").is_file() {
+        let output =
+            run_privileged_cli_helper("--read-dock-requirements-root", &[repo.to_owned()])?;
 
-    #[cfg(not(target_os = "linux"))]
+        // The unprivileged Control Manager action deliberately exposes the
+        // dashboard summary contract (operation is a lowercase display string),
+        // while the root CLI fallback returns the raw DockRequest enum. Decode
+        // each transport using the payload it actually publishes.
+        if control_manager_enabled() && !current_process_is_root() {
+            return serde_json::from_str::<Vec<DockRequirementSummary>>(output.trim())
+                .map_err(|error| format!("decode Control Manager Dock requirements: {error}"));
+        }
+        let requests: Vec<gitrun_core::DockRequest> = serde_json::from_str(output.trim())
+            .map_err(|error| format!("decode authorized GitDockRun requirements: {error}"))?;
+        return Ok(requests
+            .into_iter()
+            .map(|request| DockRequirementSummary {
+                file: request.file,
+                line: request.line,
+                calling_job: request.calling_job,
+                target_job: request.target_job,
+                operation: request.operation.as_str().into(),
+            })
+            .collect());
+    }
+
     let requests = read_dock_requirements_local(config, repo)?;
-
     Ok(requests
         .into_iter()
         .map(|request| DockRequirementSummary {

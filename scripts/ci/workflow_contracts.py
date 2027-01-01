@@ -81,3 +81,23 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
     if list(jobs)[-1] != "summary":
         errors.append("summary must be the final workflow job")
     return errors
+
+
+def ci_matrix_parallelism_contract_errors(workflow: str, expected: int = 4) -> list[str]:
+    """Require every matrix job to declare the configured strategy parallelism."""
+    try:
+        document = yaml.safe_load(workflow)
+    except yaml.YAMLError as error:
+        return [f"CI workflow is not valid YAML: {error}"]
+    if not isinstance(document, dict) or not isinstance(document.get("jobs"), dict):
+        return ["CI workflow must define jobs before checking matrix parallelism"]
+    errors: list[str] = []
+    for name, job in document["jobs"].items():
+        if not isinstance(job, dict):
+            continue
+        strategy = job.get("strategy")
+        if not isinstance(strategy, dict) or "matrix" not in strategy:
+            continue
+        if strategy.get("max-parallel") != expected:
+            errors.append(f"{name} matrix must set strategy.max-parallel: {expected}")
+    return errors

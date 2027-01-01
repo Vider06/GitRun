@@ -4,7 +4,10 @@
 import re
 from pathlib import Path
 
-from workflow_contracts import ci_execution_contract_errors
+from workflow_contracts import (
+    ci_execution_contract_errors,
+    ci_matrix_parallelism_contract_errors,
+)
 
 workflow = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
 lines = workflow.splitlines()
@@ -61,41 +64,7 @@ for job in sorted(preflight):
     elif "cargo-lock" not in needs_for(jobs[job]):
         errors.append(f"{job} must wait for cargo-lock (detect + bootstrap)")
 
-for name, block in jobs.items():
-    if name in exempt:
-        continue
-    missing = preflight - needs_for(block)
-    if missing:
-        errors.append(
-            f"{name} can start without mandatory preflight: {', '.join(sorted(missing))}"
-        )
-
-if not job_starts or job_starts[-1][1] != "summary":
-    errors.append("summary must be the final workflow job")
-elif "verification-attestation" not in needs_for(jobs["summary"]):
-    errors.append("summary must wait for verification-attestation")
-
-python_job = jobs.get("python-quality", "")
-for command in (
-    "python-quality-setup",
-    "python-compile",
-    "python-lint",
-    "python-tests",
-):
-    if f"ci-workflow.py {command}" not in python_job:
-        errors.append(f"Python quality job is missing step command: {command}")
-
-workflow_job = jobs.get("workflows", "")
-for command in ("actionlint", "zizmor-audit"):
-    if f"ci-workflow.py {command}" not in workflow_job:
-        errors.append(f"workflow preflight is missing validator: {command}")
-
-for name, block in jobs.items():
-    if re.search(r"(?m)^    strategy:\s*$", block) and re.search(
-        r"(?m)^      matrix:\s*$", block
-    ):
-        if not re.search(r"(?m)^      max-parallel: 4\s*$", block):
-            errors.append(f"{name} matrix must set max-parallel: 4")
+errors.extend(ci_matrix_parallelism_contract_errors(workflow))
 
 errors.extend(ci_execution_contract_errors(workflow))
 

@@ -203,6 +203,8 @@ def cargo_console_line(line):
         item = __import__("json").loads(line)
     except ValueError:
         return line
+    if not isinstance(item, dict):
+        return line
     if item.get("reason") == "compiler-message":
         rendered = (item.get("message") or {}).get("rendered") or ""
         if rendered:

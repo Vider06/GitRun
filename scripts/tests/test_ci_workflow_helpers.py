@@ -195,5 +195,12 @@ jobs:
         )
 
 
+class CargoConsoleJsonTests(unittest.TestCase):
+    def test_non_object_json_is_preserved_as_plain_cargo_output(self) -> None:
+        output = "42\\n[]\\nnull\\n"
+        self.assertEqual(CI.cargo_console_text(output), output)
+        CI.cargo_json_annotations(output, render=False)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -353,6 +353,9 @@ def cargo_console_text(output):
         except ValueError:
             rendered_lines.append(line)
             continue
+        if not isinstance(item, dict):
+            rendered_lines.append(line)
+            continue
         if item.get("reason") == "compiler-message":
             rendered = (item.get("message") or {}).get("rendered") or ""
             if rendered:
@@ -3562,6 +3565,8 @@ def cargo_json_annotations(output, render=True):
         try:
             item = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(item, dict):
             continue
         if item.get("reason") != "compiler-message":
             continue

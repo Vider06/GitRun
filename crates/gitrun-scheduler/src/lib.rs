@@ -1636,6 +1636,28 @@ fn reconcile_repo(
     let mut action_execution_succeeded = true;
     let mut created_in_cycle = 0u32;
     for action in actions {
+        // RemoveExited persists a specialized recovery record before retiring
+        // the old identity. Do not also execute the generic CreateRunner action
+        // from the same plan for that selection; the durable RecreateOrphaned
+        // action appended above owns this replacement and its exact backend.
+        if let Action::CreateRunner {
+            permanent,
+            job_labels,
+            ..
+        } = &action
+        {
+            let has_matching_recovery = state
+                .orphan_recovery_records_for_repo(repo)
+                .iter()
+                .any(|record| record.permanent == *permanent && record.job_labels == *job_labels);
+            if has_matching_recovery {
+                eprintln!(
+                    "gitrun-autoscaler: deferring generic runner creation for {repo}; a durable specialized recovery record owns this replacement"
+                );
+                continue;
+            }
+        }
+
         // Resolve a per-workload envelope before any runner-creating action.
         // A failed measurement, invalid estimate or exhausted host budget
         // prevents creation; the static scheduler remains unchanged when the

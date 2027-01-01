@@ -957,6 +957,7 @@ mod tests {
         let record = OrphanRecoveryRecord {
             repository: "Vider06/GitRun".into(),
             name: "gitrun-runner-1".into(),
+            successor_name: Some("gitrun-runner-successor-1".into()),
             container_id: "a".repeat(64),
             backend_id: "local".into(),
             host: crate::docker::DockerHost::Local,
@@ -982,6 +983,10 @@ mod tests {
             .orphan_recovery_record("gitrun-runner-1")
             .expect("recovery intent must survive a process restart");
         assert_eq!(persisted.repository, record.repository);
+        assert_eq!(
+            persisted.successor_name.as_deref(),
+            Some("gitrun-runner-successor-1")
+        );
         assert_eq!(persisted.container_id, record.container_id);
         assert_eq!(persisted.backend_id, record.backend_id);
         assert_eq!(persisted.image, record.image);

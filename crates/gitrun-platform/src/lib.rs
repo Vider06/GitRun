@@ -323,10 +323,9 @@ pub fn service_is_installed(manager: ServiceManager, service: ManagedService) ->
             .openrc_service_paths()
             .iter()
             .any(|path| trusted_service_definition(Path::new(path), true)),
-        ServiceManager::Runit => trusted_service_definition(
-            Path::new(service.runit_service_paths()[0]),
-            true,
-        ),
+        ServiceManager::Runit => {
+            trusted_service_definition(Path::new(service.runit_service_paths()[0]), true)
+        }
     }
 }
 
@@ -348,14 +347,18 @@ pub fn service_is_supervised(
     let link = Path::new(service.runit_service_path());
     match fs::symlink_metadata(link) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("inspect runit supervision link {}: {error}", link.display())),
+        Err(error) => Err(format!(
+            "inspect runit supervision link {}: {error}",
+            link.display()
+        )),
         Ok(metadata) if !metadata.file_type().is_symlink() => Err(format!(
             "runit supervision path {} is not a symlink",
             link.display()
         )),
         Ok(_) => {
-            let actual = fs::canonicalize(link)
-                .map_err(|error| format!("resolve runit supervision link {}: {error}", link.display()))?;
+            let actual = fs::canonicalize(link).map_err(|error| {
+                format!("resolve runit supervision link {}: {error}", link.display())
+            })?;
             let expected = definition
                 .parent()
                 .ok_or_else(|| "runit service definition has no parent directory".to_owned())?;

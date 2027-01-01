@@ -1198,10 +1198,8 @@ enum NativeServiceState {
 }
 
 fn capture_native_service_state(
-) -> Result<
-    Vec<(gitrun_platform::ManagedService, NativeServiceState)>,
-    Box<dyn std::error::Error>,
-> {
+) -> Result<Vec<(gitrun_platform::ManagedService, NativeServiceState)>, Box<dyn std::error::Error>>
+{
     let Some(manager) = gitrun_platform::detect_service_manager() else {
         return Ok(Vec::new());
     };

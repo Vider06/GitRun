@@ -282,31 +282,40 @@ class ServiceManagerCase:
             # fixture does not exercise Docker itself, so satisfy that hard
             # dependency with a harmless long-running unit instead of
             # installing or starting a nested Docker daemon.
-            self.exec_root(
-                "cat > /etc/systemd/system/docker.service <<'SYSTEMD_DOCKER'\\n"
-                "[Unit]\\n"
-                "Description=GitRun E2E Docker dependency placeholder\\n"
-                "[Service]\\n"
-                "Type=simple\\n"
-                "ExecStart=/bin/sleep infinity\\n"
-                "SYSTEMD_DOCKER\\n"
-                "systemctl daemon-reload"
+            unit_lines = (
+                "[Unit]",
+                "Description=GitRun E2E Docker dependency placeholder",
+                "[Service]",
+                "Type=simple",
+                "ExecStart=/bin/sleep infinity",
             )
+            write_unit = (
+                "printf '%s\\n' "
+                + " ".join(shell_quote(line) for line in unit_lines)
+                + " > /etc/systemd/system/docker.service"
+            )
+            self.exec_root(write_unit + " && systemctl daemon-reload")
         elif self.manager == "openrc":
             # Keep the OpenRC fixture aligned with the systemd dependency
             # placeholder: no nested Docker daemon is needed for lifecycle
             # supervision, package hooks, or uninstall coverage.
+            service_lines = (
+                "#!/sbin/openrc-run",
+                'description="GitRun E2E Docker dependency placeholder"',
+                'command="/bin/sleep"',
+                'command_args="2147483647"',
+                'command_background="yes"',
+                'pidfile="/run/docker-e2e.pid"',
+            )
+            write_service = (
+                "printf '%s\\n' "
+                + " ".join(shell_quote(line) for line in service_lines)
+                + " > /etc/init.d/docker"
+            )
             self.exec_root(
-                "cat > /etc/init.d/docker <<'OPENRC_DOCKER'\\n"
-                "#!/sbin/openrc-run\\n"
-                'description="GitRun E2E Docker dependency placeholder"\\n'
-                'command="/bin/sleep"\\n'
-                'command_args="2147483647"\\n'
-                'command_background="yes"\\n'
-                'pidfile="/run/docker-e2e.pid"\\n'
-                "OPENRC_DOCKER\\n"
-                "chmod 0755 /etc/init.d/docker "
-                "&& rc-update add docker default"
+                write_service
+                + " && chmod 0755 /etc/init.d/docker "
+                + "&& rc-update add docker default"
             )
         self.exec_root(
             "mkdir -p /usr/bin /usr/local/bin /usr/libexec/gitrun "

@@ -944,6 +944,58 @@ mod tests {
     }
 
     #[test]
+    fn orphan_recovery_record_survives_reload_until_replacement_succeeds() {
+        let dir = std::env::temp_dir().join(format!(
+            "gitrun-sched-orphan-recovery-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let record = OrphanRecoveryRecord {
+            repository: "Vider06/GitRun".into(),
+            name: "gitrun-runner-1".into(),
+            container_id: "a".repeat(64),
+            backend_id: "local".into(),
+            host: crate::docker::DockerHost::Local,
+            image: "sha256:validated-image-id".into(),
+            is_windows: false,
+            permanent: true,
+            job_labels: vec!["self-hosted".into(), "linux".into(), "gitrun".into()],
+            workflow_job: Some("build".into()),
+            workflow_run_id: Some(42),
+            workflow_job_id: Some(7),
+            workload_routing_id: None,
+            prewarm_workload_id: None,
+            prewarm_target_epoch: None,
+            prewarm_hold_until_epoch: None,
+        };
+
+        let mut state = SchedulerState::load(&dir).unwrap();
+        state.store_orphan_recovery_record(record.clone()).unwrap();
+        drop(state);
+
+        let mut recovered = SchedulerState::load(&dir).unwrap();
+        let persisted = recovered
+            .orphan_recovery_record("gitrun-runner-1")
+            .expect("recovery intent must survive a process restart");
+        assert_eq!(persisted.repository, record.repository);
+        assert_eq!(persisted.container_id, record.container_id);
+        assert_eq!(persisted.backend_id, record.backend_id);
+        assert_eq!(persisted.image, record.image);
+        assert_eq!(persisted.job_labels, record.job_labels);
+        assert_eq!(persisted.workflow_job.as_deref(), Some("build"));
+        recovered
+            .clear_orphan_recovery_record("gitrun-runner-1")
+            .unwrap();
+        assert!(recovered
+            .orphan_recovery_record("gitrun-runner-1")
+            .is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn repository_identity_requires_exactly_two_safe_segments() {
         for valid in ["owner/repo", "Vider06/GitRun", "owner_1/repo.name"] {
             assert!(valid_repository_identity(valid), "{valid}");

@@ -3809,6 +3809,34 @@ fn execute_mount_namespace(
                             }
                         };
                         let target_is_dir = target_type == libc::S_IFDIR;
+                        let expected_staging_relative =
+                            format!("run/gitrun/.gitrun-unmount-{expected_mount_id}");
+                        if target_relative == expected_staging_relative {
+                            // Recovery found this exact mount already relocated
+                            // by a previous worker. Do not try to move it onto
+                            // the same staging pathname again.
+                            let staging_path = match CString::new(format!("/{expected_staging_relative}")) {
+                                Ok(path) => path,
+                                Err(_) => {
+                                    let _ = libc::close(run_fd);
+                                    let _ = libc::close(target_fd);
+                                    libc::_exit(66);
+                                }
+                            };
+                            if libc::umount2(staging_path.as_ptr(), 0) != 0 {
+                                let _ = libc::close(run_fd);
+                                let _ = libc::close(target_fd);
+                                libc::_exit(68);
+                            }
+                            let _ = libc::unlinkat(
+                                run_fd,
+                                staging_name.as_ptr(),
+                                if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                            );
+                            let _ = libc::close(run_fd);
+                            let _ = libc::close(target_fd);
+                            libc::_exit(0);
+                        }
                         let created = if target_is_dir {
                             libc::mkdirat(run_fd, staging_name.as_ptr(), 0o700)
                         } else {

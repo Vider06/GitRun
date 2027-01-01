@@ -53,7 +53,7 @@ class CiWorkflowTimeoutTests(unittest.TestCase):
                 )
             self.assertTrue(result)
             log = Path(directory) / "invalid_utf8_reader_regression.log"
-            self.assertEqual(log.read_text(encoding="utf-8"), "before\\ufffdafter\\n")
+            self.assertEqual(log.read_text(encoding="utf-8"), "before\ufffdafter\n")
 
     def test_timeout_still_applies_after_child_closes_both_output_streams(self) -> None:
         script = "import os,time; os.close(1); os.close(2); time.sleep(5)"

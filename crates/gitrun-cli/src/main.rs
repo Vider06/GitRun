@@ -1190,8 +1190,18 @@ fn doctor_service_status_is_inactive(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativeServiceState {
+    Active,
+    Inactive,
+    Unsupervised,
+}
+
 fn capture_native_service_state(
-) -> Result<Vec<(gitrun_platform::ManagedService, bool)>, Box<dyn std::error::Error>> {
+) -> Result<
+    Vec<(gitrun_platform::ManagedService, NativeServiceState)>,
+    Box<dyn std::error::Error>,
+> {
     let Some(manager) = gitrun_platform::detect_service_manager() else {
         return Ok(Vec::new());
     };
@@ -1204,6 +1214,12 @@ fn capture_native_service_state(
         if !gitrun_platform::service_is_installed(manager, service) {
             continue;
         }
+        if !gitrun_platform::service_is_supervised(manager, service)
+            .map_err(std::io::Error::other)?
+        {
+            snapshot.push((service, NativeServiceState::Unsupervised));
+            continue;
+        }
         let output = run_managed_service_action(service, gitrun_platform::ServiceAction::Status)?;
         let active =
             doctor_service_status_is_active(manager, output.status.success(), &output.stdout);
@@ -1214,20 +1230,34 @@ fn capture_native_service_state(
             ))
             .into());
         }
-        snapshot.push((service, active));
+        snapshot.push((
+            service,
+            if active {
+                NativeServiceState::Active
+            } else {
+                NativeServiceState::Inactive
+            },
+        ));
     }
     Ok(snapshot)
 }
 
 fn restore_native_service_state(
-    snapshot: &[(gitrun_platform::ManagedService, bool)],
+    snapshot: &[(gitrun_platform::ManagedService, NativeServiceState)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
         std::io::Error::other("native service manager disappeared during rollback")
     })?;
     let mut failures = Vec::new();
-    for (service, was_active) in snapshot {
-        let action = if *was_active {
+    for (service, original_state) in snapshot {
+        let was_active = match original_state {
+            NativeServiceState::Active => true,
+            NativeServiceState::Inactive => false,
+            // Do not create a runit supervision link that was absent before
+            // the update. That absence is a real, user-controlled state.
+            NativeServiceState::Unsupervised => continue,
+        };
+        let action = if was_active {
             gitrun_platform::ServiceAction::Restart
         } else {
             gitrun_platform::ServiceAction::Stop

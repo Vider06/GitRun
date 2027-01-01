@@ -908,7 +908,8 @@ fn update_command(
                     &backup_root,
                 )
                 .err();
-                let service_restore_error = restore_native_service_state(&native_service_state).err();
+                let service_restore_error =
+                    restore_native_service_state(&native_service_state).err();
                 return Err(format!(
                     "runner image refresh / GTUU reconciliation failed: {error}; GitRun rollback: {}; native service recovery: {}",
                     rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
@@ -932,11 +933,12 @@ fn update_command(
                 &backup_root,
             )
             .err();
-            let definition_restore_error = gitrun_setup::ensure_control_manager_service_with_binary(
-                desktop_uid,
-                &gitrun_binary,
-            )
-            .err();
+            let definition_restore_error =
+                gitrun_setup::ensure_control_manager_service_with_binary(
+                    desktop_uid,
+                    &gitrun_binary,
+                )
+                .err();
             let service_restore_error = restore_native_service_state(&native_service_state).err();
             return Err(format!(
                 "Control Manager installation failed: {error}; rollback: {}; native service definition recovery: {}; original service-state recovery: {}",
@@ -955,11 +957,12 @@ fn update_command(
                 &backup_root,
             )
             .err();
-            let definition_restore_error = gitrun_setup::ensure_control_manager_service_with_binary(
-                desktop_uid,
-                &gitrun_binary,
-            )
-            .err();
+            let definition_restore_error =
+                gitrun_setup::ensure_control_manager_service_with_binary(
+                    desktop_uid,
+                    &gitrun_binary,
+                )
+                .err();
             let service_restore_error = restore_native_service_state(&native_service_state).err();
             return Err(format!(
                 "updater-stopped scheduler could not be restarted: {error}; rollback: {}; service definition recovery: {}; original service-state recovery: {}",
@@ -983,20 +986,25 @@ fn update_command(
                 config_path.as_deref(),
                 &backup_root,
             );
-            let service_definition_restore_result = gitrun_setup::ensure_control_manager_service_with_binary(
-                desktop_uid,
-                &gitrun_binary,
-            );
+            let service_definition_restore_result =
+                gitrun_setup::ensure_control_manager_service_with_binary(
+                    desktop_uid,
+                    &gitrun_binary,
+                );
             let service_state_restore_result = restore_native_service_state(&native_service_state);
             let mut recovery_errors = Vec::new();
             if let Err(rollback_error) = rollback_result {
                 recovery_errors.push(format!("rollback failed: {rollback_error}"));
             }
             if let Err(restore_error) = service_definition_restore_result {
-                recovery_errors.push(format!("native service definition restore failed: {restore_error}"));
+                recovery_errors.push(format!(
+                    "native service definition restore failed: {restore_error}"
+                ));
             }
             if let Err(service_error) = service_state_restore_result {
-                recovery_errors.push(format!("original native service state restore failed: {service_error}"));
+                recovery_errors.push(format!(
+                    "original native service state restore failed: {service_error}"
+                ));
             }
             let recovery = if recovery_errors.is_empty() {
                 "rollback and scheduler recovery succeeded".to_owned()
@@ -1172,7 +1180,9 @@ fn doctor_service_status_is_inactive(
     match manager.as_str() {
         "systemd" => matches!(output.trim(), "inactive" | "failed" | "unknown"),
         "openrc" => output.contains("status: stopped") || output.contains("status: crashed"),
-        "runit" => output.lines().any(|line| line.trim_start().starts_with("down: ")),
+        "runit" => output
+            .lines()
+            .any(|line| line.trim_start().starts_with("down: ")),
         _ => false,
     }
 }
@@ -1192,14 +1202,9 @@ fn capture_native_service_state(
             continue;
         }
         let output = run_managed_service_action(service, gitrun_platform::ServiceAction::Status)?;
-        let active = doctor_service_status_is_active(
-            manager,
-            output.status.success(),
-            &output.stdout,
-        );
-        if !active
-            && !doctor_service_status_is_inactive(manager, &output.stdout, &output.stderr)
-        {
+        let active =
+            doctor_service_status_is_active(manager, output.status.success(), &output.stdout);
+        if !active && !doctor_service_status_is_inactive(manager, &output.stdout, &output.stderr) {
             return Err(std::io::Error::other(format!(
                 "cannot safely snapshot the original {:?} service state for rollback",
                 service
@@ -1226,22 +1231,12 @@ fn restore_native_service_state(
         let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
             std::io::Error::other("native service manager disappeared during rollback")
         })?;
-        let status = run_managed_service_action(
-            *service,
-            gitrun_platform::ServiceAction::Status,
-        )?;
-        let active = doctor_service_status_is_active(
-            manager,
-            status.status.success(),
-            &status.stdout,
-        );
+        let status = run_managed_service_action(*service, gitrun_platform::ServiceAction::Status)?;
+        let active =
+            doctor_service_status_is_active(manager, status.status.success(), &status.stdout);
         if active != *was_active
             || (!active
-                && !doctor_service_status_is_inactive(
-                    manager,
-                    &status.stdout,
-                    &status.stderr,
-                ))
+                && !doctor_service_status_is_inactive(manager, &status.stdout, &status.stderr))
         {
             return Err(std::io::Error::other(format!(
                 "rollback did not restore the original {:?} service state (expected active={was_active})",

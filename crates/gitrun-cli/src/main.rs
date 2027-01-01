@@ -1179,7 +1179,7 @@ fn doctor_service_status_is_inactive(
     .to_ascii_lowercase();
     match manager.as_str() {
         "systemd" => matches!(output.trim(), "inactive" | "failed" | "unknown"),
-        "openrc" => output.contains("status: stopped") || output.contains("status: crashed"),
+        "OpenRC" => output.contains("status: stopped") || output.contains("status: crashed"),
         "runit" => output
             .lines()
             .any(|line| line.trim_start().starts_with("down: ")),
@@ -7024,7 +7024,7 @@ mod maintenance_lock_fd_tests {
 
 #[cfg(test)]
 mod doctor_service_status_tests {
-    use super::doctor_service_status_is_active;
+    use super::{doctor_service_status_is_active, doctor_service_status_is_inactive};
     use gitrun_platform::ServiceManager;
 
     #[test]
@@ -7052,5 +7052,24 @@ mod doctor_service_status_tests {
             assert!(doctor_service_status_is_active(manager, true, b""));
             assert!(!doctor_service_status_is_active(manager, false, b""));
         }
+    }
+
+    #[test]
+    fn rollback_snapshot_recognizes_stopped_services_for_each_manager() {
+        assert!(doctor_service_status_is_inactive(
+            ServiceManager::Systemd,
+            b"inactive\\n",
+            b"",
+        ));
+        assert!(doctor_service_status_is_inactive(
+            ServiceManager::OpenRc,
+            b" * status: stopped\\n",
+            b"",
+        ));
+        assert!(doctor_service_status_is_inactive(
+            ServiceManager::Runit,
+            b"down: /var/service/gitrun-control: 0s\\n",
+            b"",
+        ));
     }
 }

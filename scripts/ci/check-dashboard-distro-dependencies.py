@@ -35,7 +35,23 @@ PROBES = (
     (
         "openSUSE (glibc)",
         "opensuse/tumbleweed:latest",
-        "zypper --non-interactive refresh --force && "
+        # Use fixed official mirrors as fallbacks. The default Tumbleweed
+        # redirector can select a mirror whose rolling snapshot is temporarily
+        # missing repodata files; one failed mirror must not hide a healthy one.
+        "zypper --non-interactive modifyrepo --disable --all && "
+        "printf '%s\\n' "
+        "'[gitrun-oss]' "
+        "'name=GitRun Tumbleweed OSS dependency probe' "
+        "'enabled=1' "
+        "'autorefresh=1' "
+        "'baseurl=https://ftp.tu-chemnitz.de/pub/linux/opensuse/tumbleweed/repo/oss/' "
+        "'baseurl=https://ftp.gwdg.de/pub/opensuse/tumbleweed/repo/oss/' "
+        "'baseurl=https://ftp.halifax.rwth-aachen.de/opensuse/tumbleweed/repo/oss/' "
+        "'gpgcheck=1' "
+        "'repo_gpgcheck=1' "
+        "'gpgkey=https://download.opensuse.org/tumbleweed/repo/oss/repodata/repomd.xml.key' "
+        "> /etc/zypp/repos.d/gitrun-oss.repo && "
+        "zypper --non-interactive --gpg-auto-import-keys refresh --force gitrun-oss && "
         # The rolling image can be newer than the repository snapshot served
         # during this run. Permit the solver to align already-installed runtime
         # libraries with the matching -devel packages from the refreshed repos.
@@ -60,6 +76,21 @@ PROBES = (
 )
 
 
+PKG_CONFIG_CHECKS = (
+    "pkg-config --exists webkit2gtk-4.1",
+    "pkg-config --exists gtk+-3.0",
+    "pkg-config --exists openssl",
+    "pkg-config --exists ayatana-appindicator3-0.1",
+    "printf 'WebKitGTK %s\\n' \"$(pkg-config --modversion webkit2gtk-4.1)\"",
+    "printf 'AppIndicator %s\\n' \"$(pkg-config --modversion ayatana-appindicator3-0.1)\"",
+)
+
+
+def build_probe_command(install: str) -> str:
+    """Keep package installation and all pkg-config checks in one fail-fast chain."""
+    return "set -eu; " + " && ".join((install, *PKG_CONFIG_CHECKS))
+
+
 def main() -> int:
     try:
         subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL)
@@ -73,17 +104,7 @@ def main() -> int:
     failed: list[str] = []
     for label, image, install in PROBES:
         print(f"::group::Dashboard native dependencies: {label}", flush=True)
-        command = (
-            "set -eu; "
-            + install
-            + "; "
-            + "pkg-config --exists webkit2gtk-4.1; "
-            + "pkg-config --exists gtk+-3.0; "
-            + "pkg-config --exists openssl; "
-            + "pkg-config --exists ayatana-appindicator3-0.1; "
-            + "printf 'WebKitGTK %s\\n' \"$(pkg-config --modversion webkit2gtk-4.1)\"; "
-            + "printf 'AppIndicator %s\\n' \"$(pkg-config --modversion ayatana-appindicator3-0.1)\""
-        )
+        command = build_probe_command(install)
         result = subprocess.run(
             ["docker", "run", "--rm", "--pull=always", image, "sh", "-ec", command],
             check=False,

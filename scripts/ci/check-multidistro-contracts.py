@@ -472,9 +472,17 @@ def check_native_init_package_resources(errors: list[str]) -> None:
     )
     nfpm_config = re.sub(r"(?m)^ {10}", "", nfpm_source)
     apk_section = re.search(r"(?ms)^apk:\n(.*?)(?=^[^ \t]|\Z)", nfpm_config)
-    if not apk_section or not re.search(
-        r"(?m)^  scripts:\n    postupgrade: packaging/apk-post-upgrade$",
-        apk_section.group(0),
+    apk_section_text = apk_section.group(0) if apk_section else ""
+    if not (
+        re.search(r"(?m)^  scripts:$", apk_section_text)
+        and re.search(
+            r"(?m)^    preupgrade: packaging/apk-pre-upgrade$",
+            apk_section_text,
+        )
+        and re.search(
+            r"(?m)^    postupgrade: packaging/apk-post-upgrade$",
+            apk_section_text,
+        )
     ):
         errors.append(
             "APK post-upgrade hook must use the dedicated top-level APK scripts section"
@@ -839,8 +847,8 @@ def check_platform_support_contract(errors: list[str]) -> None:
         "Windows is unsupported in every role",
         "Runner containers are created only on the local Linux Docker daemon",
         "VM-backed runner routing is not supported",
-        "Runner-home storage defaults to tmpfs",
-        "XFS project-quota homes are supported only on a local Linux Docker host",
+        "Runner-home storage defaults to bounded tmpfs, which is currently the only accepted backend.",
+        "XFS project-quota and Btrfs qgroup-backed runner homes are disabled until their runtime enforcement is protected against changes from inside the runner container.",
         "Btrfs qgroup-backed runner homes are currently rejected",
         "The privileged Control Manager is available on all three supported service managers.",
         "runner_home_storage_status",

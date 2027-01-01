@@ -678,9 +678,43 @@ pub fn recover_pending_conversions(
         if runner_is_dock_bound(config, &repo, &name)? {
             continue;
         }
-        match docker::container_image_id(&name)? {
-            Some(_) if docker::container_is_ephemeral(&name)? => {
-                let initial_status = docker::container_status(&name)?;
+        // Resolve pending recovery only through the GitRun-managed inventory.
+        // A Docker name is mutable and may have been claimed by an unrelated
+        // container after the original runner was removed. The inventory is
+        // filtered by both GitRun's managed-runner marker and repository label,
+        // and carries the immutable container ID used for every destructive
+        // operation below.
+        let inventory = docker::managed_containers(&repo)?;
+        let managed = inventory.iter().find(|container| container.name == name);
+        let container_id = match managed {
+            Some(container) => {
+                let current_id = docker::container_id(&name)?;
+                if current_id.as_deref() != Some(container.id.as_str()) {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} found a Docker name collision; refusing to touch a container whose identity changed"
+                    )).into());
+                }
+                Some((container.id.clone(), container.permanent))
+            }
+            None => {
+                if docker::container_id(&name)?.is_some() {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} found a container without matching GitRun ownership labels; refusing to modify it"
+                    )).into());
+                }
+                None
+            }
+        };
+        match container_id {
+            Some((container_id, permanent)) => {
+                let ephemeral = docker::container_is_ephemeral(&container_id)?;
+                if permanent == ephemeral {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} found inconsistent permanent/ephemeral role labels; refusing recovery"
+                    )).into());
+                }
+                if ephemeral {
+                let initial_status = docker::container_status(&container_id)?;
                 let failed_before_registration = matches!(
                     initial_status.as_deref(),
                     Some("created" | "exited" | "dead")
@@ -692,7 +726,7 @@ pub fn recover_pending_conversions(
                     recovered = recovered.saturating_add(1);
                 } else if failed_before_registration
                     || matches!(
-                        docker::container_status(&name)?.as_deref(),
+                        docker::container_status(&container_id)?.as_deref(),
                         Some("created" | "exited" | "dead")
                     )
                 {
@@ -711,7 +745,7 @@ pub fn recover_pending_conversions(
                     if let Some(runner) = runner {
                         client.delete_runner(&repo, runner.id)?;
                     }
-                    docker::remove_container(&name)?;
+                    docker::remove_container(&container_id)?;
                     if create_single_use_runner(
                         client,
                         config,
@@ -729,11 +763,12 @@ pub fn recover_pending_conversions(
                     }
                 }
             }
-            Some(_) => {
-                if update_one(client, config, &repo, &name, new_image_id, false)?
+                } else {
+                    if update_one(client, config, &repo, &name, new_image_id, false)?
                     == UpdateOutcome::Updated
-                {
-                    recovered = recovered.saturating_add(1);
+                    {
+                        recovered = recovered.saturating_add(1);
+                    }
                 }
             }
             None => {

@@ -4902,7 +4902,7 @@ mod tests {
             gitrun_service_environment_wrapper(Path::new("/usr/local/bin/gitrun")).unwrap();
         assert!(wrapper.contains("export \"$key=$value\""));
         assert!(wrapper.contains("GITRUN_SERVICE_BINARY=/usr/local/bin/gitrun"));
-        assert!(wrapper.contains("exec \"$executable\" \"$@\"""));
+        assert!(wrapper.contains("exec \"$executable\" \"$@\""));
         assert!(!wrapper.contains("gitrun-recovery"));
         assert!(!wrapper.contains(". /etc/gitrun/gitrun.env"));
         assert!(!wrapper.contains("eval "));

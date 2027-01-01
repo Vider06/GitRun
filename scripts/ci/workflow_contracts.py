@@ -8,9 +8,9 @@ import yaml
 
 def _python_entry_point(command: str) -> bool:
     """Accept only one direct Python CI entry-point invocation."""
-    if not command or "\\n" in command or "\\r" in command:
+    if not command or "\n" in command or "\r" in command:
         return False
-    if any(token in command for token in (";", "&&", "||", "|", ">", "<", "$(", "`")):
+    if any(token in command for token in (";", "&", "|", ">", "<", "$", "`")):
         return False
     try:
         arguments = shlex.split(command, posix=True)

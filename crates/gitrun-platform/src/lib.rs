@@ -889,7 +889,12 @@ mod tests {
                 ManagedService::Gsr
             )
             .args,
-            ["show", "--property=ActiveState", "--value", "gitrun-gsr.service"]
+            [
+                "show",
+                "--property=ActiveState",
+                "--value",
+                "gitrun-gsr.service"
+            ]
         );
         assert_eq!(
             service_command(

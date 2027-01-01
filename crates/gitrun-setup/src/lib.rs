@@ -6003,7 +6003,11 @@ mod service_status_tests {
     #[test]
     fn openrc_requires_a_successful_status_command() {
         assert!(service_status_is_active(ServiceManager::OpenRc, true, b""));
-        assert!(!service_status_is_active(ServiceManager::OpenRc, false, b""));
+        assert!(!service_status_is_active(
+            ServiceManager::OpenRc,
+            false,
+            b""
+        ));
     }
 
     #[test]

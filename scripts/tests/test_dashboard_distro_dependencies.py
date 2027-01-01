@@ -50,6 +50,16 @@ class DashboardDistroDependencyTests(unittest.TestCase):
             self.assertEqual(result.returncode, 23, result.stderr)
             self.assertFalse(marker.exists())
 
+    def test_void_probe_skips_packages_already_installed_by_the_base_image(self) -> None:
+        install = next(
+            command
+            for label, _image, command in PROBES.PROBES
+            if label == "Void Linux (musl, XBPS)"
+        )
+        self.assertIn("xbps-query -p pkgver", install)
+        self.assertIn('xbps-install -y \\"$package\\"', install)
+        self.assertIn("for package in", install)
+
     def test_opensuse_probe_uses_verified_mirror_fallbacks(self) -> None:
         install = next(
             command

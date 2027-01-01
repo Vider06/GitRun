@@ -70,8 +70,11 @@ PROBES = (
     (
         "Void Linux (musl, XBPS)",
         "ghcr.io/void-linux/void-musl-full:20260801r1",
-        "xbps-install -Suy && xbps-install -y pkg-config curl ca-certificates "
-        "libwebkit2gtk41-devel libayatana-appindicator-devel librsvg-devel gtk+3-devel openssl-devel",
+        "xbps-install -Suy && "
+        "for package in pkg-config curl ca-certificates libwebkit2gtk41-devel "
+        "libayatana-appindicator-devel librsvg-devel gtk+3-devel openssl-devel; do "
+        "xbps-query -p pkgver \\"$package\\" >/dev/null 2>&1 || "
+        "xbps-install -y \\"$package\\"; done",
     ),
 )
 

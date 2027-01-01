@@ -154,13 +154,13 @@ impl Drop for MountRegistryLock {
 }
 
 #[cfg(target_os = "linux")]
-struct GitDockLifecycleGuard {
+pub(crate) struct GitDockLifecycleGuard {
     _local: std::sync::MutexGuard<'static, ()>,
     _cross_process: MountRegistryLock,
 }
 
 #[cfg(target_os = "linux")]
-fn acquire_gitdock_lifecycle_guard(state_dir: &Path) -> Result<GitDockLifecycleGuard, String> {
+pub(crate) fn acquire_gitdock_lifecycle_guard(state_dir: &Path) -> Result<GitDockLifecycleGuard, String> {
     // Use the same lock order for every GitDockRun lifecycle writer: first the
     // process-local mutex, then the cross-process flock. Atomic file replacement
     // protects readers from partial JSON, but does not prevent lost updates.
@@ -1889,17 +1889,6 @@ impl ApiExecutionBackend {
         )
         .map_err(failed)?;
 
-        // Lifecycle metadata must be read through the same immutable identity
-        // captured above. Looking it up again by name permits a replacement
-        // container to influence this binding's dynamic/permanent classification.
-        let dynamic = resolve_dock_connect_dynamic(
-            &runner_name,
-            &container_id,
-            |id| docker::container_is_permanent(id).map_err(|error| error.to_string()),
-            |id| docker::container_status(id).map_err(|error| error.to_string()),
-        )
-        .map_err(failed)?;
-
         let completed = workflow_job_is_completed(&job_info.status, job_info.conclusion.as_deref());
 
         // Serialize load/modify/save against other connects, disconnects,
@@ -1907,6 +1896,28 @@ impl ApiExecutionBackend {
         // torn reads, not lost updates between concurrent writers.
         #[cfg(target_os = "linux")]
         let _lifecycle_guard = acquire_gitdock_lifecycle_guard(&self.state_dir).map_err(failed)?;
+
+        // A GTUU retirement may have completed while GitHub was resolving the
+        // job. Revalidate the immutable Docker identity after acquiring the
+        // shared lifecycle guard; GTUU holds this same guard through retirement.
+        let current_container_id = docker::container_id(&runner_name)
+            .map_err(|error| failed(error.to_string()))?
+            .ok_or_else(|| failed("runner container disappeared before GitDockRun binding publication"))?;
+        if current_container_id != container_id {
+            return Err(failed(
+                "GitDockRun refuses to publish a binding after the runner container identity changed",
+            ));
+        }
+
+        // Lifecycle metadata is read under the retirement guard and pinned to
+        // the immutable identity that will be stored in the binding.
+        let dynamic = resolve_dock_connect_dynamic(
+            &runner_name,
+            &container_id,
+            |id| docker::container_is_permanent(id).map_err(|error| error.to_string()),
+            |id| docker::container_status(id).map_err(|error| error.to_string()),
+        )
+        .map_err(failed)?;
 
         // Load and prepare the registry before changing container lifecycle;
         // a registry read/decode failure must not leave a runner disabled with

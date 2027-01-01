@@ -3212,12 +3212,14 @@ pub fn ensure_control_manager_service_with_binary(
             // this repair command runs. Once the marker exists, an absent
             // activation link is an intentional administrator choice.
             let recovery_installed = Path::new("/usr/local/bin/gitrun-recovery").is_file();
-            install_gitrun_service_definitions(recovery_installed, binary_path).map_err(|error| {
-                SetupError::Command(format!(
-                    "install {} service definitions: {error}",
-                    manager.as_str()
-                ))
-            })?;
+            install_gitrun_service_definitions(recovery_installed, binary_path).map_err(
+                |error| {
+                    SetupError::Command(format!(
+                        "install {} service definitions: {error}",
+                        manager.as_str()
+                    ))
+                },
+            )?;
             let program =
                 gitrun_platform::trusted_service_manager_binary(manager).ok_or_else(|| {
                     SetupError::Command(format!(

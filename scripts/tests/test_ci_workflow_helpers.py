@@ -140,6 +140,40 @@ jobs:
 """
         self.assertEqual(helper.ci_execution_contract_errors(workflow), [])
 
+    def test_summary_requires_verification_attestation_when_present(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_workflow_summary_contracts", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  bootstrap:
+    steps:
+      - name: bootstrap
+        run: python3 scripts/ci/ci-workflow.py bootstrap
+  verification-attestation:
+    steps:
+      - name: attestation
+        run: python3 scripts/ci/ci-workflow.py attestation
+  summary:
+    needs: cargo-lock
+    steps:
+      - name: summary
+        run: python3 scripts/ci/ci-workflow.py summary
+"""
+        errors = helper.ci_execution_contract_errors(workflow)
+        self.assertTrue(
+            any("summary must depend on verification-attestation" in error for error in errors)
+        )
+        valid_workflow = workflow.replace(
+            "needs: cargo-lock", "needs: verification-attestation"
+        )
+        self.assertEqual(helper.ci_execution_contract_errors(valid_workflow), [])
+
     def test_unnamed_run_step_is_checked(self) -> None:
         from importlib.util import module_from_spec, spec_from_file_location
 

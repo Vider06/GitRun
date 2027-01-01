@@ -274,6 +274,18 @@ class CargoConsoleJsonTests(unittest.TestCase):
         self.assertEqual(CI.cargo_console_text(output), output)
         CI.cargo_json_annotations(output, render=False)
 
+    def test_formal_cargo_filter_preserves_non_object_json(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        formal_path = ROOT / "scripts" / "ci" / "ci-formal.py"
+        spec = spec_from_file_location("gitrun_ci_formal", formal_path)
+        assert spec is not None and spec.loader is not None
+        formal = module_from_spec(spec)
+        spec.loader.exec_module(formal)
+
+        for line in ("42", "[]", "null"):
+            self.assertEqual(formal.cargo_console_line(line), line + "\n")
+
     def test_non_object_json_preserves_command_log_and_failure_result(self) -> None:
         import contextlib
         import io

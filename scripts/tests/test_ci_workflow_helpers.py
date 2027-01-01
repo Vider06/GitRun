@@ -159,7 +159,7 @@ jobs:
 """
         errors = helper.ci_execution_contract_errors(workflow)
         self.assertTrue(
-            any("exactly one Python CI entry point" in error for error in errors)
+            any("every CI workflow run step must invoke a Python entry point" in error for error in errors)
         )
 
     def test_compound_python_run_step_is_rejected(self) -> None:
@@ -185,7 +185,7 @@ jobs:
 """
         errors = helper.ci_execution_contract_errors(workflow)
         self.assertTrue(
-            any("exactly one Python CI entry point" in error for error in errors)
+            any("every CI workflow run step must invoke a Python entry point" in error for error in errors)
         )
 
 

@@ -1586,7 +1586,7 @@ pub fn bootstrap_linux_with_auth_and_profile(
         install_binary(source, installed_recovery, owner_uid)?;
     }
 
-    install_gitrun_service_definitions(recovery_source.is_some())?;
+    install_gitrun_service_definitions(recovery_source.is_some(), app_binary)?;
 
     setup_progress(4, "Writing GitRun configuration");
     let config_path = config_dir.join("gitrun.env");

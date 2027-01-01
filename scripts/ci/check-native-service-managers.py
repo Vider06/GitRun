@@ -367,9 +367,19 @@ def main() -> int:
         runit_restart_body = runit_restart_block[1].split(
             "fn systemd_unit_for_binary", 1
         )[0]
+        status_helper = setup.split("fn service_status_is_active", 1)
+        if len(status_helper) != 2:
+            fail("gitrun-setup: missing shared service-status interpretation helper", errors)
+            status_helper_body = ""
+        else:
+            status_helper_body = status_helper[1].split(
+                "fn restart_active_gitrun_services", 1
+            )[0]
         if (
             "expected_runit_service_link(&link, service_name)" not in runit_restart_body
-            or "runit_status_is_running(&output.stdout)" not in runit_restart_body
+            or "service_status_is_active(manager, output.status.success(), &output.stdout)"
+            not in runit_restart_body
+            or "ServiceManager::Runit => runit_status_is_running(output)" not in status_helper_body
             or "read_link(link)" not in setup
             or "symlink_metadata(link)" not in setup
         ):

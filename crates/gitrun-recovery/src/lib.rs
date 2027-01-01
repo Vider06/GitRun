@@ -441,25 +441,35 @@ fn is_trusted_root_executable(_path: &Path) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn canonical_trusted_gitrun_candidate(path: &Path) -> Option<PathBuf> {
+    let canonical = fs::canonicalize(path).ok()?;
+    if canonical != Path::new("/usr/local/bin/gitrun")
+        && canonical != Path::new("/usr/bin/gitrun")
+    {
+        return None;
+    }
+    is_trusted_root_executable(&canonical).then_some(canonical)
+}
+
+#[cfg(not(any(kani, verus)))]
 fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
-    // Prefer the path this process was launched from so validation uses the
-    // same install path that setup used to generate the service definitions.
     if let Some(invoked_path) = std::env::args_os().next().map(PathBuf::from) {
         if invoked_path.is_absolute()
             && (invoked_path == Path::new("/usr/local/bin/gitrun")
                 || invoked_path == Path::new("/usr/bin/gitrun"))
-            && is_trusted_root_executable(&invoked_path)
         {
-            return Some(invoked_path);
+            if let Some(canonical) = canonical_trusted_gitrun_candidate(&invoked_path) {
+                return Some(canonical);
+            }
         }
     }
     installed_gitrun_candidates()
         .into_iter()
-        .find(|path| is_trusted_root_executable(path))
+        .find_map(|path| canonical_trusted_gitrun_candidate(&path))
 }
 
 #[cfg(not(any(kani, verus)))]
-fn find_trusted_pkexec() -> Option<PathBuf> {
+ -> Option<PathBuf> {
     let path = PathBuf::from("/usr/bin/pkexec");
     is_trusted_root_executable(&path)
         .then(|| fs::canonicalize(path).ok())

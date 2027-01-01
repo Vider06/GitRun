@@ -3502,14 +3502,16 @@ fn get_runner_home_storage_status() -> Result<serde_json::Value, String> {
     let configured_backend = config.runner_home_backend.clone();
     let supported = match configured_backend.as_str() {
         "tmpfs" => true,
-        "xfs" => filesystem == "xfs" && status.quota_enabled,
+        "xfs" => false,
         "btrfs" => false,
         _ => false,
     };
     let detail = if configured_backend == "tmpfs" {
         "tmpfs runner homes are bounded by the container memory limit; disk quota support is not required".to_owned()
+    } else if configured_backend == "xfs" {
+        "XFS project-quota runner homes are disabled until Docker runtime enforcement blocks project-ID and inheritance changes independently of the image entrypoint; use tmpfs".to_owned()
     } else if configured_backend == "btrfs" {
-        "Btrfs runner homes are temporarily unsupported until runner seccomp blocks subvolume-create ioctls; use tmpfs or XFS".to_owned()
+        "Btrfs runner homes are temporarily unsupported until runner seccomp blocks subvolume-create ioctls; use tmpfs".to_owned()
     } else {
         status.detail.clone()
     };

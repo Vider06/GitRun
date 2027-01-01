@@ -84,9 +84,9 @@ pub struct Config {
     /// job checkouts), enforced by the selected backend (tmpfs or XFS).
     /// Needs headroom for a real checkout + build, not just scratch space.
     pub runner_home_size: String,
-    /// Runner-home backend: bounded `tmpfs` or XFS project quota.
-    /// Btrfs qgroup-backed runner homes are currently rejected until runner
-    /// seccomp blocks subvolume-create ioctls; Docker named volumes are rejected.
+    /// Runner-home backend: bounded `tmpfs` or a quota-backed backend retained
+    /// for configuration compatibility. XFS and Btrfs are currently rejected
+    /// until their respective runtime confinement guarantees are available.
     pub runner_home_backend: String,
     /// Mount the runner container root filesystem read-only. This is the
     /// default sandbox posture; disabling it requires the explicit unsafe
@@ -706,7 +706,7 @@ impl Config {
         }
         if self.runner_home_backend == "btrfs" {
             return Err(ConfigError::Invalid(
-                "Btrfs runner homes are temporarily disabled until runner seccomp blocks Btrfs subvolume-create ioctls; use tmpfs or XFS".into(),
+                "Btrfs runner homes are temporarily disabled until runner seccomp blocks Btrfs subvolume-create ioctls; use tmpfs".into(),
             ));
         }
         if !matches!(self.runner_home_backend.as_str(), "tmpfs" | "xfs") {
@@ -1138,7 +1138,7 @@ fn is_valid_quota_size(value: &str) -> bool {
         "t" | "tb" | "tib" => 1024u64.pow(4),
         _ => return false,
     };
-    amount.checked_mul(factor).is_some_and(|bytes| bytes > 0)
+    amount.checked_mul(factor).is_some_and(|bytes| bytes > 0 && bytes % 1024 == 0)
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -1631,6 +1631,8 @@ mod tests {
         assert!(config.validate().is_err());
         config.runner_home_size = "1536m".into();
         assert!(config.validate().is_ok());
+        config.runner_home_size = "1073741825".into();
+        assert!(config.validate().is_err(), "XFS quota sizes must be KiB-aligned");
 
         config.runner_home_backend = "btrfs".into();
         config.runner_home_size = "1536m".into();

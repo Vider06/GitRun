@@ -2182,12 +2182,11 @@ impl RunnerHomeBackend {
 fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()> {
     match backend {
         RunnerHomeBackend::Tmpfs => Ok(()),
-        RunnerHomeBackend::Xfs if cfg!(target_arch = "x86_64") => Ok(()),
         RunnerHomeBackend::Xfs => Err(DockerError::Command(
-            "XFS project-quota runner homes require the x86_64 GSR seccomp enforcement path; use tmpfs on this architecture".into(),
+            "XFS project-quota runner homes are disabled until Docker runtime enforcement blocks project-ID and inheritance changes independently of the image entrypoint; use tmpfs".into(),
         )),
         RunnerHomeBackend::Btrfs => Err(DockerError::Command(
-            "Btrfs quota-backed runner homes are temporarily disabled: runner containers need a seccomp rule blocking Btrfs subvolume-create ioctls before qgroup limits can be trusted; use tmpfs or XFS project quotas".into(),
+            "Btrfs quota-backed runner homes are temporarily disabled: runner containers need a seccomp rule blocking Btrfs subvolume-create ioctls before qgroup limits can be trusted; use tmpfs".into(),
         )),
         RunnerHomeBackend::Volume => Err(DockerError::Command(
             "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use bounded tmpfs or XFS project quota".into(),
@@ -4172,13 +4171,11 @@ mod tests {
     }
 
     #[test]
-    fn btrfs_runner_home_is_rejected_until_subvolume_creation_is_confined() {
+    fn quota_backends_fail_closed_until_runtime_confinement_exists() {
         assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Tmpfs).is_ok());
-        if cfg!(target_arch = "x86_64") {
-            assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).is_ok());
-        } else {
-            assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).is_err());
-        }
+        let xfs_error = ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs)
+            .expect_err("XFS must remain disabled without entrypoint-independent ioctl confinement");
+        assert!(xfs_error.to_string().contains("independently of the image entrypoint"));
         let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
             .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
         assert!(error

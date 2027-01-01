@@ -699,7 +699,7 @@ fn schedule_detached_maintenance_task(
     use std::fs::{self, OpenOptions};
     use std::io;
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -747,8 +747,25 @@ fn schedule_detached_maintenance_task(
         }
         return Err(format!("cannot acquire maintenance lock: {error}"));
     }
-    let log_dir = Path::new("/var/log/gitrun");
-    let log_dir_meta = fs::symlink_metadata(log_dir)
+    // Never place privileged maintenance output in the configurable/user-owned
+    // GitRun log directory. /var/log is the trusted root-owned ancestor.
+    let log_parent = Path::new("/var/log");
+    let parent_meta = fs::symlink_metadata(log_parent)
+        .map_err(|error| format!("cannot inspect maintenance log parent: {error}"))?;
+    if parent_meta.file_type().is_symlink()
+        || !parent_meta.is_dir()
+        || parent_meta.uid() != 0
+        || parent_meta.permissions().mode() & 0o022 != 0
+    {
+        return Err("refusing an unsafe maintenance log parent".into());
+    }
+    let log_dir = log_parent.join("gitrun-control-maintenance");
+    match fs::DirBuilder::new().mode(0o700).create(&log_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("cannot create maintenance log directory: {error}")),
+    }
+    let log_dir_meta = fs::symlink_metadata(&log_dir)
         .map_err(|error| format!("cannot inspect maintenance log directory: {error}"))?;
     if log_dir_meta.file_type().is_symlink()
         || !log_dir_meta.is_dir()
@@ -757,7 +774,9 @@ fn schedule_detached_maintenance_task(
     {
         return Err("refusing an unsafe maintenance log directory".into());
     }
-    let log_path = log_dir.join("control-maintenance.log");
+    fs::set_permissions(&log_dir, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("cannot secure maintenance log directory: {error}"))?;
+    let log_path = log_dir.join("maintenance.log");
     let log = OpenOptions::new()
         .create(true)
         .append(true)

@@ -284,7 +284,8 @@ class CargoConsoleJsonTests(unittest.TestCase):
         spec.loader.exec_module(formal)
 
         for line in ("42", "[]", "null"):
-            self.assertEqual(formal.cargo_console_line(line), line + "\n")
+            original = line + "\n"
+            self.assertEqual(formal.cargo_console_line(original), original)
 
     def test_non_object_json_preserves_command_log_and_failure_result(self) -> None:
         import contextlib
@@ -302,7 +303,11 @@ class CargoConsoleJsonTests(unittest.TestCase):
             steps = root / "steps"
             with patch.dict(
                 os.environ,
-                {"CI_LOGS": str(logs), "CI_STEPS": str(steps)},
+                {
+                    "CI_LOGS": str(logs),
+                    "CI_STEPS": str(steps),
+                    "CI_TAILS": str(root / "tails"),
+                },
                 clear=False,
             ):
                 with contextlib.redirect_stdout(io.StringIO()):

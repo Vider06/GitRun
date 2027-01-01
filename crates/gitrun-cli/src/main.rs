@@ -7170,7 +7170,7 @@ mod doctor_service_status_tests {
         }
         let unit = format!("gitrun-snapshot-stopped-{}.service", std::process::id());
         let unit_path = systemd_dir.join(&unit);
-        let definition = "[Unit]\\nDescription=GitRun stopped snapshot test\\n[Service]\\nType=oneshot\\nExecStart=/usr/bin/true\\n";
+        let definition = "[Unit]\nDescription=GitRun stopped snapshot test\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n";
         if fs::write(&unit_path, definition).is_err() {
             return;
         }

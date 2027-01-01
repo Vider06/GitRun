@@ -806,8 +806,15 @@ pub fn recover_pending_conversions(
                             recovered = recovered.saturating_add(1);
                         }
                     }
-                } else if update_one(client, config, &repo, &name, new_image_id, false)?
-                    == UpdateOutcome::Updated
+                } else if update_one(
+                    client,
+                    config,
+                    &repo,
+                    &name,
+                    &container_id,
+                    new_image_id,
+                    false,
+                )? == UpdateOutcome::Updated
                 {
                     recovered = recovered.saturating_add(1);
                 }
@@ -941,6 +948,7 @@ pub fn update_permanent_containers_with_options(
                 config,
                 repo,
                 &container.name,
+                &container.id,
                 &new_image_id,
                 force_replace,
             )? == UpdateOutcome::Updated
@@ -1044,10 +1052,18 @@ fn update_one(
     config: &GtuuConfig,
     repo: &str,
     name: &str,
+    expected_container_id: &str,
     new_image_id: &str,
     force_replace: bool,
 ) -> Result<UpdateOutcome> {
-    let old_image_id = match current_image_id(name)? {
+    let current_id = docker::container_id(name)?;
+    if current_id.as_deref() != Some(expected_container_id) {
+        return Err(docker::DockerError::Command(format!(
+            "GTUU runner {repo}/{name} changed Docker identity before update; refusing to act on a replacement container"
+        ))
+        .into());
+    }
+    let old_image_id = match current_image_id(expected_container_id)? {
         UpdateCurrentImage::Present(id) => id,
         UpdateCurrentImage::Missing => return Ok(UpdateOutcome::Missing),
     };
@@ -1058,7 +1074,7 @@ fn update_one(
         return Ok(UpdateOutcome::Busy);
     }
     let require_single_use = (config.single_use_for_mounts_for_repo)(repo);
-    let ephemeral_mismatch = require_single_use && !docker::container_is_ephemeral(name)?;
+    let ephemeral_mismatch = require_single_use && !docker::container_is_ephemeral(expected_container_id)?;
 
     if ephemeral_mismatch {
         // Never overlap an old reusable runner with its one-use replacement:
@@ -1092,7 +1108,7 @@ fn update_one(
         if let Some(runner) = runner {
             client.delete_runner(repo, runner.id)?;
         }
-        docker::remove_container(name)?;
+        docker::remove_container(expected_container_id)?;
 
         if !create_single_use_runner(
             client,
@@ -1180,7 +1196,7 @@ fn update_one(
         client.delete_runner(repo, runner.id)?;
     }
 
-    if let Err(error) = docker::remove_container(name) {
+    if let Err(error) = docker::remove_container(expected_container_id) {
         // The replacement has already appeared online and may have accepted a
         // job between the last API poll and this Docker failure. Never remove
         // it as cleanup: preserve the potentially busy, registered runner and

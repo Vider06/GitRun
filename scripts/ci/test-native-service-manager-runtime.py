@@ -277,20 +277,34 @@ class ServiceManagerCase:
 
     def install_fixture(self) -> None:
         self.stage_resources()
-        if self.manager == "openrc":
-            # The scheduler declares a hard dependency on the Docker service.
-            # This lifecycle-only fixture does not exercise Docker itself, so
-            # provide a harmless OpenRC dependency stub instead of installing
-            # or starting a nested Docker daemon.
+        if self.manager == "systemd":
+            # gitrun.service has Requires=docker.service. This lifecycle-only
+            # fixture does not exercise Docker itself, so satisfy that hard
+            # dependency with a harmless long-running unit instead of
+            # installing or starting a nested Docker daemon.
             self.exec_root(
-                "cat > /etc/init.d/docker <<'OPENRC_DOCKER'\n"
-                "#!/sbin/openrc-run\n"
-                'description="GitRun E2E Docker dependency placeholder"\n'
-                'command="/bin/sleep"\n'
-                'command_args="2147483647"\n'
-                'command_background="yes"\n'
-                'pidfile="/run/docker-e2e.pid"\n'
-                "OPENRC_DOCKER\n"
+                "cat > /etc/systemd/system/docker.service <<'SYSTEMD_DOCKER'\\n"
+                "[Unit]\\n"
+                "Description=GitRun E2E Docker dependency placeholder\\n"
+                "[Service]\\n"
+                "Type=simple\\n"
+                "ExecStart=/bin/sleep infinity\\n"
+                "SYSTEMD_DOCKER\\n"
+                "systemctl daemon-reload"
+            )
+        elif self.manager == "openrc":
+            # Keep the OpenRC fixture aligned with the systemd dependency
+            # placeholder: no nested Docker daemon is needed for lifecycle
+            # supervision, package hooks, or uninstall coverage.
+            self.exec_root(
+                "cat > /etc/init.d/docker <<'OPENRC_DOCKER'\\n"
+                "#!/sbin/openrc-run\\n"
+                'description="GitRun E2E Docker dependency placeholder"\\n'
+                'command="/bin/sleep"\\n'
+                'command_args="2147483647"\\n'
+                'command_background="yes"\\n'
+                'pidfile="/run/docker-e2e.pid"\\n'
+                "OPENRC_DOCKER\\n"
                 "chmod 0755 /etc/init.d/docker "
                 "&& rc-update add docker default"
             )
@@ -452,6 +466,8 @@ class ServiceManagerCase:
             "for path in /run/gitrun-control "
             "/run/gitrun-control/manager.sock "
             "/etc/systemd/system/gitrun-control.service "
+            "/etc/systemd/system/gitrun.service "
+            "/etc/systemd/system/docker.service "
             "/etc/init.d/gitrun-control "
             "/etc/sv/gitrun-control "
             "/etc/sv/gitrun-control/run "
@@ -471,13 +487,16 @@ class ServiceManagerCase:
         )
         if self.manager == "systemd":
             manager = (
-                "printf '%s\\n' '[DIAG] systemd state'; "
-                "systemctl show gitrun-control.service "
-                "-p ActiveState -p SubState -p MainPID -p Result "
+                "printf '%s\\\\n' '[DIAG] systemd state'; "
+                "for unit in gitrun-control.service gitrun.service docker.service; do "
+                "printf '[DIAG] unit=%s\\\\n' \\"$unit\\"; "
+                "systemctl show \\"$unit\\" "
+                "-p LoadState -p ActiveState -p SubState -p MainPID -p Result "
                 "-p ExecMainCode -p ExecMainStatus -p FragmentPath "
                 "-p UnitFileState 2>&1; "
+                "done; "
                 "systemctl is-active gitrun-control.service 2>&1; "
-                "printf 'systemctl_is_active_exit=%s\\n' \"$?\""
+                "printf 'systemctl_is_active_exit=%s\\\\n' \\"$?\\""
             )
         elif self.manager == "openrc":
             manager = (

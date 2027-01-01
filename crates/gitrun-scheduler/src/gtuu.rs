@@ -511,6 +511,10 @@ fn load_pending_conversions(state_dir: &Path) -> Result<Vec<(PathBuf, String, St
         }
         pending.push((path, repo, name));
     }
+    // A visible intent may have been renamed into this directory immediately
+    // before a crash. Make its directory entry durable before callers use the
+    // marker to retire a runner.
+    fs::File::open(&directory)?.sync_all()?;
     Ok(pending)
 }
 

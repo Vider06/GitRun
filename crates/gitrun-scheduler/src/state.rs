@@ -311,7 +311,10 @@ fn validate_state(data: &StateFile) -> Result<(), StateError> {
             || name.chars().any(char::is_control)
             || !valid_repository_identity(&record.repository)
             || record.container_id.len() != 64
-            || !record.container_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !record
+                .container_id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
             || !(record.backend_id == "local" || record.backend_id.starts_with("vm:"))
             || record.image.trim().is_empty()
             || record.image.len() > 2048
@@ -319,9 +322,7 @@ fn validate_state(data: &StateFile) -> Result<(), StateError> {
             || record.job_labels.is_empty()
             || record.job_labels.len() > 128
             || record.job_labels.iter().any(|label| {
-                label.trim().is_empty()
-                    || label.len() > 256
-                    || label.chars().any(char::is_control)
+                label.trim().is_empty() || label.len() > 256 || label.chars().any(char::is_control)
             })
         {
             return Err(StateError::Invalid(
@@ -591,10 +592,7 @@ impl SchedulerState {
         self.data.orphan_recovery_records.get(name)
     }
 
-    pub fn orphan_recovery_records_for_repo(
-        &self,
-        repository: &str,
-    ) -> Vec<OrphanRecoveryRecord> {
+    pub fn orphan_recovery_records_for_repo(&self, repository: &str) -> Vec<OrphanRecoveryRecord> {
         self.data
             .orphan_recovery_records
             .values()

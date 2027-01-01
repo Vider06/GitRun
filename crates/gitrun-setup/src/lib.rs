@@ -5981,22 +5981,22 @@ mod service_status_tests {
         assert!(service_status_is_active(
             ServiceManager::Systemd,
             true,
-            b"active\\n"
+            b"active\n"
         ));
         assert!(!service_status_is_active(
             ServiceManager::Systemd,
             true,
-            b"inactive\\n"
+            b"inactive\n"
         ));
         assert!(!service_status_is_active(
             ServiceManager::Systemd,
             true,
-            b"failed\\n"
+            b"failed\n"
         ));
         assert!(!service_status_is_active(
             ServiceManager::Systemd,
             false,
-            b"active\\n"
+            b"active\n"
         ));
     }
 
@@ -6018,7 +6018,7 @@ mod service_status_tests {
             b"fail: /var/service/gitrun-control: unable to change to service directory"
         ));
         assert!(!runit_status_is_running(
-            b"down: /var/service/gitrun-control: 0s\\nrun: /var/service/gitrun-control/log: (pid 42) 5s"
+            b"down: /var/service/gitrun-control: 0s\nrun: /var/service/gitrun-control/log: (pid 42) 5s"
         ));
     }
 }

@@ -2064,8 +2064,19 @@ fn ensure_buildx() -> Result<(), SetupError> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn gitrun_service_environment_wrapper(_recovery_installed: bool) -> String {
-    resources::GITRUN_SERVICE.to_owned()
+fn gitrun_service_environment_wrapper(binary_path: &Path) -> Result<String, SetupError> {
+    let binary = binary_path.to_str().ok_or_else(|| {
+        SetupError::InvalidInstallBinary("system binary path is not valid UTF-8".into())
+    })?;
+    if binary != "/usr/local/bin/gitrun" && binary != "/usr/bin/gitrun" {
+        return Err(SetupError::InvalidInstallBinary(format!(
+            "unsupported system binary path: {binary}"
+        )));
+    }
+    Ok(resources::GITRUN_SERVICE.replace(
+        "GITRUN_SERVICE_BINARY=auto",
+        &format!("GITRUN_SERVICE_BINARY={binary}"),
+    ))
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2107,7 +2118,10 @@ fn ensure_runit_service_link(service: &str) -> Result<(), SetupError> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn install_gitrun_service_definitions(recovery_installed: bool) -> Result<(), SetupError> {
+fn install_gitrun_service_definitions(
+    recovery_installed: bool,
+    binary_path: &Path,
+) -> Result<(), SetupError> {
     let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
         SetupError::Command("no supported active service manager was detected".into())
     })?;
@@ -2135,7 +2149,7 @@ fn install_gitrun_service_definitions(recovery_installed: bool) -> Result<(), Se
             )?;
         }
         gitrun_platform::ServiceManager::OpenRc => {
-            let wrapper = gitrun_service_environment_wrapper(recovery_installed);
+            let wrapper = gitrun_service_environment_wrapper(binary_path)?;
             write_resource(
                 Path::new("/usr/libexec/gitrun/gitrun-service"),
                 &wrapper,
@@ -2158,7 +2172,7 @@ fn install_gitrun_service_definitions(recovery_installed: bool) -> Result<(), Se
             )?;
         }
         gitrun_platform::ServiceManager::Runit => {
-            let wrapper = gitrun_service_environment_wrapper(recovery_installed);
+            let wrapper = gitrun_service_environment_wrapper(binary_path)?;
             write_resource(
                 Path::new("/usr/libexec/gitrun/gitrun-service"),
                 &wrapper,
@@ -3050,6 +3064,10 @@ pub fn expected_native_service_resources(
         }
         gitrun_platform::ServiceManager::OpenRc => Ok(vec![
             (
+                PathBuf::from("/usr/libexec/gitrun/gitrun-service"),
+                gitrun_service_environment_wrapper(binary_path)?,
+            ),
+            (
                 PathBuf::from("/etc/init.d/gitrun"),
                 resources::OPENRC_GITRUN.into(),
             ),
@@ -3063,6 +3081,10 @@ pub fn expected_native_service_resources(
             ),
         ]),
         gitrun_platform::ServiceManager::Runit => Ok(vec![
+            (
+                PathBuf::from("/usr/libexec/gitrun/gitrun-service"),
+                gitrun_service_environment_wrapper(binary_path)?,
+            ),
             (
                 PathBuf::from("/etc/sv/gitrun/run"),
                 resources::RUNIT_GITRUN_RUN.into(),
@@ -3190,7 +3212,7 @@ pub fn ensure_control_manager_service_with_binary(
             // this repair command runs. Once the marker exists, an absent
             // activation link is an intentional administrator choice.
             let recovery_installed = Path::new("/usr/local/bin/gitrun-recovery").is_file();
-            install_gitrun_service_definitions(recovery_installed).map_err(|error| {
+            install_gitrun_service_definitions(recovery_installed, binary_path).map_err(|error| {
                 SetupError::Command(format!(
                     "install {} service definitions: {error}",
                     manager.as_str()
@@ -5553,6 +5575,15 @@ mod tests {
             .find("stop_gitrun_services()")
             .expect("service teardown call");
         assert!(preflight < teardown);
+    }
+
+    #[test]
+    fn non_systemd_service_wrapper_uses_the_validated_binary_path() {
+        let local = gitrun_service_environment_wrapper(Path::new("/usr/local/bin/gitrun")).unwrap();
+        assert!(local.contains("GITRUN_SERVICE_BINARY=/usr/local/bin/gitrun"));
+        let package = gitrun_service_environment_wrapper(Path::new("/usr/bin/gitrun")).unwrap();
+        assert!(package.contains("GITRUN_SERVICE_BINARY=/usr/bin/gitrun"));
+        assert!(gitrun_service_environment_wrapper(Path::new("/tmp/gitrun")).is_err());
     }
 
     #[test]

@@ -3503,7 +3503,9 @@ fn wait_for_control_manager_ipc() -> Result<(), SetupError> {
                 .then(|| fields.nth(1).and_then(|value| value.parse::<u32>().ok()))
                 .flatten()
         })
-        .ok_or_else(|| SetupError::Command("Control Manager group is unavailable or has an invalid GID".into()))?;
+        .ok_or_else(|| {
+            SetupError::Command("Control Manager group is unavailable or has an invalid GID".into())
+        })?;
 
     let socket = Path::new("/run/gitrun-control/manager.sock");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);

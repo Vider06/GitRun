@@ -1293,9 +1293,16 @@ fn remove_path_if_present(path: &Path) -> Result<(), SetupError> {
 /// supplied by the caller so no secret is copied into a temporary privileged
 /// request beyond the existing setup flow.
 #[cfg(not(any(kani, verus)))]
-fn settings_group_is_supported(mode: u32, gid: u32, desktop_gid: Option<u32>) -> bool {
+fn settings_group_is_supported(
+    mode: u32,
+    gid: u32,
+    desktop_gid: Option<u32>,
+    owner_matches_desktop: bool,
+) -> bool {
     (mode == 0o600
-        && (gid == 0 || desktop_gid.is_some_and(|expected| expected != 0 && gid == expected)))
+        && (owner_matches_desktop
+            || gid == 0
+            || desktop_gid.is_some_and(|expected| expected != 0 && gid == expected)))
         || (mode == 0o640 && desktop_gid.is_some_and(|expected| expected != 0 && gid == expected))
 }
 
@@ -1380,20 +1387,26 @@ fn preflight_reinstall_path(
         )));
     }
     let uid = metadata.uid();
-    if settings_file {
-        let desktop_gid = owner_uid.map(primary_gid_for_uid).transpose()?;
-        if !settings_group_is_supported(mode, metadata.gid(), desktop_gid) {
-            return Err(SetupError::Command(format!(
-                "reinstall refused before teardown: {label} {} has an unsupported owner/group/mode combination",
-                path.display()
-            )));
-        }
-    }
     if uid != 0 && owner_uid != Some(uid) {
         return Err(SetupError::Command(format!(
             "reinstall refused before teardown: {label} {} is owned by UID {uid}, but the trusted legacy desktop UID is unavailable or does not match; rerun through the installer with the correct desktop owner identity",
             path.display()
         )));
+    }
+    if settings_file {
+        let desktop_gid = owner_uid.map(primary_gid_for_uid).transpose()?;
+        let owner_matches_desktop = uid != 0 && owner_uid == Some(uid);
+        if !settings_group_is_supported(
+            mode,
+            metadata.gid(),
+            desktop_gid,
+            owner_matches_desktop,
+        ) {
+            return Err(SetupError::Command(format!(
+                "reinstall refused before teardown: {label} {} has an unsupported owner/group/mode combination",
+                path.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -5581,12 +5594,14 @@ mod tests {
 
     #[test]
     fn reinstall_settings_group_modes_are_strict_and_support_desktop_private_groups() {
-        assert!(settings_group_is_supported(0o600, 0, None));
-        assert!(settings_group_is_supported(0o600, 0, Some(1000)));
-        assert!(settings_group_is_supported(0o640, 1000, Some(1000)));
-        assert!(!settings_group_is_supported(0o640, 1000, None));
-        assert!(!settings_group_is_supported(0o640, 0, Some(1000)));
-        assert!(settings_group_is_supported(0o600, 1000, Some(1000)));
+        assert!(settings_group_is_supported(0o600, 0, None, false));
+        assert!(settings_group_is_supported(0o600, 0, Some(1000), false));
+        assert!(settings_group_is_supported(0o600, 4242, Some(1000), true));
+        assert!(!settings_group_is_supported(0o600, 4242, Some(1000), false));
+        assert!(settings_group_is_supported(0o640, 1000, Some(1000), false));
+        assert!(!settings_group_is_supported(0o640, 1000, None, true));
+        assert!(!settings_group_is_supported(0o640, 0, Some(1000), true));
+        assert!(settings_group_is_supported(0o600, 1000, Some(1000), false));
     }
 
     #[test]

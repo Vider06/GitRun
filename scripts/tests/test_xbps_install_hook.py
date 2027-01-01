@@ -81,15 +81,15 @@ class XbpsInstallHookTests(unittest.TestCase):
         self.assertEqual(
             commands,
             [
-                "status /var/service/gitrun-control",
-                "-w 15 down /var/service/gitrun-control",
-                "-w 30 up /var/service/gitrun-control",
-                "status /var/service/gitrun",
-                "-w 15 down /var/service/gitrun",
-                "-w 30 up /var/service/gitrun",
-                "status /var/service/gitrun-gsr",
-                "-w 15 down /var/service/gitrun-gsr",
-                "-w 30 up /var/service/gitrun-gsr",
+                f"status {self.service_root}/gitrun-control",
+                f"-w 15 down {self.service_root}/gitrun-control",
+                f"-w 30 up {self.service_root}/gitrun-control",
+                f"status {self.service_root}/gitrun",
+                f"-w 15 down {self.service_root}/gitrun",
+                f"-w 30 up {self.service_root}/gitrun",
+                f"status {self.service_root}/gitrun-gsr",
+                f"-w 15 down {self.service_root}/gitrun-gsr",
+                f"-w 30 up {self.service_root}/gitrun-gsr",
             ],
         )
 

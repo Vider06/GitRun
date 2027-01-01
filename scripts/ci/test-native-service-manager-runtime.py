@@ -800,6 +800,14 @@ print("MAINTENANCE_LOCK_RELEASED")
     def disable_service(self) -> None:
         self.stop_service()
         if self.manager == "systemd":
+            # The Debian postinst hook restarts every active GitRun unit. Stop
+            # the complete service stack so a dependent scheduler/GSR unit
+            # cannot pull the Control Manager back up during a disabled upgrade.
+            self.exec_root(
+                "systemctl stop gitrun-control.service gitrun-gsr.service "
+                "gitrun.service",
+                check=False,
+            )
             self.exec_root("systemctl disable gitrun-control.service")
             result = self.exec_root(
                 "systemctl is-enabled gitrun-control.service",

@@ -1631,7 +1631,7 @@ fn reconcile_repo(
                         });
                     prior.and_then(|container| {
                         if container.backend_id != "local"
-                            || !matches!(container.host, docker::DockerHost::Local)
+                            || !matches!(&container.host, docker::DockerHost::Local)
                         {
                             return Err(
                                 "adaptive recovery fallback is restricted to the saved local backend; refusing to apply local host capacity to a remote runner".into(),
@@ -1867,15 +1867,19 @@ impl AdaptiveResourceBudgetState {
     fn allocate_recovery(&mut self, config: &Config) -> Result<RunnerResourceAllocation, String> {
         const MIN_CPU_CORES: f64 = 0.25;
         const MIN_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
-        let budget = self.budget.as_mut().ok_or_else(|| {
-            format!(
-                "host capacity unavailable{}",
-                self.unavailable_reason
-                    .as_deref()
-                    .map(|error| format!(": {error}"))
-                    .unwrap_or_default()
-            )
-        })?;
+        let unavailable_reason = self.unavailable_reason.clone();
+        let budget = match self.budget.as_mut() {
+            Some(budget) => budget,
+            None => {
+                return Err(format!(
+                    "host capacity unavailable{}",
+                    unavailable_reason
+                        .as_deref()
+                        .map(|error| format!(": {error}"))
+                        .unwrap_or_default()
+                ));
+            }
+        };
         let operator_cpu_cap = config
             .container_cpus
             .parse::<f64>()
@@ -2162,7 +2166,7 @@ fn ensure_adaptive_resource_backend_is_local(
 #[cfg(not(any(kani, verus)))]
 fn adaptive_resource_identity(
     action: &Action,
-    inventory: &[docker::ManagedContainer],
+    _inventory: &[docker::ManagedContainer],
 ) -> Option<(String, Vec<String>)> {
     match action {
         Action::CreateRunner {
@@ -2214,9 +2218,6 @@ fn execute(
     } = *context;
     match action {
         Action::RemoveExited { name } => {
-            #[cfg(target_os = "linux")]
-            let _dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
-                .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
             let container = expected_container(inventory, name)?;
             let expected_id = container.id.as_str();
@@ -2236,6 +2237,11 @@ fn execute(
             if let Err(error) = gitrun_gsr::events::emit(&events_path, &event) {
                 eprintln!("gitrun-autoscaler: failed to emit runner quarantine event: {error}");
             }
+            #[cfg(target_os = "linux")]
+            let _dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                .map_err(std::io::Error::other)?;
+            ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
+            ensure_current_container_identity(backend, name, expected_id)?;
             deregister_and_remove(backend, client, repo, name, expected_id)?;
         }
         Action::CreateRunner {
@@ -2313,9 +2319,6 @@ fn execute(
             return Ok(Some((workload_id.clone(), *target_epoch)));
         }
         Action::RecreateOrphaned { name, permanent } => {
-            #[cfg(target_os = "linux")]
-            let _dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
-                .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
             let container = expected_container(inventory, name)?;
             let expected_id = container.id.as_str();
@@ -2419,7 +2422,18 @@ fn execute(
             let prewarm_target_epoch = prior.and_then(|container| container.prewarm_target_epoch);
             let prewarm_hold_until_epoch =
                 prior.and_then(|container| container.prewarm_hold_until_epoch);
+            // Commit the retirement decision under the same guard used by
+            // GitDockRun CONNECT. A concurrent binding either wins before this
+            // check (and defers recovery) or observes the removed container
+            // identity after the guard is released.
+            #[cfg(target_os = "linux")]
+            let dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                .map_err(std::io::Error::other)?;
+            ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
+            ensure_current_container_identity(backend, name, expected_id)?;
             deregister_and_remove(backend, client, repo, name, expected_id)?;
+            #[cfg(target_os = "linux")]
+            drop(dock_lifecycle_guard);
             // Preserve the validated workload family/profile on recovery,
             // rather than silently turning a routed runner into a generic one.
             if !create_runner(
@@ -5037,6 +5051,46 @@ mod resource_pressure_reconciliation_tests {
             state.unavailable_reason.as_deref(),
             Some("replacement failed")
         );
+    }
+
+    #[test]
+    fn adaptive_recovery_uses_bounded_operator_limits_without_kitty_estimates() {
+        let mut state = AdaptiveResourceBudgetState {
+            enabled: true,
+            budget: Some(AdaptiveResourceBudget {
+                capacity_cpu_cores: 4.0,
+                capacity_memory_bytes: 4 * 1024 * 1024 * 1024,
+                reserved_cpu_cores: 0.0,
+                reserved_memory_bytes: 0,
+                allocated_cpu_cores: 0.0,
+                allocated_memory_bytes: 0,
+                reservations_by_name: std::collections::HashMap::new(),
+            }),
+            unavailable_reason: None,
+        };
+        let mut config = Config::default();
+        config.container_cpus = "2".into();
+        config.container_memory = "2g".into();
+
+        let allocation = state.allocate_recovery(&config).unwrap();
+        assert_eq!(allocation.cpus, "2");
+        assert_eq!(
+            allocation.memory,
+            docker::parse_docker_bytes("2g").unwrap().to_string()
+        );
+        assert_eq!(allocation.workload_id, "recovery");
+        assert!(!allocation.learned);
+        assert!(state.budget.as_ref().unwrap().available_cpu_cores() < 2.001);
+    }
+
+    #[test]
+    fn adaptive_recovery_fails_closed_when_host_capacity_is_unavailable() {
+        let mut state = AdaptiveResourceBudgetState {
+            enabled: true,
+            budget: None,
+            unavailable_reason: Some("capacity probe failed".into()),
+        };
+        assert!(state.allocate_recovery(&Config::default()).is_err());
     }
 
     #[test]

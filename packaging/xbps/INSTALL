@@ -6,6 +6,36 @@ set -eu
 action="${1:-}"
 update="${4:-no}"
 case "$action" in
+pre)
+  if [ "$update" = "yes" ]; then
+    state_dir=/var/lib/gitrun
+    if [ -d "$state_dir" ] && [ ! -L "$state_dir" ]; then
+      if [ "$(stat -c %u "$state_dir")" != "0" ]; then
+        echo "gitrun XBPS: refusing an untrusted state directory before upgrade" >&2
+        exit 1
+      fi
+      mode="$(stat -c %a "$state_dir")"
+      if [ $((0$mode & 022)) -ne 0 ]; then
+        echo "gitrun XBPS: refusing a writable state directory before upgrade" >&2
+        exit 1
+      fi
+      marker="$state_dir/control-manager-pre-upgrade-v1"
+      if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
+        if [ -f /etc/sv/gitrun-control/run ]; then
+          state=disabled
+          [ ! -L /var/service/gitrun-control ] || state=enabled
+        else
+          state=legacy
+        fi
+        umask 077
+        temporary="$state_dir/.control-manager-pre-upgrade.$"
+        ( set -C; printf '%s\n' "$state" > "$temporary" )
+        chmod 600 "$temporary"
+        mv -f "$temporary" "$marker"
+      fi
+    fi
+  fi
+  ;;
 post)
   if [ "$update" = "yes" ] && command -v sv >/dev/null 2>&1; then
     for service in gitrun-control gitrun gitrun-gsr; do

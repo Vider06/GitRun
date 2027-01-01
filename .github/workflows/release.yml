@@ -735,6 +735,7 @@ jobs:
           # APK lifecycle scripts use nFPM's dedicated top-level APK section.
           apk:
             scripts:
+              preupgrade: packaging/apk-pre-upgrade
               postupgrade: packaging/apk-post-upgrade
           overrides:
             deb:

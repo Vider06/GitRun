@@ -18,7 +18,7 @@ SPEC.loader.exec_module(PACKAGING)
 
 class NfpmFileModeTests(unittest.TestCase):
     def test_apk_maintainer_scripts_resolve_to_existing_absolute_paths(self) -> None:
-        for name in ("apk-pre-remove", "apk-post-upgrade"):
+        for name in ("apk-pre-remove", "apk-pre-upgrade", "apk-post-upgrade"):
             path = Path(PACKAGING.packaging_script(name))
             self.assertTrue(path.is_absolute())
             self.assertTrue(path.is_file())

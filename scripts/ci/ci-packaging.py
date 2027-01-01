@@ -308,7 +308,12 @@ def server_build():
         + init_contents,
         "depends": [base_dep],
         "scripts": {"preremove": packaging_script("apk-pre-remove")},
-        "apk": {"scripts": {"postupgrade": packaging_script("apk-post-upgrade")}},
+        "apk": {
+            "scripts": {
+                "preupgrade": packaging_script("apk-pre-upgrade"),
+                "postupgrade": packaging_script("apk-post-upgrade"),
+            }
+        },
         "overrides": {
             "deb": {
                 "depends": ["libc6", "pkexec"],

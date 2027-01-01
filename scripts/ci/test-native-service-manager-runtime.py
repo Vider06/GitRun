@@ -285,11 +285,11 @@ class ServiceManagerCase:
             self.exec_root(
                 "cat > /etc/init.d/docker <<'OPENRC_DOCKER'\n"
                 "#!/sbin/openrc-run\n"
-                "description=\"GitRun E2E Docker dependency placeholder\"\n"
-                "command=\"/bin/sleep\"\n"
-                "command_args=\"2147483647\"\n"
-                "command_background=\"yes\"\n"
-                "pidfile=\"/run/docker-e2e.pid\"\n"
+                'description="GitRun E2E Docker dependency placeholder"\n'
+                'command="/bin/sleep"\n'
+                'command_args="2147483647"\n'
+                'command_background="yes"\n'
+                'pidfile="/run/docker-e2e.pid"\n'
                 "OPENRC_DOCKER\n"
                 "chmod 0755 /etc/init.d/docker "
                 "&& rc-update add docker default"

@@ -1649,7 +1649,7 @@ fn reconcile_repo(
             let has_matching_recovery = state
                 .orphan_recovery_records_for_repo(repo)
                 .iter()
-                .any(|record| record.permanent == *permanent && record.job_labels == *job_labels);
+                .any(|record| record.permanent == *permanent && record.job_labels.as_slice() == job_labels.as_slice());
             if has_matching_recovery {
                 eprintln!(
                     "gitrun-autoscaler: deferring generic runner creation for {repo}; a durable specialized recovery record owns this replacement"

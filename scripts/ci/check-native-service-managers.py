@@ -101,7 +101,8 @@ REQUIRED = {
         "control-manager-pre-upgrade-v1",
         'status="$(sv status "$path" 2>&1 || true)"',
         '"run: "*)',
-        "sv restart",
+        "sv -w 15 down",
+        "sv -w 30 up",
     ),
     "packaging/xbps/REMOVE": (
         '"${1:-}"',

@@ -62,7 +62,8 @@ def build_server_package(args: argparse.Namespace) -> Path:
     install_hook_text = install_hook.read_text(encoding="utf-8")
     remove_hook_text = remove_hook.read_text(encoding="utf-8")
     if (
-        "sv restart" not in install_hook_text
+        "sv -w 15 down" not in install_hook_text
+        or "sv -w 30 up" not in install_hook_text
         or "gitrun-control" not in install_hook_text
     ):
         raise RuntimeError(
@@ -178,7 +179,11 @@ def build_server_package(args: argparse.Namespace) -> Path:
         cwd=repository,
         env=environment,
     )
-    if "sv restart" not in install_script or "gitrun-control" not in install_script:
+    if (
+        "sv -w 15 down" not in install_script
+        or "sv -w 30 up" not in install_script
+        or "gitrun-control" not in install_script
+    ):
         raise RuntimeError(
             f"XBPS archive {archive.name} has no INSTALL metadata that restarts the Control Manager and runit services"
         )

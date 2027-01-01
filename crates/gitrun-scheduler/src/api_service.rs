@@ -6692,7 +6692,7 @@ mod package_operation_dispatch_tests {
             );
         }
 
-        for package in ["ImageMagick", "NetworkManager", "SDL2-devel"] {
+        for package in ["ImageMagick", "NetworkManager", "SDL2-devel", "lm_sensors"] {
             let mut valid = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
             valid.arguments.insert("package".into(), package.into());
             assert!(

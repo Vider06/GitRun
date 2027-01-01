@@ -3184,7 +3184,20 @@ pub fn ensure_control_manager_service_with_binary(
         gitrun_platform::ServiceManager::OpenRc | gitrun_platform::ServiceManager::Runit => {
             // Reinstall definitions without changing the administrator's
             // enabled/disabled or active/inactive choices. The first-install
-            // bootstrap path is responsible for enabling services.
+            // bootstrap path is responsible for enabling services. Capture
+            // whether the Control Manager definition existed before replacing
+            // it: an absent activation link alone cannot distinguish a legacy
+            // installation that needs migration from an intentionally disabled
+            // Control Manager.
+            let control_manager_definition_preexisting = match manager {
+                gitrun_platform::ServiceManager::OpenRc => {
+                    Path::new("/etc/init.d/gitrun-control").is_file()
+                }
+                gitrun_platform::ServiceManager::Runit => {
+                    Path::new("/etc/sv/gitrun-control/run").is_file()
+                }
+                gitrun_platform::ServiceManager::Systemd => true,
+            };
             let recovery_installed = Path::new("/usr/local/bin/gitrun-recovery").is_file();
             install_gitrun_service_definitions(recovery_installed).map_err(|error| {
                 SetupError::Command(format!(
@@ -3210,6 +3223,7 @@ pub fn ensure_control_manager_service_with_binary(
                     &program,
                     gitrun_platform::ManagedService::Scheduler,
                 )
+                && !control_manager_definition_preexisting
                 && !control_manager_activation_link_exists(manager)
             {
                 start_gitrun_service(manager, &program, "gitrun-control", false)?;

@@ -316,7 +316,7 @@ def check_native_init_package_resources(errors: list[str]) -> None:
         "packaging/apk-pre-upgrade": ("control-manager-pre-upgrade-v1", "legacy", "enabled", "disabled"),
         "packaging/apk-post-upgrade": ("rc-service", "restart"),
         "packaging/xbps/INSTALL": ('${1:-}', "sv restart", '${4:-no}', "control-manager-pre-upgrade-v1"),
-        "packaging/xbps/REMOVE": ('${1:-}', "sv down", '${4:-}'),
+        "packaging/xbps/REMOVE": ('${1:-}', "sv down", '${4:-no}'),
         "packaging/gitrun-migration-prerm": (
             "in-favour",
             "gitrun-server",

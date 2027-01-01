@@ -195,6 +195,10 @@ struct MountRecord {
     source_inode: Option<u64>,
     #[serde(default)]
     kernel_mount_id: Option<u32>,
+    // Stable container-namespace path used if the mount is relocated before
+    // unmount and the worker crashes before cleanup completes.
+    #[serde(default)]
+    staging_path: Option<String>,
     #[serde(default)]
     state: String,
     created_at: u64,
@@ -2340,6 +2344,7 @@ impl ApiExecutionBackend {
             kernel_mount_id: None,
             state: "preparing".into(),
             created_at: now(),
+            staging_path: None,
         };
         registry.mounts.push(record.clone());
         // Persist intent before the privileged side effect. "preparing" means
@@ -2489,6 +2494,10 @@ impl ApiExecutionBackend {
         }
 
         record.kernel_mount_id = Some(mount_info.id);
+        record.staging_path = Some(format!(
+            "/run/gitrun/.gitrun-unmount-{}",
+            mount_info.id
+        ));
         record.state = if read_only {
             "read-only-pending"
         } else {
@@ -2597,6 +2606,10 @@ impl ApiExecutionBackend {
             }
         };
         record.kernel_mount_id = Some(verified_mount.id);
+        record.staging_path = Some(format!(
+            "/run/gitrun/.gitrun-unmount-{}",
+            verified_mount.id
+        ));
         record.state = "mounted".into();
         registry.mounts.retain(|item| item.id != mount_id);
         registry.mounts.push(record);
@@ -3785,9 +3798,8 @@ fn execute_mount_namespace(
                         }
 
                         let staging_name = match CString::new(format!(
-                            ".gitrun-unmount-{}-{}",
-                            expected_mount_id,
-                            libc::getpid()
+                            ".gitrun-unmount-{}",
+                            expected_mount_id
                         )) {
                             Ok(name) => name,
                             Err(_) => {
@@ -4219,7 +4231,12 @@ fn cleanup_mount_lease_in_namespace(pid: i32, record: &MountRecord) -> Result<()
     // itself. Validate the target and the mounted source identity before ever
     // unmounting an ID loaded from disk. This prevents a stale/corrupt record
     // from being used to unmount a different mount in the same container.
-    if mount.target != record.target || !mount_target_is_allowed(&mount.target) {
+    let expected_staging = format!("/run/gitrun/.gitrun-unmount-{expected_mount_id}");
+    let staging_matches = record.staging_path.as_deref() == Some(expected_staging.as_str())
+        && mount.target == expected_staging;
+    if (mount.target != record.target && !staging_matches)
+        || !mount_target_is_allowed(&record.target)
+    {
         return Err(format!(
             "mount lease {} kernel ID {expected_mount_id} resolves to unexpected target {}; preserving lease",
             record.id, mount.target
@@ -4232,9 +4249,9 @@ fn cleanup_mount_lease_in_namespace(pid: i32, record: &MountRecord) -> Result<()
             record.id
         ));
     };
-    let mounted_path = PathBuf::from(format!("/proc/{pid}/root{}", record.target));
+    let mounted_path = PathBuf::from(format!("/proc/{pid}/root{}", mount.target));
     let metadata = fs::metadata(&mounted_path)
-        .map_err(|error| format!("inspect recorded mount target {}: {error}", record.target))?;
+        .map_err(|error| format!("inspect recorded mount target {}: {error}", mount.target))?;
     if metadata.dev() != source_device || metadata.ino() != source_inode {
         return Err(format!(
             "mount lease {} source identity at {} does not match; preserving lease",
@@ -4718,6 +4735,7 @@ mod mount_runtime_tests {
             kernel_mount_id: Some(10),
             state: "mounted".into(),
             created_at: now(),
+            staging_path: None,
         };
 
         for (name, mounts, expected) in [
@@ -4766,6 +4784,7 @@ mod mount_runtime_tests {
             kernel_mount_id: Some(10),
             state: "mounted".into(),
             created_at: now(),
+            staging_path: None,
         };
 
         for (name, mounts, expected) in [
@@ -4812,6 +4831,7 @@ mod mount_runtime_tests {
             kernel_mount_id: Some(10),
             state: "mounted".into(),
             created_at: now(),
+            staging_path: None,
         };
         let owned_a = record("owned-a", "owner/repo", 42, "build", "runner-a");
         let owned_b = record("owned-b", "owner/repo", 42, "build", "runner-a");
@@ -5482,6 +5502,7 @@ mod mount_runtime_tests {
             kernel_mount_id: Some(disconnect_mount.id),
             state: "mounted".into(),
             created_at: now(),
+            staging_path: None,
         };
         let mut disconnect_registry = MountRegistry::default();
         disconnect_registry.mounts.push(disconnect_record);
@@ -5536,6 +5557,7 @@ mod mount_runtime_tests {
             kernel_mount_id: None,
             state: "preparing".into(),
             created_at: now(),
+            staging_path: None,
         };
         cleanup_mount_lease_in_namespace(pid, &interrupted_lease)
             .expect("clean intent-only lease without a mount");
@@ -6048,6 +6070,7 @@ mod dock_melt_mount_isolation_tests {
             kernel_mount_id: Some(3),
             state: "mounted".into(),
             created_at: 1,
+            staging_path: None,
         }
     }
 

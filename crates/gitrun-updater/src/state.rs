@@ -1203,3 +1203,32 @@ fn main() {}
 
 #[cfg(verus)]
 fn main() {}
+#[cfg(test)]
+mod service_status_tests {
+    use super::service_status_is_active;
+    use gitrun_platform::ServiceManager;
+
+    #[test]
+    fn native_service_status_requires_explicit_active_state() {
+        assert!(service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"active\\n",
+        ));
+        assert!(!service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"inactive\\n",
+        ));
+        assert!(!service_status_is_active(
+            ServiceManager::OpenRc,
+            true,
+            b" * status: stopped\\n",
+        ));
+        assert!(service_status_is_active(
+            ServiceManager::OpenRc,
+            true,
+            b" * status: started\\n",
+        ));
+    }
+}

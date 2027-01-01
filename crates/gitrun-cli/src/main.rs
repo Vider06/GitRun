@@ -7073,11 +7073,37 @@ mod doctor_service_status_tests {
     }
 
     #[test]
-    fn systemd_and_openrc_keep_their_success_status_semantics() {
-        for manager in [ServiceManager::Systemd, ServiceManager::OpenRc] {
-            assert!(doctor_service_status_is_active(manager, true, b""));
-            assert!(!doctor_service_status_is_active(manager, false, b""));
-        }
+    fn systemd_and_openrc_require_explicit_active_status_output() {
+        assert!(doctor_service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"active\\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"inactive\\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::Systemd,
+            false,
+            b"active\\n",
+        ));
+        assert!(doctor_service_status_is_active(
+            ServiceManager::OpenRc,
+            true,
+            b" * status: started\\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::OpenRc,
+            true,
+            b" * status: stopped\\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::OpenRc,
+            false,
+            b" * status: started\\n",
+        ));
     }
 
     #[test]

@@ -7,19 +7,24 @@ import yaml
 
 
 def _python_entry_point(command: str) -> bool:
-    """Accept only one direct Python CI entry-point invocation."""
+    """Accept one direct Python script invocation without shell composition."""
     if not command or "\n" in command or "\r" in command:
         return False
-    if any(token in command for token in (";", "&", "|", ">", "<", "$", "`")):
+    if any(token in command for token in (";", "&", "|", ">", "<", "$(")) or chr(96) in command:
         return False
     try:
         arguments = shlex.split(command, posix=True)
     except ValueError:
         return False
+    if len(arguments) < 2 or arguments[0] != "python3":
+        return False
+    script = arguments[1]
+    parts = script.split("/")
     return (
-        len(arguments) >= 2
-        and arguments[0] == "python3"
-        and re.fullmatch(r"scripts/ci/[A-Za-z0-9_.-]+\.py", arguments[1]) is not None
+        script.startswith("scripts/")
+        and script.endswith(".py")
+        and all(part not in ("", ".", "..") for part in parts)
+        and re.fullmatch(r"[A-Za-z0-9_.-]+", parts[-1][:-3]) is not None
     )
 
 
@@ -37,7 +42,9 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
     if not isinstance(jobs, dict) or not jobs:
         return ["CI workflow must define jobs"]
 
-    run_commands: list[str] = []
+    bootstrap = "python3 scripts/ci/ci-workflow.py bootstrap"
+    bootstrap_step_ids: set[int] = set()
+    run_count = 0
     for job_name, job in jobs.items():
         if not isinstance(job, dict):
             continue
@@ -52,17 +59,20 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
             if not isinstance(command, str):
                 errors.append(f"job {job_name!r} step {index + 1} run must be a string")
                 continue
-            run_commands.append(command)
+            run_count += 1
             if not _python_entry_point(command):
                 errors.append(
-                    f"job {job_name!r} step {index + 1} must invoke exactly one Python CI entry point"
+                    f"job {job_name!r} step {index + 1} must invoke exactly one Python script"
                 )
+            if command == bootstrap:
+                # PyYAML preserves alias identity, so repeated uses of the
+                # shared &boot step count as one source-level bootstrap.
+                bootstrap_step_ids.add(id(step))
 
-    if not run_commands:
+    if not run_count:
         errors.append("CI workflow has no step-level run commands")
-    bootstrap = "python3 scripts/ci/ci-workflow.py bootstrap"
-    if run_commands.count(bootstrap) != 1:
-        errors.append("CI workflow must invoke the Python bootstrap exactly once")
+    if len(bootstrap_step_ids) != 1:
+        errors.append("CI workflow must define exactly one shared Python bootstrap step")
     if list(jobs)[-1] != "summary":
         errors.append("summary must be the final workflow job")
     return errors

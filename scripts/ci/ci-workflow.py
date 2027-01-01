@@ -3990,6 +3990,7 @@ def python_quality_setup():
             "install",
             "--disable-pip-version-check",
             "ruff==0.17.3",
+            "pyyaml==6.0.2",
         ],
     ):
         raise SystemExit(1)

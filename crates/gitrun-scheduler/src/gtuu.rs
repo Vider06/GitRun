@@ -1201,6 +1201,11 @@ fn update_one(
             client.delete_runner(repo, runner.id)?;
         }
         docker::remove_container(expected_container_id)?;
+        // The binding decision and old-container retirement are now complete.
+        // Do not hold the lifecycle lock while Docker creates the replacement
+        // or while GitHub registration becomes visible.
+        #[cfg(target_os = "linux")]
+        drop(_dock_lifecycle_guard);
 
         if !create_single_use_runner(
             client,

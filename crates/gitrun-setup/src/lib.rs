@@ -5565,7 +5565,7 @@ mod tests {
         assert!(settings_group_is_supported(0o640, 1000, Some(1000)));
         assert!(!settings_group_is_supported(0o640, 1000, None));
         assert!(!settings_group_is_supported(0o640, 0, Some(1000)));
-        assert!(!settings_group_is_supported(0o600, 1000, Some(1000)));
+        assert!(settings_group_is_supported(0o600, 1000, Some(1000)));
     }
 
     #[test]

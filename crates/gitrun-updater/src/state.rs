@@ -892,9 +892,7 @@ const CONTROL_MANAGER_MAX_MESSAGE: usize = 1024 * 1024;
 /// read-only IPC request. This is used by setup readiness checks; it avoids
 /// treating a stale socket pathname or a merely accepting listener as ready.
 #[cfg(not(any(kani, verus)))]
-pub fn verify_control_manager_ipc(
-    read_timeout: std::time::Duration,
-) -> Result<(), String> {
+pub fn verify_control_manager_ipc(read_timeout: std::time::Duration) -> Result<(), String> {
     control_manager_request_with_timeout(
         "read",
         "updater_settings",

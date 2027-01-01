@@ -323,18 +323,52 @@ pub fn service_is_installed(manager: ServiceManager, service: ManagedService) ->
             .openrc_service_paths()
             .iter()
             .any(|path| trusted_service_definition(Path::new(path), true)),
-        ServiceManager::Runit => {
-            let definition = Path::new(service.runit_service_paths()[0]);
-            let link = Path::new(service.runit_service_path());
-            let definition_is_trusted = trusted_service_definition(definition, true);
-            let link_is_supervised = fs::symlink_metadata(link).is_ok_and(|metadata| {
-                metadata.file_type().is_symlink()
-                    && fs::canonicalize(link).ok()
-                        == definition
-                            .parent()
-                            .and_then(|path| fs::canonicalize(path).ok())
-            });
-            definition_is_trusted && link_is_supervised
+        ServiceManager::Runit => trusted_service_definition(
+            Path::new(service.runit_service_paths()[0]),
+            true,
+        ),
+    }
+}
+
+/// Whether an installed service is actually attached to its native supervisor.
+/// A missing runit link is a valid unsupervised state; a malformed or redirected
+/// link is an error and must never be mistaken for an intentional disablement.
+#[cfg(not(any(kani, verus)))]
+pub fn service_is_supervised(
+    manager: ServiceManager,
+    service: ManagedService,
+) -> Result<bool, String> {
+    if !service_is_installed(manager, service) {
+        return Ok(false);
+    }
+    if manager != ServiceManager::Runit {
+        return Ok(true);
+    }
+    let definition = Path::new(service.runit_service_paths()[0]);
+    let link = Path::new(service.runit_service_path());
+    match fs::symlink_metadata(link) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("inspect runit supervision link {}: {error}", link.display())),
+        Ok(metadata) if !metadata.file_type().is_symlink() => Err(format!(
+            "runit supervision path {} is not a symlink",
+            link.display()
+        )),
+        Ok(_) => {
+            let actual = fs::canonicalize(link)
+                .map_err(|error| format!("resolve runit supervision link {}: {error}", link.display()))?;
+            let expected = definition
+                .parent()
+                .ok_or_else(|| "runit service definition has no parent directory".to_owned())?;
+            let expected = fs::canonicalize(expected)
+                .map_err(|error| format!("resolve runit service definition: {error}"))?;
+            if actual == expected {
+                Ok(true)
+            } else {
+                Err(format!(
+                    "runit supervision link {} resolves to an unexpected service definition",
+                    link.display()
+                ))
+            }
         }
     }
 }

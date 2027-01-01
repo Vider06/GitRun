@@ -570,7 +570,9 @@ mod tests {
 
         let actions = plan(&input);
         assert!(
-            !actions.iter().any(|action| matches!(action, Action::CreateRunner { .. })),
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
             "a pending orphan successor reserves the only available slot"
         );
     }
@@ -587,7 +589,10 @@ mod tests {
         assert!(
             !actions.iter().any(|action| matches!(
                 action,
-                Action::CreateRunner { permanent: true, .. }
+                Action::CreateRunner {
+                    permanent: true,
+                    ..
+                }
             )),
             "a pending permanent successor already reserves the warm-pool slot"
         );

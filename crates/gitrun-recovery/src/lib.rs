@@ -469,7 +469,7 @@ fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
 }
 
 #[cfg(not(any(kani, verus)))]
- -> Option<PathBuf> {
+fn find_trusted_pkexec() -> Option<PathBuf> {
     let path = PathBuf::from("/usr/bin/pkexec");
     is_trusted_root_executable(&path)
         .then(|| fs::canonicalize(path).ok())

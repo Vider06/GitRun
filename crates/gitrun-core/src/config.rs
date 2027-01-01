@@ -81,7 +81,7 @@ pub struct Config {
     /// Critical filesystem utilization percentage at which new runner creation pauses.
     pub resource_pressure_disk_percent: u8,
     /// Size of the runner's home directory (registration state, diagnostics,
-    /// job checkouts), enforced by the selected backend (tmpfs or XFS).
+    /// job checkouts), enforced by the selected backend (tmpfs or quota storage).
     /// Needs headroom for a real checkout + build, not just scratch space.
     pub runner_home_size: String,
     /// Runner-home backend: bounded `tmpfs` or a quota-backed backend retained
@@ -686,11 +686,10 @@ impl Config {
                 self.shared_cache_volume
             )));
         }
-        let valid_runner_home_size = if matches!(self.runner_home_backend.as_str(), "xfs" | "btrfs")
-        {
-            is_valid_quota_size(&self.runner_home_size)
-        } else {
-            is_positive_docker_size(&self.runner_home_size)
+        let valid_runner_home_size = match self.runner_home_backend.as_str() {
+            "xfs" => is_valid_xfs_quota_size(&self.runner_home_size),
+            "btrfs" => is_valid_quota_size(&self.runner_home_size),
+            _ => is_positive_docker_size(&self.runner_home_size),
         };
         if self.runner_home_size.trim() != self.runner_home_size || !valid_runner_home_size {
             return Err(ConfigError::Invalid(format!(
@@ -1120,25 +1119,33 @@ fn is_positive_docker_size(value: &str) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn is_valid_quota_size(value: &str) -> bool {
+fn quota_size_bytes(value: &str) -> Option<u64> {
     if value.trim() != value || value.is_empty() {
-        return false;
+        return None;
     }
     let split = value
         .find(|character: char| !character.is_ascii_digit())
         .unwrap_or(value.len());
-    let Ok(amount) = value[..split].parse::<u64>() else {
-        return false;
-    };
+    let amount = value[..split].parse::<u64>().ok()?;
     let factor = match value[split..].to_ascii_lowercase().as_str() {
         "" | "b" => 1,
         "k" | "kb" | "kib" => 1024,
         "m" | "mb" | "mib" => 1024u64.pow(2),
         "g" | "gb" | "gib" => 1024u64.pow(3),
         "t" | "tb" | "tib" => 1024u64.pow(4),
-        _ => return false,
+        _ => return None,
     };
-    amount.checked_mul(factor).is_some_and(|bytes| bytes > 0 && bytes % 1024 == 0)
+    amount.checked_mul(factor).filter(|bytes| *bytes > 0)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn is_valid_quota_size(value: &str) -> bool {
+    quota_size_bytes(value).is_some()
+}
+
+#[cfg(not(any(kani, verus)))]
+fn is_valid_xfs_quota_size(value: &str) -> bool {
+    quota_size_bytes(value).is_some_and(|bytes| bytes % 1024 == 0)
 }
 
 #[cfg(not(any(kani, verus)))]

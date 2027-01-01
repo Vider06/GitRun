@@ -384,7 +384,6 @@ fn command_success_with_timeout(
 }
 
 #[cfg(not(any(kani, verus)))]
-#[cfg(not(any(kani, verus)))]
 fn service_status(service: ManagedService) -> (bool, bool, Option<ServiceManager>) {
     let Some(manager) = gitrun_platform::detect_service_manager() else {
         return (false, false, None);

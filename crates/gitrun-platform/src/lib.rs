@@ -330,7 +330,9 @@ pub fn service_is_installed(manager: ServiceManager, service: ManagedService) ->
             let link_is_supervised = fs::symlink_metadata(link).is_ok_and(|metadata| {
                 metadata.file_type().is_symlink()
                     && fs::canonicalize(link).ok()
-                        == definition.parent().and_then(|path| fs::canonicalize(path).ok())
+                        == definition
+                            .parent()
+                            .and_then(|path| fs::canonicalize(path).ok())
             });
             definition_is_trusted && link_is_supervised
         }

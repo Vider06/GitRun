@@ -1222,8 +1222,9 @@ fn capture_native_service_state(
 fn restore_native_service_state(
     snapshot: &[(gitrun_platform::ManagedService, bool)],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let manager = gitrun_platform::detect_service_manager()
-        .ok_or_else(|| std::io::Error::other("native service manager disappeared during rollback"))?;
+    let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
+        std::io::Error::other("native service manager disappeared during rollback")
+    })?;
     let mut failures = Vec::new();
     for (service, was_active) in snapshot {
         let action = if *was_active {
@@ -1236,13 +1237,14 @@ fn restore_native_service_state(
             failures.push(format!("{service:?}: action failed: {error}"));
             continue;
         }
-        let status = match run_managed_service_action(*service, gitrun_platform::ServiceAction::Status) {
-            Ok(status) => status,
-            Err(error) => {
-                failures.push(format!("{service:?}: status query failed: {error}"));
-                continue;
-            }
-        };
+        let status =
+            match run_managed_service_action(*service, gitrun_platform::ServiceAction::Status) {
+                Ok(status) => status,
+                Err(error) => {
+                    failures.push(format!("{service:?}: status query failed: {error}"));
+                    continue;
+                }
+            };
         let active =
             doctor_service_status_is_active(manager, status.status.success(), &status.stdout);
         if active != *was_active

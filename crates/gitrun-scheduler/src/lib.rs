@@ -2337,7 +2337,10 @@ fn execute(
             // has already been removed.
             let existing_record = state.orphan_recovery_record(name).cloned();
             if let Some(record) = existing_record.as_ref() {
-                if record.repository != repo || record.name != *name || record.permanent != *permanent {
+                if record.repository != repo
+                    || record.name != *name
+                    || record.permanent != *permanent
+                {
                     return Err(std::io::Error::other(
                         "persisted orphan recovery record does not match the requested repository/runner identity",
                     )
@@ -2403,9 +2406,7 @@ fn execute(
                 .filter(|labels| !labels.is_empty());
                 let prior_dispatch_labels = persisted_labels
                     .as_ref()
-                    .filter(|labels| {
-                        gitrun_smart_scheduler::has_dispatch_routing_marker(labels)
-                    })
+                    .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
                     .cloned()
                     .or_else(|| {
                         registered_labels
@@ -2419,8 +2420,7 @@ fn execute(
                 let job_labels = if let Some(family_labels) = route_labels {
                     let recovered = prior_dispatch_labels.unwrap_or(family_labels);
                     let recovered_family = explicit_workload_routing_id(&recovered)?;
-                    if recovered_family.as_deref()
-                        != prior_container.workload_routing_id.as_deref()
+                    if recovered_family.as_deref() != prior_container.workload_routing_id.as_deref()
                     {
                         return Err(std::io::Error::other(
                             "orphaned dispatch runner labels do not match its persisted workload identity",
@@ -2435,10 +2435,7 @@ fn execute(
                         ))
                     })?
                 };
-                let image = docker::container_image_on(
-                    &prior_container.host,
-                    &prior_container.id,
-                )?;
+                let image = docker::container_image_on(&prior_container.host, &prior_container.id)?;
                 let is_windows = if let Some(vm_name) =
                     prior_container.backend_id.strip_prefix("vm:")
                 {
@@ -2513,8 +2510,7 @@ fn execute(
             let docker_occupied = inventory
                 .iter()
                 .filter(|container| {
-                    container.name != *name
-                        && !container.status.eq_ignore_ascii_case("exited")
+                    container.name != *name && !container.status.eq_ignore_ascii_case("exited")
                 })
                 .count()
                 .min(u32::MAX as usize) as u32;
@@ -2526,9 +2522,10 @@ fn execute(
                         && !inventory
                             .iter()
                             .any(|container| container.name == runner.name)
-                        && runner.labels.iter().any(|label| {
-                            label.name == "gitrun" || label.name == "gitrun-ci"
-                        })
+                        && runner
+                            .labels
+                            .iter()
+                            .any(|label| label.name == "gitrun" || label.name == "gitrun-ci")
                 })
                 .count()
                 .min(u32::MAX as usize) as u32;

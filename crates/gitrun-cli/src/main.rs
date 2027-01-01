@@ -7058,7 +7058,7 @@ mod doctor_service_status_tests {
     fn rollback_snapshot_recognizes_stopped_services_for_each_manager() {
         assert!(doctor_service_status_is_inactive(
             ServiceManager::Systemd,
-            b"inactive\\n",
+            b"inactive\n",
             b"",
         ));
         assert!(doctor_service_status_is_inactive(

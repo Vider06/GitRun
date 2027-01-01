@@ -198,26 +198,10 @@ fn validate_vm_configs(configs: &[VmConfig]) -> Result<()> {
                 config.name
             )));
         }
-        let safe_name = config
-            .name
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>();
-        let extension = match config.hypervisor {
-            HypervisorKind::Kvm => "qcow2",
-            HypervisorKind::VirtualBox => "vdi",
-        };
-        let disk_key = format!(
-            "{}-{:016x}.{extension}",
-            safe_name.to_ascii_lowercase(),
-            stable_hash(&config.base_disk_image)
-        );
+        // Validate the exact bounded filename used by disk creation.
+        // Long sanitized names are shortened and suffixed with a name hash;
+        // checking the unbounded spelling would miss collisions after truncation.
+        let disk_key = managed_disk_file_stem(config);
         if !managed_disk_keys.insert(disk_key) {
             return Err(VmError::InvalidConfig(format!(
                 "VM '{}' collides with another VM's sanitized managed disk path; rename the VM or use a distinct base disk image",
@@ -2252,6 +2236,20 @@ mod tests {
         assert!(matches!(
             validate_vm_configs(&[first, second]),
             Err(VmError::InvalidConfig(message)) if message.contains("sanitized managed disk path")
+        ));
+    }
+
+    #[test]
+    fn vm_configs_reject_collisions_after_managed_disk_stem_truncation() {
+        let first = sample_vm(&"a".repeat(81), "/vms/base.qcow2");
+        let second = sample_vm(
+            &format!("{}-ec97501278f66cbc", "a".repeat(48)),
+            "/vms/base.qcow2",
+        );
+        assert!(matches!(
+            validate_vm_configs(&[first, second]),
+            Err(VmError::InvalidConfig(message))
+                if message.contains("sanitized managed disk path")
         ));
     }
 

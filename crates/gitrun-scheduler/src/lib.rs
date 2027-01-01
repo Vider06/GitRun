@@ -2545,34 +2545,27 @@ fn execute(
             // before crashing. Verify its immutable GitRun labels and adopt the
             // same container; never mint a second random successor identity.
             if let Some(successor_id) = docker::container_id_on(&record.host, successor_name)? {
-                let managed = docker::container_label_on(
-                    &record.host,
-                    &successor_id,
-                    "gitrun.runner",
-                )?
-                .as_deref()
-                    == Some("true")
-                    && docker::container_label_on(
-                        &record.host,
-                        &successor_id,
-                        "gitrun.managed",
-                    )?
-                    .as_deref()
+                let managed =
+                    docker::container_label_on(&record.host, &successor_id, "gitrun.runner")?
+                        .as_deref()
                         == Some("true")
-                    && docker::container_label_on(
-                        &record.host,
-                        &successor_id,
-                        "gitrun.repo",
-                    )?
-                    .as_deref()
-                    .is_some_and(|value| value.eq_ignore_ascii_case(repo))
-                    && docker::container_label_on(
-                        &record.host,
-                        &successor_id,
-                        "gitrun.permanent",
-                    )?
-                    .as_deref()
-                        == Some(if record.permanent { "true" } else { "false" });
+                        && docker::container_label_on(
+                            &record.host,
+                            &successor_id,
+                            "gitrun.managed",
+                        )?
+                        .as_deref()
+                            == Some("true")
+                        && docker::container_label_on(&record.host, &successor_id, "gitrun.repo")?
+                            .as_deref()
+                            .is_some_and(|value| value.eq_ignore_ascii_case(repo))
+                        && docker::container_label_on(
+                            &record.host,
+                            &successor_id,
+                            "gitrun.permanent",
+                        )?
+                        .as_deref()
+                            == Some(if record.permanent { "true" } else { "false" });
                 if !managed {
                     return Err(std::io::Error::other(format!(
                         "recovery successor name {repo}/{successor_name} is occupied by a container without the expected GitRun identity labels"

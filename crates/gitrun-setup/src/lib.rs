@@ -1436,7 +1436,7 @@ pub fn reinstall_linux_with_auth(
     };
     // Validate credentials and complete the GitHub App token exchange before
     // stopping services or removing any installed runtime resources.
-    validate_bootstrap_auth(&auth, owner_uid)?;
+    validate_bootstrap_auth(&auth, preflight_owner_uid)?;
 
     // Preflight every preserved path before stopping services or removing
     // runtime resources. The settings file is security-sensitive too: a
@@ -1490,7 +1490,7 @@ pub fn reinstall_linux_with_auth(
         .status();
     reload_systemd()?;
 
-    let report = bootstrap_linux_with_auth(auth, repositories, app_binary, owner_uid)?;
+    let report = bootstrap_linux_with_auth(auth, repositories, app_binary, preflight_owner_uid)?;
 
     write_resource(config_path, &existing_config, 0o600)?;
     secure_system_config_file(config_path, None)?;
@@ -3761,6 +3761,9 @@ pub fn repair_installed_runtime_permissions(config_path: &Path) -> Result<(), Se
         .parent()
         .ok_or_else(|| SetupError::Command("system config path has no parent directory".into()))?;
     validate_root_owned_directory_chain(parent)?;
+    // Coordinate the migration snapshot and publication with dashboard,
+    // installer, and Control Manager config writers in other processes.
+    let _config_update_lock = lock_system_config_updates(config_path)?;
 
     let config_metadata = fs::symlink_metadata(config_path)?;
     if config_metadata.file_type().is_symlink()

@@ -1586,7 +1586,8 @@ pub fn bootstrap_linux_with_auth_and_profile(
         install_binary(source, installed_recovery, owner_uid)?;
     }
 
-    install_gitrun_service_definitions(recovery_source.is_some(), app_binary)?;
+    let installed = PathBuf::from("/usr/local/bin/gitrun");
+    install_gitrun_service_definitions(recovery_source.is_some(), &installed)?;
 
     setup_progress(4, "Writing GitRun configuration");
     let config_path = config_dir.join("gitrun.env");
@@ -1617,7 +1618,6 @@ pub fn bootstrap_linux_with_auth_and_profile(
     )?;
 
     setup_progress(6, "Installing GitRun binaries");
-    let installed = PathBuf::from("/usr/local/bin/gitrun");
     install_binary(app_binary, &installed, owner_uid)?;
 
     setup_progress(7, "Finalizing desktop integration");

@@ -3830,6 +3830,8 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
         cwd=cwd,
         env=child_env,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         bufsize=1,
@@ -3842,6 +3844,8 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
         try:
             for item in process.stdout:
                 lines.put(item)
+        except Exception as error:
+            lines.put(error)
         finally:
             lines.put(None)
 
@@ -3875,6 +3879,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             process.wait()
 
     reader_finished = False
+    reader_error = None
     while True:
         if deadline is not None and time.monotonic() >= deadline:
             timed_out = True
@@ -3889,6 +3894,10 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             break
         if item is None:
             reader_finished = True
+            break
+        if isinstance(item, BaseException):
+            reader_error = item
+            terminate_owned_process_group()
             break
         output.append(item)
         rendered = cargo_console_text(item) if is_cargo else item
@@ -3920,6 +3929,9 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             if item is None:
                 reader_finished = True
                 break
+            if isinstance(item, BaseException):
+                reader_error = item
+                break
             output.append(item)
             rendered = cargo_console_text(item) if is_cargo else item
             if rendered:
@@ -3935,6 +3947,10 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
     (logdir / (slug + ".log")).write_text(output_text, encoding="utf-8")
     if timed_out:
         returncode = 124
+    elif reader_error is not None:
+        returncode = 1
+        output_text += f"\n[CI output reader failed: {reader_error}]\n"
+        (logdir / (slug + ".log")).write_text(output_text, encoding="utf-8")
     display_output = cargo_console_text(output_text) if is_cargo else output_text
     elapsed = int(time.monotonic() - started)
     print("::endgroup::")

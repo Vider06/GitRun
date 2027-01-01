@@ -28,12 +28,15 @@ class CiWorkflowTimeoutTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory(prefix="gitrun-ci-timeout-") as directory:
             with patch.dict(os.environ, {"CI_LOGS": directory}):
+                started = time.monotonic()
                 result = MODULE.run_logged(
                     "timeout descendant regression",
                     [sys.executable, "-c", parent],
                     timeout=0.2,
                 )
+                elapsed = time.monotonic() - started
             self.assertFalse(result)
+            self.assertLess(elapsed, 2.0)
             log = Path(directory) / "timeout_descendant_regression.log"
             self.assertIn(
                 "last diagnostic without newline", log.read_text(encoding="utf-8")

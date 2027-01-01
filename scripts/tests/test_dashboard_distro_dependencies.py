@@ -37,7 +37,11 @@ class DashboardDistroDependencyTests(unittest.TestCase):
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
             env["PKG_CONFIG_MARKER"] = str(marker)
             result = subprocess.run(
-                ["sh", "-ec", PROBES.build_probe_command("exit 23")],
+                [
+                    "sh",
+                    "-ec",
+                    PROBES.build_probe_command("sh -c 'exit 23' && true"),
+                ],
                 check=False,
                 env=env,
                 capture_output=True,

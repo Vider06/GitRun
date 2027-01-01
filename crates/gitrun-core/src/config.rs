@@ -708,9 +708,9 @@ impl Config {
                 "Btrfs runner homes are temporarily disabled until runner seccomp blocks Btrfs subvolume-create ioctls; use tmpfs".into(),
             ));
         }
-        if !matches!(self.runner_home_backend.as_str(), "tmpfs" | "xfs") {
+        if self.runner_home_backend != "tmpfs" {
             return Err(ConfigError::Invalid(format!(
-                "runner home backend must be tmpfs or xfs, got {:?}",
+                "runner home backend must be tmpfs, got {:?}",
                 self.runner_home_backend
             )));
         }
@@ -1637,7 +1637,10 @@ mod tests {
         config.runner_home_size = "1.5g".into();
         assert!(config.validate().is_err());
         config.runner_home_size = "1536m".into();
-        assert!(config.validate().is_ok());
+        assert!(
+            config.validate().is_err(),
+            "XFS runner homes are disabled; only bounded tmpfs is accepted"
+        );
         config.runner_home_size = "1073741825".into();
         assert!(
             config.validate().is_err(),

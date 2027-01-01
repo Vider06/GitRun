@@ -826,13 +826,26 @@ fn schedule_detached_maintenance_task(
         .spawn()
         .map_err(|error| format!("unable to launch detached {label}: {error}"))?;
     let pid = child.id();
-    std::thread::Builder::new()
+    let child_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+    let reaper_slot = std::sync::Arc::clone(&child_slot);
+    if let Err(error) = std::thread::Builder::new()
         .name("gitrun-maintenance-reaper".into())
         .spawn(move || {
-            let mut child = child;
-            let _ = child.wait();
+            if let Ok(mut slot) = reaper_slot.lock() {
+                if let Some(mut child) = slot.take() {
+                    let _ = child.wait();
+                }
+            }
         })
-        .map_err(|error| format!("unable to start maintenance child reaper: {error}"))?;
+    {
+        if let Ok(mut slot) = child_slot.lock() {
+            if let Some(mut child) = slot.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        return Err(format!("unable to start maintenance child reaper: {error}"));
+    }
 
     Ok(serde_json::json!({
         "scheduled": true,

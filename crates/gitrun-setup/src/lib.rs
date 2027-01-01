@@ -3276,7 +3276,7 @@ fn control_manager_migration_marker_exists() -> Result<bool, SetupError> {
         || metadata.uid() != 0
         || metadata.nlink() != 1
         || metadata.permissions().mode() & 0o077 != 0
-        || fs::read_to_string(marker).ok().as_deref() != Some("v1\\n")
+        || fs::read_to_string(marker).ok().as_deref() != Some("v1\n")
     {
         return Err(SetupError::Command(
             "Control Manager migration marker is not a trusted root-owned file".into(),
@@ -3290,7 +3290,7 @@ fn mark_control_manager_migration_complete() -> Result<(), SetupError> {
     ensure_directory(Path::new("/var/lib/gitrun"), 0o755)?;
     write_resource(
         Path::new("/var/lib/gitrun/control-manager-activation-v1"),
-        "v1\\n",
+        "v1\n",
         0o600,
     )
 }

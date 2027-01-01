@@ -742,51 +742,52 @@ pub fn recover_pending_conversions(
             Some((container_id, ephemeral)) => {
                 if ephemeral {
                     let initial_status = docker::container_status(&container_id)?;
-                let failed_before_registration = matches!(
-                    initial_status.as_deref(),
-                    Some("created" | "exited" | "dead")
-                );
-                if !failed_before_registration
-                    && wait_for_online(client, &repo, &name, config.online_wait_timeout)?
-                {
-                    remove_pending_conversion(&marker)?;
-                    recovered = recovered.saturating_add(1);
-                } else if failed_before_registration
-                    || matches!(
-                        docker::container_status(&container_id)?.as_deref(),
+                    let failed_before_registration = matches!(
+                        initial_status.as_deref(),
                         Some("created" | "exited" | "dead")
-                    )
-                {
-                    // A replacement that exited before registration can never
-                    // become online. Keep a still-booting container untouched,
-                    // but safely recreate a confirmed failed replacement.
-                    let runners = client.list_runners(&repo)?;
-                    let runner = runners.iter().find(|runner| runner.name == name);
-                    if runner.is_some_and(|runner| runner.busy) {
-                        continue;
-                    }
-                    let registration_token = client.registration_token(&repo)?;
-                    let secret_env =
-                        (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
-                    let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
-                    if let Some(runner) = runner {
-                        client.delete_runner(&repo, runner.id)?;
-                    }
-                    docker::remove_container(&container_id)?;
-                    if create_single_use_runner(
-                        client,
-                        config,
-                        SingleUseRunnerSpec {
-                            repo: &repo,
-                            name: &name,
-                            image: new_image_id,
-                            registration_token: &registration_token,
-                            secret_env: &secret_env,
-                            docker_socket_enabled,
-                        },
-                    )? {
+                    );
+                    if !failed_before_registration
+                        && wait_for_online(client, &repo, &name, config.online_wait_timeout)?
+                    {
                         remove_pending_conversion(&marker)?;
                         recovered = recovered.saturating_add(1);
+                    } else if failed_before_registration
+                        || matches!(
+                            docker::container_status(&container_id)?.as_deref(),
+                            Some("created" | "exited" | "dead")
+                        )
+                    {
+                        // A replacement that exited before registration can never
+                        // become online. Keep a still-booting container untouched,
+                        // but safely recreate a confirmed failed replacement.
+                        let runners = client.list_runners(&repo)?;
+                        let runner = runners.iter().find(|runner| runner.name == name);
+                        if runner.is_some_and(|runner| runner.busy) {
+                            continue;
+                        }
+                        let registration_token = client.registration_token(&repo)?;
+                        let secret_env =
+                            (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
+                        let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
+                        if let Some(runner) = runner {
+                            client.delete_runner(&repo, runner.id)?;
+                        }
+                        docker::remove_container(&container_id)?;
+                        if create_single_use_runner(
+                            client,
+                            config,
+                            SingleUseRunnerSpec {
+                                repo: &repo,
+                                name: &name,
+                                image: new_image_id,
+                                registration_token: &registration_token,
+                                secret_env: &secret_env,
+                                docker_socket_enabled,
+                            },
+                        )? {
+                            remove_pending_conversion(&marker)?;
+                            recovered = recovered.saturating_add(1);
+                        }
                     }
                 } else if update_one(client, config, &repo, &name, new_image_id, false)?
                     == UpdateOutcome::Updated

@@ -70,6 +70,8 @@ struct PersistedJobIdentity {
 pub struct OrphanRecoveryRecord {
     pub repository: String,
     pub name: String,
+    #[serde(default)]
+    pub successor_name: Option<String>,
     pub container_id: String,
     pub backend_id: String,
     pub host: crate::docker::DockerHost,

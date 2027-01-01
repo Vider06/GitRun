@@ -1615,6 +1615,7 @@ fn reconcile_repo(
 
     let planned_action_count = actions.len();
     let mut action_execution_succeeded = true;
+    let mut created_in_cycle = 0u32;
     for action in actions {
         // Resolve a per-workload envelope before any runner-creating action.
         // A failed measurement, invalid estimate or exhausted host budget
@@ -1706,14 +1707,24 @@ fn reconcile_repo(
         // by CreateRunner assumes the exited container was actually removed).
         // Stop this repo's plan at the first failure and re-snapshot/replan on
         // the next tick; continuing can exceed capacity or act on stale state.
+        let action_can_create_runner = matches!(
+            &action,
+            Action::CreateRunner { .. }
+                | Action::PrewarmWorkload { .. }
+                | Action::RecreateOrphaned { .. }
+        );
         match execute(
             &execution_context,
             &containers,
             &action,
             &mut state,
             resource_allocation.as_ref(),
+            created_in_cycle,
         ) {
             Ok(Some((workload_id, target_epoch))) => {
+                if action_can_create_runner {
+                    created_in_cycle = created_in_cycle.saturating_add(1);
+                }
                 if let Err(error) = kitty_runtime.record_workload_prewarm_created(
                     repo,
                     &workload_id,
@@ -1727,7 +1738,11 @@ fn reconcile_repo(
                     break;
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if action_can_create_runner {
+                    created_in_cycle = created_in_cycle.saturating_add(1);
+                }
+            }
             Err(error) => {
                 if replacement_reservation_released {
                     adaptive_resource_budget.invalidate(
@@ -2220,6 +2235,7 @@ fn execute(
     action: &Action,
     state: &mut SchedulerState,
     resource_allocation: Option<&RunnerResourceAllocation>,
+    additional_occupied: u32,
 ) -> Result<Option<(String, u64)>, Box<dyn std::error::Error>> {
     let ExecuteContext {
         client,
@@ -2361,11 +2377,13 @@ fn execute(
 
             let runners = client.list_runners(repo)?;
             let runner = runners.iter().find(|runner| runner.name == *name);
-            if runner.is_some_and(|runner| runner.busy) {
+            if runner.is_some_and(|runner| runner.busy)
+                || client.find_active_workflow_job_for_runner(repo, name)?.is_some()
+            {
                 return Ok(None);
             }
 
-            let record = if let Some(record) = existing_record {
+            let mut record = if let Some(record) = existing_record {
                 record
             } else {
                 let prior_container = expected_container(inventory, name)?;
@@ -2460,6 +2478,7 @@ fn execute(
                 let record = crate::state::OrphanRecoveryRecord {
                     repository: repo.to_owned(),
                     name: name.clone(),
+                    successor_name: None,
                     container_id: prior_container.id.clone(),
                     backend_id: prior_container.backend_id.clone(),
                     host: prior_container.host.clone(),
@@ -2480,6 +2499,21 @@ fn execute(
                 state.store_orphan_recovery_record(record.clone())?;
                 record
             };
+
+            // Persist a stable successor name before retiring the old runner.
+            // A retry after a crash therefore collides with the same Docker
+            // identity instead of creating a second random successor.
+            if record.successor_name.is_none() {
+                record.successor_name = Some(format!(
+                    "{}{}",
+                    docker::runner_name_prefix(repo),
+                    uuid_like_suffix()
+                ));
+                state.store_orphan_recovery_record(record.clone())?;
+            }
+            let successor_name = record.successor_name.as_deref().ok_or_else(|| {
+                std::io::Error::other("orphan recovery record has no successor identity")
+            })?;
 
             #[cfg(target_os = "linux")]
             let dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
@@ -2503,6 +2537,15 @@ fn execute(
                     "orphaned runner {repo}/{name} is occupied by a container outside its persisted managed identity"
                 ))
                 .into());
+            }
+
+            // A previous attempt may have created the deterministic successor
+            // before crashing. Never create a second container under a new name;
+            // preserve the recovery record for explicit reconciliation instead.
+            if docker::container_id_on(&record.host, successor_name)?.is_some() {
+                return Err(std::io::Error::other(format!(
+                    "recovery successor {repo}/{successor_name} already exists; preserving the recovery record rather than creating a duplicate"
+                )).into());
             }
 
             // A missing container is already retired; otherwise this action
@@ -2529,7 +2572,11 @@ fn execute(
                 })
                 .count()
                 .min(u32::MAX as usize) as u32;
-            if docker_occupied.saturating_add(nonlocal_occupied) >= config.max_runners {
+            if docker_occupied
+                .saturating_add(nonlocal_occupied)
+                .saturating_add(additional_occupied)
+                >= config.max_runners
+            {
                 #[cfg(target_os = "linux")]
                 drop(dock_lifecycle_guard);
                 return Ok(None);
@@ -2570,6 +2617,7 @@ fn execute(
                         backend: record.host.clone(),
                         image: record.image.clone(),
                         is_windows: record.is_windows,
+                        name: successor_name.to_owned(),
                     }),
                 },
             )? {
@@ -2861,6 +2909,7 @@ struct RunnerRecreationConfig {
     backend: docker::DockerHost,
     image: String,
     is_windows: bool,
+    name: String,
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2955,7 +3004,10 @@ fn create_runner(
     }
 
     let gsr_policy_env = gsr_policy_env(config);
-    let name = format!("{}{}", docker::runner_name_prefix(repo), uuid_like_suffix());
+    let name = recreation
+        .as_ref()
+        .map(|recreation| recreation.name.clone())
+        .unwrap_or_else(|| format!("{}{}", docker::runner_name_prefix(repo), uuid_like_suffix()));
     docker::ensure_shared_cache_volume(&config.shared_cache_volume)?;
     let settings = gitrun_core::GitRunSettings::load_or_default(
         gitrun_core::GitRunSettings::path_for_state_dir(state_dir),

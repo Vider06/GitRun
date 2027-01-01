@@ -3492,23 +3492,18 @@ fn restart_active_gitrun_services(
 fn wait_for_control_manager_ipc() -> Result<(), SetupError> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
-    let group = Command::new("/usr/bin/getent")
-        .args(["group", "gitrun-control"])
-        .output()
-        .map_err(|error| SetupError::Command(format!("resolve Control Manager group: {error}")))?;
-    if !group.status.success() {
-        return Err(SetupError::Command(
-            "Control Manager group is unavailable".into(),
-        ));
-    }
-    let group = String::from_utf8(group.stdout)
-        .map_err(|error| SetupError::Command(format!("decode Control Manager group: {error}")))?;
-    let expected_gid = group
-        .trim_end()
-        .split(':')
-        .nth(2)
-        .and_then(|value| value.parse::<u32>().ok())
-        .ok_or_else(|| SetupError::Command("Control Manager group has an invalid GID".into()))?;
+    let groups = fs::read_to_string("/etc/group").map_err(|error| {
+        SetupError::Command(format!("read Control Manager group database: {error}"))
+    })?;
+    let expected_gid = groups
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split(':');
+            (fields.next() == Some("gitrun-control"))
+                .then(|| fields.nth(1).and_then(|value| value.parse::<u32>().ok()))
+                .flatten()
+        })
+        .ok_or_else(|| SetupError::Command("Control Manager group is unavailable or has an invalid GID".into()))?;
 
     let socket = Path::new("/run/gitrun-control/manager.sock");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -5506,11 +5501,14 @@ mod tests {
         let lock = root.join("gitrun.env.lock");
         fs::write(&settings, b"SAFE=value\n").unwrap();
         fs::write(&lock, b"").unwrap();
-        fs::set_permissions(&settings, fs::Permissions::from_mode(0o640)).unwrap();
-        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
-
         let uid = fs::metadata(&root).unwrap().uid();
-        let gid = super::primary_gid_for_uid(uid).unwrap();
+        let (gid, settings_mode) = if uid == 0 {
+            (0, 0o600)
+        } else {
+            (super::primary_gid_for_uid(uid).unwrap(), 0o640)
+        };
+        fs::set_permissions(&settings, fs::Permissions::from_mode(settings_mode)).unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
         use std::os::unix::ffi::OsStrExt;
         let settings_path = std::ffi::CString::new(settings.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::chown(settings_path.as_ptr(), uid, gid) }, 0);

@@ -726,6 +726,7 @@ print("MAINTENANCE_LOCK_RELEASED")
         self.exec_root("/usr/bin/gitrun-service-manager-install")
         self.wait_for_socket()
         self.assert_active(True)
+        self.assert_running_gitrun_uses_installed_inode()
         # Replace the executable a second time after native repair has already
         # restarted services. The package hook must restart the process again;
         # a successful no-op hook must not pass merely because IPC still works.

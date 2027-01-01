@@ -132,13 +132,55 @@ jobs:
   build:
     steps:
         - name: bootstrap
-            run: python3 scripts/ci/ci-workflow.py bootstrap
+          run: python3 scripts/ci/ci-workflow.py bootstrap
   summary:
     steps:
         - name: summary
-            run: python3 scripts/ci/ci-workflow.py summary
+          run: python3 scripts/ci/ci-workflow.py summary
 """
         self.assertEqual(helper.ci_execution_contract_errors(workflow), [])
+
+    def test_unnamed_run_step_is_checked(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_workflow_contracts_unnamed", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  build:
+    steps:
+      - run: echo unsafe
+  summary:
+    steps: []
+"""
+        errors = helper.ci_execution_contract_errors(workflow)
+        self.assertTrue(any("exactly one Python CI entry point" in error for error in errors))
+
+    def test_compound_python_run_step_is_rejected(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_workflow_contracts_compound", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  build:
+    steps:
+      - name: bootstrap
+        run: python3 scripts/ci/ci-workflow.py bootstrap
+      - run: python3 scripts/ci/ci-workflow.py check && echo unsafe
+  summary:
+    steps: []
+"""
+        errors = helper.ci_execution_contract_errors(workflow)
+        self.assertTrue(any("exactly one Python CI entry point" in error for error in errors))
 
 
 if __name__ == "__main__":

@@ -1,47 +1,68 @@
 """Shared structural contracts for GitRun CI workflow execution."""
 
 import re
+import shlex
+
+import yaml
+
+
+def _python_entry_point(command: str) -> bool:
+    """Accept only one direct Python CI entry-point invocation."""
+    if not command or "\\n" in command or "\\r" in command:
+        return False
+    if any(token in command for token in (";", "&&", "||", "|", ">", "<", "$(", "`")):
+        return False
+    try:
+        arguments = shlex.split(command, posix=True)
+    except ValueError:
+        return False
+    return (
+        len(arguments) >= 2
+        and arguments[0] == "python3"
+        and re.fullmatch(r"scripts/ci/[A-Za-z0-9_.-]+\\.py", arguments[1]) is not None
+    )
 
 
 def ci_execution_contract_errors(workflow: str) -> list[str]:
-    """Return violations of the strict CI execution contract.
+    """Return violations of the strict CI execution contract."""
+    errors: list[str] = []
+    try:
+        document = yaml.safe_load(workflow)
+    except yaml.YAMLError as error:
+        return [f"CI workflow is not valid YAML: {error}"]
 
-    Indented step-level run keys are inspected without assuming a fixed YAML
-    indentation width. Workflow/job defaults remain outside this scope.
-    """
-    lines = workflow.splitlines()
-    run_lines = []
-    for index, line in enumerate(lines):
-        steps_match = re.match(r"^( *)steps:\s*(?:#.*)?$", line)
-        if not steps_match:
+    if not isinstance(document, dict):
+        return ["CI workflow must be a YAML mapping"]
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        return ["CI workflow must define jobs"]
+
+    run_commands: list[str] = []
+    for job_name, job in jobs.items():
+        if not isinstance(job, dict):
             continue
-        steps_indent = len(steps_match.group(1))
-        for candidate in lines[index + 1 :]:
-            if not candidate.strip() or candidate.lstrip().startswith("#"):
+        steps = job.get("steps", [])
+        if not isinstance(steps, list):
+            errors.append(f"job {job_name!r} steps must be a YAML sequence")
+            continue
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict) or "run" not in step:
                 continue
-            if len(candidate) - len(candidate.lstrip()) <= steps_indent:
-                break
-            if re.match(r"^\s+run:", candidate):
-                run_lines.append(candidate.strip())
-    errors = []
+            command = step["run"]
+            if not isinstance(command, str):
+                errors.append(f"job {job_name!r} step {index + 1} run must be a string")
+                continue
+            run_commands.append(command)
+            if not _python_entry_point(command):
+                errors.append(
+                    f"job {job_name!r} step {index + 1} must invoke exactly one Python CI entry point"
+                )
 
-    if not run_lines:
+    if not run_commands:
         errors.append("CI workflow has no step-level run commands")
-    if any(line in ("run: |", "run: >") for line in run_lines):
-        errors.append("CI workflow run blocks must not contain inline shell logic")
-    if any(not line.startswith("run: python3 ") for line in run_lines):
-        errors.append("every CI workflow run step must invoke a Python entry point")
-
-    bootstrap = "run: python3 scripts/ci/ci-workflow.py bootstrap"
-    if run_lines.count(bootstrap) != 1:
+    bootstrap = "python3 scripts/ci/ci-workflow.py bootstrap"
+    if run_commands.count(bootstrap) != 1:
         errors.append("CI workflow must invoke the Python bootstrap exactly once")
-
-    job_names = [
-        match.group(1)
-        for line in lines
-        if (match := re.fullmatch(r"  ([A-Za-z0-9_-]+):", line))
-    ]
-    if not job_names or job_names[-1] != "summary":
+    if list(jobs)[-1] != "summary":
         errors.append("summary must be the final workflow job")
-
     return errors

@@ -2332,123 +2332,226 @@ fn execute(
             return Ok(Some((workload_id.clone(), *target_epoch)));
         }
         Action::RecreateOrphaned { name, permanent } => {
-            ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
-            let container = expected_container(inventory, name)?;
-            let expected_id = container.id.as_str();
-            let backend = &container.host;
-            ensure_current_container_identity(backend, name, expected_id)?;
-            let prior = inventory.iter().find(|container| container.name == *name);
-            let route_labels = prior
-                .and_then(|container| container.workload_routing_id.as_deref())
-                .map(|workload_id| vec![format!("gitrun-job-{workload_id}")]);
-            // Reuse the runner's authoritative GitHub labels when the runner
-            // is not bound to a Kitty workload family. These labels are the
-            // selectors used by Logic Containers, so recreation resolves the
-            // same specialized backend/image instead of silently using the
-            // generic local default.
-            let registered_labels = client
-                .list_runners(repo)?
-                .into_iter()
-                .find(|runner| runner.name == *name)
-                .map(|runner| {
-                    runner
-                        .labels
-                        .into_iter()
-                        .map(|label| label.name)
-                        .collect::<Vec<_>>()
-                })
-                .filter(|labels| !labels.is_empty());
-            // The immutable runner_labels Docker label preserves the full
-            // dispatch identity, including its one-use route label, after a
-            // GitHub registration disappears.
-            let persisted_labels =
-                docker::container_label_on(backend, expected_id, "gitrun.runner_labels")?
-                    .map(|labels| {
-                        labels
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|label| !label.is_empty())
-                            .map(str::to_owned)
+            // A durable record survives both a failed Docker removal after
+            // deregistration and a failed replacement after the old container
+            // has already been removed.
+            let existing_record = state.orphan_recovery_record(name).cloned();
+            if let Some(record) = existing_record.as_ref() {
+                if record.repository != repo || record.name != *name || record.permanent != *permanent {
+                    return Err(std::io::Error::other(
+                        "persisted orphan recovery record does not match the requested repository/runner identity",
+                    )
+                    .into());
+                }
+            }
+
+            // Apply the same fail-closed GSR ban policy before any destructive
+            // retirement work. A banned repository keeps its recovery record.
+            let ban_store = gsr_poll::BanStore::load(state_dir).map_err(|error| {
+                std::io::Error::other(format!(
+                    "cannot safely recover orphaned runner {repo}/{name}: GSR ban state is unreadable: {error}"
+                ))
+            })?;
+            if ban_store.is_banned(repo) {
+                return Ok(None);
+            }
+
+            let runners = client.list_runners(repo)?;
+            let runner = runners.iter().find(|runner| runner.name == *name);
+            if runner.is_some_and(|runner| runner.busy) {
+                return Ok(None);
+            }
+
+            let record = if let Some(record) = existing_record {
+                record
+            } else {
+                let prior_container = expected_container(inventory, name)?;
+                ensure_current_container_identity(
+                    &prior_container.host,
+                    name,
+                    &prior_container.id,
+                )?;
+                let route_labels = prior_container
+                    .workload_routing_id
+                    .as_deref()
+                    .map(|workload_id| vec![format!("gitrun-job-{workload_id}")]);
+                // Reuse the runner's authoritative GitHub labels when the runner
+                // is not bound to a Kitty workload family. These labels select
+                // the same specialized backend/image on every retry.
+                let registered_labels = runner
+                    .map(|runner| {
+                        runner
+                            .labels
+                            .iter()
+                            .map(|label| label.name.clone())
                             .collect::<Vec<_>>()
                     })
                     .filter(|labels| !labels.is_empty());
-            let prior_dispatch_labels = persisted_labels
-                .as_ref()
-                .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
-                .cloned()
-                .or_else(|| {
-                    registered_labels
-                        .as_ref()
-                        .filter(|labels| {
-                            gitrun_smart_scheduler::has_dispatch_routing_marker(labels)
-                        })
-                        .cloned()
-                });
-            let prior_runner_labels = persisted_labels.or(registered_labels);
-            let job_labels = if let Some(family_labels) = route_labels {
-                let recovered = prior_dispatch_labels.unwrap_or(family_labels);
-                let recovered_family = explicit_workload_routing_id(&recovered)?;
-                if recovered_family.as_deref()
-                    != prior.and_then(|container| container.workload_routing_id.as_deref())
-                {
-                    return Err(std::io::Error::other(
-                        "orphaned dispatch runner labels do not match its persisted workload identity",
-                    ).into());
-                }
-                recovered
-            } else {
-                prior_runner_labels.ok_or_else(|| {
-                    std::io::Error::other(format!(
-                        "cannot recover selection labels for orphaned runner {name}; refusing to replace its specialized backend/image with a generic runner"
-                    ))
-                })?
-            };
-            let prior_container = prior.ok_or_else(|| {
-                std::io::Error::other("orphaned runner disappeared from the inventory snapshot")
-            })?;
-            let image = docker::container_image_on(backend, expected_id)?;
-            let is_windows = if let Some(vm_name) = prior_container.backend_id.strip_prefix("vm:") {
-                let vm_configs = vm::load_vm_configs(state_dir)
-                    .map_err(|error| std::io::Error::other(error.to_string()))?;
-                vm::find_vm_config(&vm_configs, vm_name)
-                    .ok_or_else(|| {
+                let persisted_labels = docker::container_label_on(
+                    &prior_container.host,
+                    &prior_container.id,
+                    "gitrun.runner_labels",
+                )?
+                .map(|labels| {
+                    labels
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|labels| !labels.is_empty());
+                let prior_dispatch_labels = persisted_labels
+                    .as_ref()
+                    .filter(|labels| {
+                        gitrun_smart_scheduler::has_dispatch_routing_marker(labels)
+                    })
+                    .cloned()
+                    .or_else(|| {
+                        registered_labels
+                            .as_ref()
+                            .filter(|labels| {
+                                gitrun_smart_scheduler::has_dispatch_routing_marker(labels)
+                            })
+                            .cloned()
+                    });
+                let prior_runner_labels = persisted_labels.or(registered_labels);
+                let job_labels = if let Some(family_labels) = route_labels {
+                    let recovered = prior_dispatch_labels.unwrap_or(family_labels);
+                    let recovered_family = explicit_workload_routing_id(&recovered)?;
+                    if recovered_family.as_deref()
+                        != prior_container.workload_routing_id.as_deref()
+                    {
+                        return Err(std::io::Error::other(
+                            "orphaned dispatch runner labels do not match its persisted workload identity",
+                        )
+                        .into());
+                    }
+                    recovered
+                } else {
+                    prior_runner_labels.ok_or_else(|| {
                         std::io::Error::other(format!(
-                            "orphaned runner backend VM '{vm_name}' is no longer configured; refusing to recreate it on another host"
+                            "cannot recover selection labels for orphaned runner {name}; refusing to replace its specialized backend/image with a generic runner"
                         ))
                     })?
-                    .is_windows
-            } else if prior_container.backend_id == "local" {
-                false
-            } else {
-                return Err(std::io::Error::other(format!(
-                    "orphaned runner has unknown backend identity '{}'; refusing to recreate it on the default host",
-                    prior_container.backend_id
-                )).into());
+                };
+                let image = docker::container_image_on(
+                    &prior_container.host,
+                    &prior_container.id,
+                )?;
+                let is_windows = if let Some(vm_name) =
+                    prior_container.backend_id.strip_prefix("vm:")
+                {
+                    let vm_configs = vm::load_vm_configs(state_dir)
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    vm::find_vm_config(&vm_configs, vm_name)
+                        .ok_or_else(|| {
+                            std::io::Error::other(format!(
+                                "orphaned runner backend VM '{vm_name}' is no longer configured; refusing to recreate it on another host"
+                            ))
+                        })?
+                        .is_windows
+                } else if prior_container.backend_id == "local" {
+                    false
+                } else {
+                    return Err(std::io::Error::other(format!(
+                        "orphaned runner has unknown backend identity '{}'; refusing to recreate it on the default host",
+                        prior_container.backend_id
+                    ))
+                    .into());
+                };
+                let record = crate::state::OrphanRecoveryRecord {
+                    repository: repo.to_owned(),
+                    name: name.clone(),
+                    container_id: prior_container.id.clone(),
+                    backend_id: prior_container.backend_id.clone(),
+                    host: prior_container.host.clone(),
+                    image,
+                    is_windows,
+                    permanent: *permanent,
+                    job_labels,
+                    workflow_job: prior_container.workflow_job.clone(),
+                    workflow_run_id: prior_container.workflow_run_id,
+                    workflow_job_id: prior_container.workflow_job_id,
+                    workload_routing_id: prior_container.workload_routing_id.clone(),
+                    prewarm_workload_id: prior_container.prewarm_workload_id.clone(),
+                    prewarm_target_epoch: prior_container.prewarm_target_epoch,
+                    prewarm_hold_until_epoch: prior_container.prewarm_hold_until_epoch,
+                };
+                // Persist and fsync the validated dispatch/backend snapshot
+                // before deregistration or container removal can discard it.
+                state.store_orphan_recovery_record(record.clone())?;
+                record
             };
-            let recreation = RunnerRecreationConfig {
-                backend: backend.clone(),
-                image,
-                is_windows,
-            };
-            let prewarm_workload_id =
-                prior.and_then(|container| container.prewarm_workload_id.as_deref());
-            let prewarm_target_epoch = prior.and_then(|container| container.prewarm_target_epoch);
-            let prewarm_hold_until_epoch =
-                prior.and_then(|container| container.prewarm_hold_until_epoch);
-            // Commit the retirement decision under the same guard used by
-            // GitDockRun CONNECT. A concurrent binding either wins before this
-            // check (and defers recovery) or observes the removed container
-            // identity after the guard is released.
+
             #[cfg(target_os = "linux")]
             let dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
                 .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
-            ensure_current_container_identity(backend, name, expected_id)?;
-            deregister_and_remove(backend, client, repo, name, expected_id)?;
+
+            let current_container = inventory.iter().find(|container| container.name == *name);
+            if let Some(container) = current_container {
+                if container.id != record.container_id
+                    || container.backend_id != record.backend_id
+                    || container.host != record.host
+                {
+                    return Err(std::io::Error::other(
+                        "orphaned runner identity/backend changed after its recovery record was persisted",
+                    )
+                    .into());
+                }
+                ensure_current_container_identity(&record.host, name, &record.container_id)?;
+            } else if docker::container_id_on(&record.host, name)?.is_some() {
+                return Err(std::io::Error::other(format!(
+                    "orphaned runner {repo}/{name} is occupied by a container outside its persisted managed identity"
+                ))
+                .into());
+            }
+
+            // A missing container is already retired; otherwise this action
+            // must still fit within the global repository runner limit.
+            let docker_occupied = inventory
+                .iter()
+                .filter(|container| {
+                    container.name != *name
+                        && !container.status.eq_ignore_ascii_case("exited")
+                })
+                .count()
+                .min(u32::MAX as usize) as u32;
+            let nonlocal_occupied = runners
+                .iter()
+                .filter(|runner| {
+                    runner.name != *name
+                        && (runner.is_online() || runner.busy)
+                        && !inventory
+                            .iter()
+                            .any(|container| container.name == runner.name)
+                        && runner.labels.iter().any(|label| {
+                            label.name == "gitrun" || label.name == "gitrun-ci"
+                        })
+                })
+                .count()
+                .min(u32::MAX as usize) as u32;
+            if docker_occupied.saturating_add(nonlocal_occupied) >= config.max_runners {
+                #[cfg(target_os = "linux")]
+                drop(dock_lifecycle_guard);
+                return Ok(None);
+            }
+
+            if current_container.is_some() {
+                if let Some(runner) = runner {
+                    client.delete_runner(repo, runner.id)?;
+                }
+                docker::remove_container_on(&record.host, &record.container_id)?;
+            } else if let Some(runner) = runner {
+                client.delete_runner(repo, runner.id)?;
+            }
+
+            // The old identity is retired. Release the GitDockRun lifecycle
+            // guard before creating/waiting for its replacement registration.
             #[cfg(target_os = "linux")]
             drop(dock_lifecycle_guard);
-            // Preserve the validated workload family/profile on recovery,
-            // rather than silently turning a routed runner into a generic one.
+
             if !create_runner(
                 client,
                 config,
@@ -2457,16 +2560,20 @@ fn execute(
                 repo,
                 workload_routing_profiles,
                 RunnerCreateContext {
-                    permanent: *permanent,
-                    job_name: prior_container.workflow_job.as_deref(),
-                    job_run_id: prior_container.workflow_run_id,
-                    job_id: prior_container.workflow_job_id,
-                    job_labels: &job_labels,
-                    prewarm_workload_id,
-                    prewarm_target_epoch,
-                    prewarm_hold_until_epoch,
+                    permanent: record.permanent,
+                    job_name: record.workflow_job.as_deref(),
+                    job_run_id: record.workflow_run_id,
+                    job_id: record.workflow_job_id,
+                    job_labels: &record.job_labels,
+                    prewarm_workload_id: record.prewarm_workload_id.as_deref(),
+                    prewarm_target_epoch: record.prewarm_target_epoch,
+                    prewarm_hold_until_epoch: record.prewarm_hold_until_epoch,
                     resource_allocation,
-                    recreation: Some(recreation),
+                    recreation: Some(RunnerRecreationConfig {
+                        backend: record.host.clone(),
+                        image: record.image.clone(),
+                        is_windows: record.is_windows,
+                    }),
                 },
             )? {
                 return Err(std::io::Error::other(
@@ -2474,6 +2581,7 @@ fn execute(
                 )
                 .into());
             }
+            state.clear_orphan_recovery_record(name)?;
             state.clear_recovery(name);
         }
         Action::RemoveIdle { name } => {

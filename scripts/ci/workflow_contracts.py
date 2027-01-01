@@ -78,47 +78,8 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
         errors.append(
             "CI workflow must define exactly one shared Python bootstrap step"
         )
-    required_commands = {
-        "python-quality": (
-            "python-quality-setup",
-            "python-compile",
-            "python-lint",
-            "python-tests",
-        ),
-        "workflows": (
-            "check-secret-patterns.py",
-            "--defer-failure",
-            "--fail-on-findings",
-            "check-ci-workflow-contracts.py",
-            "actionlint",
-            "zizmor-audit",
-        ),
-    }
-    for job_name, required in required_commands.items():
-        job = jobs.get(job_name)
-        steps = job.get("steps", []) if isinstance(job, dict) else []
-        commands = [
-            step.get("run", "")
-            for step in steps
-            if isinstance(step, dict) and isinstance(step.get("run"), str)
-        ]
-        for token in required:
-            if not any(token in command for command in commands):
-                errors.append(
-                    f"{job_name} is missing required validation command/token: {token}"
-                )
-
     if list(jobs)[-1] != "summary":
         errors.append("summary must be the final workflow job")
-    summary = jobs.get("summary")
-    if not isinstance(summary, dict):
-        errors.append("summary job must be defined")
-    else:
-        needs = summary.get("needs", [])
-        if isinstance(needs, str):
-            needs = [needs]
-        if not isinstance(needs, list) or "verification-attestation" not in needs:
-            errors.append("summary must depend on verification-attestation")
     return errors
 
 

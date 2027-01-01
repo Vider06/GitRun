@@ -1626,7 +1626,9 @@ fn reconcile_repo(
                     let prior = containers
                         .iter()
                         .find(|container| container.name == *name)
-                        .ok_or_else(|| "orphaned runner disappeared from the recovery snapshot".to_owned());
+                        .ok_or_else(|| {
+                            "orphaned runner disappeared from the recovery snapshot".to_owned()
+                        });
                     prior.and_then(|container| {
                         if container.backend_id != "local"
                             || !matches!(container.host, docker::DockerHost::Local)
@@ -1891,9 +1893,7 @@ impl AdaptiveResourceBudgetState {
         let requested_cpu = operator_cpu_cap.min(budget.available_cpu_cores());
         let requested_memory = operator_memory_cap.min(budget.available_memory_bytes());
         if requested_cpu < MIN_CPU_CORES || requested_memory < MIN_MEMORY_BYTES {
-            return Err(
-                "safe host CPU/RAM budget is too small for bounded runner recovery".into(),
-            );
+            return Err("safe host CPU/RAM budget is too small for bounded runner recovery".into());
         }
         let milli_cores = (requested_cpu * 1000.0).floor() as u64;
         let cpu_cores = milli_cores as f64 / 1000.0;
@@ -2215,9 +2215,8 @@ fn execute(
     match action {
         Action::RemoveExited { name } => {
             #[cfg(target_os = "linux")]
-            let _dock_lifecycle_guard =
-                api_service::acquire_gitdock_lifecycle_guard(state_dir)
-                    .map_err(std::io::Error::other)?;
+            let _dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
             let container = expected_container(inventory, name)?;
             let expected_id = container.id.as_str();
@@ -2315,9 +2314,8 @@ fn execute(
         }
         Action::RecreateOrphaned { name, permanent } => {
             #[cfg(target_os = "linux")]
-            let _dock_lifecycle_guard =
-                api_service::acquire_gitdock_lifecycle_guard(state_dir)
-                    .map_err(std::io::Error::other)?;
+            let _dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
             let container = expected_container(inventory, name)?;
             let expected_id = container.id.as_str();

@@ -160,7 +160,9 @@ pub(crate) struct GitDockLifecycleGuard {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn acquire_gitdock_lifecycle_guard(state_dir: &Path) -> Result<GitDockLifecycleGuard, String> {
+pub(crate) fn acquire_gitdock_lifecycle_guard(
+    state_dir: &Path,
+) -> Result<GitDockLifecycleGuard, String> {
     // Use the same lock order for every GitDockRun lifecycle writer: first the
     // process-local mutex, then the cross-process flock. Atomic file replacement
     // protects readers from partial JSON, but does not prevent lost updates.
@@ -1902,7 +1904,9 @@ impl ApiExecutionBackend {
         // shared lifecycle guard; GTUU holds this same guard through retirement.
         let current_container_id = docker::container_id(&runner_name)
             .map_err(|error| failed(error.to_string()))?
-            .ok_or_else(|| failed("runner container disappeared before GitDockRun binding publication"))?;
+            .ok_or_else(|| {
+                failed("runner container disappeared before GitDockRun binding publication")
+            })?;
         if current_container_id != container_id {
             return Err(failed(
                 "GitDockRun refuses to publish a binding after the runner container identity changed",

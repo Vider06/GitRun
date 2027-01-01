@@ -1149,7 +1149,8 @@ fn update_one(
         if docker::container_id(name)?.as_deref() != Some(expected_container_id) {
             return Err(docker::DockerError::Command(format!(
                 "GTUU runner {repo}/{name} changed Docker identity before retirement"
-            )).into());
+            ))
+            .into());
         }
 
         // Persist intent before removing the only Docker/GitHub inventory

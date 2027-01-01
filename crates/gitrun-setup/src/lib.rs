@@ -3275,7 +3275,6 @@ fn expected_service_link(link: &Path, expected_target: &Path) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
-#[cfg(not(any(kani, verus)))]
 fn control_manager_first_activation_required(
     scheduler_running: bool,
     migration_marker_exists: bool,

@@ -100,6 +100,23 @@ class XbpsInstallHookTests(unittest.TestCase):
         self.assertTrue(commands)
         self.assertTrue(all(command.startswith("status ") for command in commands))
 
+    def test_missing_service_link_is_left_untouched(self) -> None:
+        (self.service_root / "gitrun").unlink()
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            commands,
+            [
+                f"status {self.service_root}/gitrun-control",
+                f"-w 15 down {self.service_root}/gitrun-control",
+                f"-w 30 up {self.service_root}/gitrun-control",
+                f"status {self.service_root}/gitrun-gsr",
+                f"-w 15 down {self.service_root}/gitrun-gsr",
+                f"-w 30 up {self.service_root}/gitrun-gsr",
+            ],
+        )
+
     def test_failed_restart_fails_the_package_hook(self) -> None:
         result = self.run_hook(SV_FAIL_UP="1")
         self.assertNotEqual(result.returncode, 0)

@@ -804,14 +804,42 @@ pub fn recover_pending_conversions(
                         if runner.is_some_and(|runner| runner.busy) {
                             continue;
                         }
+                        // Match the missing-container recovery path: do not retire
+                        // a failed replacement unless another runner slot is available.
+                        let inventory = docker::managed_containers(&repo)?;
+                        let docker_occupied = other_live_runner_count(
+                            &name,
+                            inventory.iter().map(|container| {
+                                (container.name.as_str(), container.status.as_str())
+                            }),
+                        );
+                        let nonlocal_occupied = nonlocal_managed_runner_count(
+                            &name,
+                            runners.iter().map(|runner| (
+                                runner.name.as_str(),
+                                runner.is_online() || runner.busy,
+                                inventory.iter().any(|container| container.name == runner.name),
+                                runner.labels.iter().any(|label| {
+                                    label.name == "gitrun" || label.name == "gitrun-ci"
+                                }),
+                            )),
+                        );
+                        if docker_occupied.saturating_add(nonlocal_occupied)
+                            >= config.max_runners
+                        {
+                            continue;
+                        }
                         let registration_token = client.registration_token(&repo)?;
                         let secret_env =
                             (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
                         let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
                         #[cfg(target_os = "linux")]
-                        let _dock_lifecycle_guard =
+                        let dock_lifecycle_guard = Some(
                             crate::api_service::acquire_gitdock_lifecycle_guard(config.state_dir)
-                                .map_err(GtuuError::DockBinding)?;
+                                .map_err(GtuuError::DockBinding)?,
+                        );
+                        #[cfg(not(target_os = "linux"))]
+                        let dock_lifecycle_guard: Option<()> = None;
                         if runner_is_dock_bound(config, &repo, &name)? {
                             continue;
                         }
@@ -824,6 +852,9 @@ pub fn recover_pending_conversions(
                             client.delete_runner(&repo, runner.id)?;
                         }
                         docker::remove_container(&container_id)?;
+                        // The old identity is retired. Do not serialize unrelated
+                        // GitDockRun CONNECT requests behind replacement registration.
+                        drop(dock_lifecycle_guard);
                         if create_single_use_runner(
                             client,
                             config,

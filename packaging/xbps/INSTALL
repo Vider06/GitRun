@@ -54,6 +54,12 @@ post)
         # service is still down, allowing an upgrade to report success with
         # the Control Manager socket absent.
         if ! sv -w 15 down "$path" >/dev/null 2>&1; then
+          # A timed-out down request remains the desired runsv state. Restore
+          # the pre-upgrade up intent before reporting failure so runsv can
+          # restart the service when the old process eventually exits.
+          if ! sv up "$path" >/dev/null 2>&1; then
+            echo "gitrun XBPS: failed to restore active $service after stop timeout" >&2
+          fi
           echo "gitrun XBPS: failed to stop active $service for upgrade" >&2
           exit 1
         fi

@@ -3542,7 +3542,10 @@ fn wait_for_control_manager_ipc() -> Result<(), SetupError> {
                 && metadata.gid() == expected_gid
                 && metadata.permissions().mode() & 0o777 == 0o660
                 && metadata.nlink() == 1
-                && std::os::unix::net::UnixStream::connect(socket).is_ok()
+                && gitrun_updater::state::verify_control_manager_ipc(
+                    std::time::Duration::from_secs(2),
+                )
+                .is_ok()
             {
                 return Ok(());
             }

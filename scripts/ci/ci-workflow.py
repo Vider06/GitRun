@@ -3893,6 +3893,12 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
         wait_for = None if deadline is None else max(0.0, deadline - time.monotonic())
         try:
             item = lines.get(timeout=wait_for)
+        except KeyboardInterrupt:
+            terminate_owned_process_group()
+            reader.join(timeout=1.0)
+            if not reader.is_alive():
+                process.stdout.close()
+            raise
         except queue.Empty:
             timed_out = True
             terminate_owned_process_group()
@@ -3918,6 +3924,12 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
                 process.wait()
             else:
                 process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except KeyboardInterrupt:
+            terminate_owned_process_group()
+            reader.join(timeout=1.0)
+            if not reader.is_alive():
+                process.stdout.close()
+            raise
         except subprocess.TimeoutExpired:
             timed_out = True
             terminate_owned_process_group()

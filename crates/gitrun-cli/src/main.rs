@@ -1178,7 +1178,10 @@ fn doctor_service_status_is_inactive(
     )
     .to_ascii_lowercase();
     match manager.as_str() {
-        "systemd" => matches!(output.trim(), "inactive" | "failed" | "unknown"),
+        "systemd" => matches!(
+            output.trim(),
+            "inactive" | "failed" | "unknown" | "deactivating"
+        ),
         "OpenRC" => output.contains("status: stopped") || output.contains("status: crashed"),
         "runit" => output
             .lines()
@@ -1219,33 +1222,47 @@ fn capture_native_service_state(
 fn restore_native_service_state(
     snapshot: &[(gitrun_platform::ManagedService, bool)],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let manager = gitrun_platform::detect_service_manager()
+        .ok_or_else(|| std::io::Error::other("native service manager disappeared during rollback"))?;
+    let mut failures = Vec::new();
     for (service, was_active) in snapshot {
         let action = if *was_active {
             gitrun_platform::ServiceAction::Restart
         } else {
             gitrun_platform::ServiceAction::Stop
         };
-        // The action may return non-zero for an already-stopped service; the
-        // authoritative check below decides whether the original state is back.
-        let _ = run_managed_service_action(*service, action)?;
-        let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
-            std::io::Error::other("native service manager disappeared during rollback")
-        })?;
-        let status = run_managed_service_action(*service, gitrun_platform::ServiceAction::Status)?;
+        // Attempt every service even if one command or status check fails.
+        if let Err(error) = run_managed_service_action(*service, action) {
+            failures.push(format!("{service:?}: action failed: {error}"));
+            continue;
+        }
+        let status = match run_managed_service_action(*service, gitrun_platform::ServiceAction::Status) {
+            Ok(status) => status,
+            Err(error) => {
+                failures.push(format!("{service:?}: status query failed: {error}"));
+                continue;
+            }
+        };
         let active =
             doctor_service_status_is_active(manager, status.status.success(), &status.stdout);
         if active != *was_active
             || (!active
                 && !doctor_service_status_is_inactive(manager, &status.stdout, &status.stderr))
         {
-            return Err(std::io::Error::other(format!(
-                "rollback did not restore the original {:?} service state (expected active={was_active})",
-                service
-            ))
-            .into());
+            failures.push(format!(
+                "{service:?}: rollback did not restore expected active={was_active}"
+            ));
         }
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "one or more native services could not be restored: {}",
+            failures.join("; ")
+        ))
+        .into())
+    }
 }
 
 fn stop_scheduler_service_for_update() -> Result<(), Box<dyn std::error::Error>> {
@@ -3535,10 +3552,17 @@ fn doctor_service_status_is_active(
     stdout: &[u8],
 ) -> bool {
     command_succeeded
-        && (manager != gitrun_platform::ServiceManager::Runit
-            || String::from_utf8_lossy(stdout)
+        && match manager {
+            gitrun_platform::ServiceManager::Systemd => {
+                String::from_utf8_lossy(stdout).trim() == "active"
+            }
+            gitrun_platform::ServiceManager::OpenRc => String::from_utf8_lossy(stdout)
+                .to_ascii_lowercase()
+                .contains("status: started"),
+            gitrun_platform::ServiceManager::Runit => String::from_utf8_lossy(stdout)
                 .lines()
-                .any(|line| line.starts_with("run: ")))
+                .any(|line| line.starts_with("run: ")),
+        }
 }
 
 fn doctor_expected_protected_json_permissions() -> bool {

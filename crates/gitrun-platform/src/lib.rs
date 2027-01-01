@@ -234,23 +234,18 @@ pub fn service_command(
     service: ManagedService,
 ) -> ServiceCommand {
     let args = match manager {
-        ServiceManager::Systemd => {
-            let action = match action {
-                ServiceAction::Start => "start",
-                ServiceAction::Stop => "stop",
-                ServiceAction::Restart => "restart",
-                ServiceAction::Status => "is-active",
-            };
-            if action == "is-active" {
-                vec![
-                    action.to_owned(),
-                    "--quiet".to_owned(),
-                    service.systemd_unit().to_owned(),
-                ]
-            } else {
-                vec![action.to_owned(), service.systemd_unit().to_owned()]
-            }
-        }
+        ServiceManager::Systemd => match action {
+            ServiceAction::Start => vec!["start".into(), service.systemd_unit().into()],
+            ServiceAction::Stop => vec!["stop".into(), service.systemd_unit().into()],
+            ServiceAction::Restart => vec!["restart".into(), service.systemd_unit().into()],
+            // Return the explicit ActiveState even when the unit is inactive.
+            ServiceAction::Status => vec![
+                "show".into(),
+                "--property=ActiveState".into(),
+                "--value".into(),
+                service.systemd_unit().into(),
+            ],
+        },
         ServiceManager::OpenRc => {
             let action = match action {
                 ServiceAction::Start => "start",
@@ -319,15 +314,27 @@ fn trusted_service_definition(_path: &Path, _require_executable: bool) -> bool {
 
 #[cfg(not(any(kani, verus)))]
 pub fn service_is_installed(manager: ServiceManager, service: ManagedService) -> bool {
-    let paths = match manager {
-        ServiceManager::Systemd => service.systemd_unit_paths(),
-        ServiceManager::OpenRc => service.openrc_service_paths(),
-        ServiceManager::Runit => service.runit_service_paths(),
-    };
-    let require_executable = manager != ServiceManager::Systemd;
-    paths
-        .iter()
-        .any(|path| trusted_service_definition(Path::new(path), require_executable))
+    match manager {
+        ServiceManager::Systemd => service
+            .systemd_unit_paths()
+            .iter()
+            .any(|path| trusted_service_definition(Path::new(path), false)),
+        ServiceManager::OpenRc => service
+            .openrc_service_paths()
+            .iter()
+            .any(|path| trusted_service_definition(Path::new(path), true)),
+        ServiceManager::Runit => {
+            let definition = Path::new(service.runit_service_paths()[0]);
+            let link = Path::new(service.runit_service_path());
+            let definition_is_trusted = trusted_service_definition(definition, true);
+            let link_is_supervised = fs::symlink_metadata(link).is_ok_and(|metadata| {
+                metadata.file_type().is_symlink()
+                    && fs::canonicalize(link).ok()
+                        == definition.parent().and_then(|path| fs::canonicalize(path).ok())
+            });
+            definition_is_trusted && link_is_supervised
+        }
+    }
 }
 
 #[cfg(not(any(kani, verus)))]

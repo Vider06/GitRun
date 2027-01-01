@@ -894,8 +894,8 @@ fn control_manager_enabled() -> bool {
             // bounded IPC request verifies the socket and caller's group access.
             && control_manager_request_with_timeout(
                 "read",
-                "updater_info",
-                serde_json::json!({ "check": false }),
+                "updater_settings",
+                serde_json::json!({}),
                 std::time::Duration::from_secs(2),
             )
             .is_ok()

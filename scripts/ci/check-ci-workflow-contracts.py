@@ -64,6 +64,18 @@ for job in sorted(preflight):
     elif "cargo-lock" not in needs_for(jobs[job]):
         errors.append(f"{job} must wait for cargo-lock (detect + bootstrap)")
 
+for job in sorted(set(jobs) - exempt):
+    missing = preflight - needs_for(jobs[job])
+    if missing:
+        errors.append(
+            f"{job} must wait for mandatory preflight checks: {', '.join(sorted(missing))}"
+        )
+
+if "summary" not in jobs:
+    errors.append("missing final summary job")
+elif "verification-attestation" not in needs_for(jobs["summary"]):
+    errors.append("summary must depend on verification-attestation")
+
 errors.extend(ci_matrix_parallelism_contract_errors(workflow))
 
 errors.extend(ci_execution_contract_errors(workflow))

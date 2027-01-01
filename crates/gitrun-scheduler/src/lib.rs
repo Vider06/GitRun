@@ -2214,6 +2214,10 @@ fn execute(
     } = *context;
     match action {
         Action::RemoveExited { name } => {
+            #[cfg(target_os = "linux")]
+            let _dock_lifecycle_guard =
+                api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                    .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
             let container = expected_container(inventory, name)?;
             let expected_id = container.id.as_str();
@@ -2310,6 +2314,10 @@ fn execute(
             return Ok(Some((workload_id.clone(), *target_epoch)));
         }
         Action::RecreateOrphaned { name, permanent } => {
+            #[cfg(target_os = "linux")]
+            let _dock_lifecycle_guard =
+                api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                    .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
             let container = expected_container(inventory, name)?;
             let expected_id = container.id.as_str();

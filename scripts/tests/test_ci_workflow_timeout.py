@@ -42,6 +42,19 @@ class CiWorkflowTimeoutTests(unittest.TestCase):
                 "last diagnostic without newline", log.read_text(encoding="utf-8")
             )
 
+    def test_invalid_utf8_output_is_replaced_and_preserved(self) -> None:
+        script = "import sys; sys.stdout.buffer.write(b'before\\xffafter\\n')"
+        with tempfile.TemporaryDirectory(prefix="gitrun-ci-invalid-utf8-") as directory:
+            with patch.dict(os.environ, {"CI_LOGS": directory}):
+                result = MODULE.run_logged(
+                    "invalid utf8 reader regression",
+                    [sys.executable, "-c", script],
+                    timeout=2.0,
+                )
+            self.assertTrue(result)
+            log = Path(directory) / "invalid_utf8_reader_regression.log"
+            self.assertEqual(log.read_text(encoding="utf-8"), "before\\ufffdafter\\n")
+
     def test_timeout_still_applies_after_child_closes_both_output_streams(self) -> None:
         script = "import os,time; os.close(1); os.close(2); time.sleep(5)"
         with tempfile.TemporaryDirectory(

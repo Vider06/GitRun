@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+# Capture the service-manager state before APK replaces the service definition.
+# The privileged fix-update command consumes this one-shot record afterward.
+state_dir=/var/lib/gitrun
+[ -d "$state_dir" ] || exit 0
+[ ! -L "$state_dir" ] || exit 1
+[ "$(stat -c %u "$state_dir")" = "0" ] || exit 1
+mode="$(stat -c %a "$state_dir")"
+[ $((0$mode & 022)) -eq 0 ] || exit 1
+
+marker="$state_dir/control-manager-pre-upgrade-v1"
+[ ! -e "$marker" ] && [ ! -L "$marker" ] || exit 0
+
+if [ -f /etc/init.d/gitrun-control ] || [ -f /etc/sv/gitrun-control/run ]; then
+  state=disabled
+  if [ -L /etc/runlevels/default/gitrun-control ] || [ -L /var/service/gitrun-control ]; then
+    state=enabled
+  fi
+else
+  state=legacy
+fi
+
+umask 077
+temporary="$state_dir/.control-manager-pre-upgrade.$$"
+trap 'rm -f "$temporary"' EXIT HUP INT TERM
+( set -C; printf '%s\n' "$state" > "$temporary" )
+chmod 600 "$temporary"
+mv -f "$temporary" "$marker"
+trap - EXIT HUP INT TERM

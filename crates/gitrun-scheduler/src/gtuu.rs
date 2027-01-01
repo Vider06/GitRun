@@ -694,7 +694,40 @@ pub fn recover_pending_conversions(
                         "pending GTUU recovery for {repo}/{name} found a Docker name collision; refusing to touch a container whose identity changed"
                     )).into());
                 }
-                Some((container.id.clone(), container.permanent))
+                let permanent_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.permanent",
+                )?;
+                let dynamic_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.dynamic",
+                )?;
+                let ephemeral_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.ephemeral",
+                )?;
+                let parse_bool = |label: Option<String>, key: &str| -> Result<bool> {
+                    match label.as_deref() {
+                        Some("true") => Ok(true),
+                        Some("false") => Ok(false),
+                        _ => Err(docker::DockerError::Command(format!(
+                            "pending GTUU recovery for {repo}/{name} has a missing or invalid {key} ownership label"
+                        ))
+                        .into()),
+                    }
+                };
+                let permanent = parse_bool(permanent_label, "gitrun.permanent")?;
+                let dynamic = parse_bool(dynamic_label, "gitrun.dynamic")?;
+                let ephemeral = parse_bool(ephemeral_label, "gitrun.ephemeral")?;
+                if permanent == dynamic || permanent != container.permanent {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} has inconsistent permanent/dynamic ownership labels"
+                    )).into());
+                }
+                Some((container.id.clone(), ephemeral))
             }
             None => {
                 if docker::container_id(&name)?.is_some() {
@@ -706,15 +739,9 @@ pub fn recover_pending_conversions(
             }
         };
         match container_id {
-            Some((container_id, permanent)) => {
-                let ephemeral = docker::container_is_ephemeral(&container_id)?;
-                if permanent == ephemeral {
-                    return Err(docker::DockerError::Command(format!(
-                        "pending GTUU recovery for {repo}/{name} found inconsistent permanent/ephemeral role labels; refusing recovery"
-                    )).into());
-                }
+            Some((container_id, ephemeral)) => {
                 if ephemeral {
-                let initial_status = docker::container_status(&container_id)?;
+                    let initial_status = docker::container_status(&container_id)?;
                 let failed_before_registration = matches!(
                     initial_status.as_deref(),
                     Some("created" | "exited" | "dead")
@@ -761,14 +788,10 @@ pub fn recover_pending_conversions(
                         remove_pending_conversion(&marker)?;
                         recovered = recovered.saturating_add(1);
                     }
-                }
-            }
-                } else {
-                    if update_one(client, config, &repo, &name, new_image_id, false)?
+                } else if update_one(client, config, &repo, &name, new_image_id, false)?
                     == UpdateOutcome::Updated
-                    {
-                        recovered = recovered.saturating_add(1);
-                    }
+                {
+                    recovered = recovered.saturating_add(1);
                 }
             }
             None => {

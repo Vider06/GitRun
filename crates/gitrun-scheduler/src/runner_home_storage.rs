@@ -1828,9 +1828,9 @@ esac
         let expected_project = format!("project -C gitrun-{}", qgroup_id("runner-1"));
         let expected_xfs_path = xfs_rollback_root.join("runner-1");
         let expected_xfs_path = expected_xfs_path.to_str().unwrap();
-        assert!(rollback_log.lines().any(|line| {
-            line.contains(&expected_project) && line.contains(expected_xfs_path)
-        }));
+        assert!(rollback_log
+            .lines()
+            .any(|line| { line.contains(&expected_project) && line.contains(expected_xfs_path) }));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let orphan_root = harness_root.join("orphan-root");

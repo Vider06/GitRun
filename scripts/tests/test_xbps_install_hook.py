@@ -21,6 +21,23 @@ class XbpsInstallHookTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.log = self.root / "sv.log"
+        self.service_root = self.root / "var-service"
+        self.service_root.mkdir()
+        target = self.root / "service-definition"
+        target.mkdir()
+        for service in ("gitrun-control", "gitrun", "gitrun-gsr"):
+            (self.service_root / service).symlink_to(target, target_is_directory=True)
+
+        source = HOOK.read_text(encoding="utf-8")
+        original_path = 'path="/var/service/$service"'
+        if original_path not in source:
+            raise AssertionError("XBPS hook service path contract changed")
+        self.test_hook = self.root / "INSTALL"
+        self.test_hook.write_text(
+            source.replace(original_path, 'path="$TEST_SERVICE_ROOT/$service"'),
+            encoding="utf-8",
+        )
+
         fake_sv = self.bin / "sv"
         fake_sv.write_text(
             "#!/bin/sh\n"
@@ -45,11 +62,12 @@ class XbpsInstallHookTests(unittest.TestCase):
             {
                 "PATH": f"{self.bin}:{env.get('PATH', '')}",
                 "SV_LOG": str(self.log),
+                "TEST_SERVICE_ROOT": str(self.service_root),
                 **extra_env,
             }
         )
         return subprocess.run(
-            ["/bin/sh", str(HOOK), "post", "", "", "yes"],
+            ["/bin/sh", str(self.test_hook), "post", "", "", "yes"],
             check=False,
             capture_output=True,
             text=True,

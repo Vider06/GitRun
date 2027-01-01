@@ -3218,7 +3218,7 @@ pub fn ensure_control_manager_service_with_binary(
                 );
             let migration_marker_exists = control_manager_migration_marker_exists()?;
             let activation_link_exists = control_manager_activation_link_exists(manager);
-            if scheduler_running && !migration_marker_exists {
+            if !migration_marker_exists && (scheduler_running || activation_link_exists) {
                 if control_manager_first_activation_required(
                     scheduler_running,
                     migration_marker_exists,

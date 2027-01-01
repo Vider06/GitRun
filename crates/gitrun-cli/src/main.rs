@@ -833,6 +833,7 @@ fn update_command(
             destination: gitrun_binary.clone(),
             required: true,
         }];
+        let native_service_state = capture_native_service_state()?;
         let backup = apply_installed_update(
             &archive,
             &target,
@@ -865,11 +866,11 @@ fn update_command(
             // Release the lock only after rolling back, before attempting to
             // bring the previous scheduler process back.
             drop(gtuu_lock.take());
-            let restart_error = restart_scheduler_service().err();
+            let service_restore_error = restore_native_service_state(&native_service_state).err();
             return Err(format!(
-                "unable to stop scheduler before completing the system update: {error}; rollback: {}; scheduler recovery: {}",
+                "unable to stop scheduler before completing the system update: {error}; rollback: {}; native service recovery: {}",
                 rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                restart_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
             ).into());
         }
 
@@ -907,11 +908,11 @@ fn update_command(
                     &backup_root,
                 )
                 .err();
-                let restart_error = restart_scheduler_service().err();
+                let service_restore_error = restore_native_service_state(&native_service_state).err();
                 return Err(format!(
-                    "runner image refresh / GTUU reconciliation failed: {error}; GitRun rollback: {}; scheduler recovery: {}",
+                    "runner image refresh / GTUU reconciliation failed: {error}; GitRun rollback: {}; native service recovery: {}",
                     rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                    restart_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+                    service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
                 ).into());
             }
         }
@@ -931,17 +932,17 @@ fn update_command(
                 &backup_root,
             )
             .err();
-            let service_restore_error = gitrun_setup::ensure_control_manager_service_with_binary(
+            let definition_restore_error = gitrun_setup::ensure_control_manager_service_with_binary(
                 desktop_uid,
                 &gitrun_binary,
             )
             .err();
-            let scheduler_restore_error = restart_scheduler_service().err();
+            let service_restore_error = restore_native_service_state(&native_service_state).err();
             return Err(format!(
-                "Control Manager installation failed: {error}; rollback: {}; native service recovery: {}; scheduler recovery: {}",
+                "Control Manager installation failed: {error}; rollback: {}; native service definition recovery: {}; original service-state recovery: {}",
                 rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                scheduler_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+                definition_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
+                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
             ).into());
         }
 
@@ -954,17 +955,17 @@ fn update_command(
                 &backup_root,
             )
             .err();
-            let service_restore_error = gitrun_setup::ensure_control_manager_service_with_binary(
+            let definition_restore_error = gitrun_setup::ensure_control_manager_service_with_binary(
                 desktop_uid,
                 &gitrun_binary,
             )
             .err();
-            let scheduler_restore_error = restart_scheduler_service().err();
+            let service_restore_error = restore_native_service_state(&native_service_state).err();
             return Err(format!(
-                "updater-stopped scheduler could not be restarted: {error}; rollback: {}; service recovery: {}; scheduler recovery: {}",
+                "updater-stopped scheduler could not be restarted: {error}; rollback: {}; service definition recovery: {}; original service-state recovery: {}",
                 rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                scheduler_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+                definition_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
+                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
             ).into());
         }
 
@@ -982,20 +983,20 @@ fn update_command(
                 config_path.as_deref(),
                 &backup_root,
             );
-            let service_restore_result = gitrun_setup::ensure_control_manager_service_with_binary(
+            let service_definition_restore_result = gitrun_setup::ensure_control_manager_service_with_binary(
                 desktop_uid,
                 &gitrun_binary,
             );
-            let scheduler_restore_result = restart_scheduler_service();
+            let service_state_restore_result = restore_native_service_state(&native_service_state);
             let mut recovery_errors = Vec::new();
             if let Err(rollback_error) = rollback_result {
                 recovery_errors.push(format!("rollback failed: {rollback_error}"));
             }
-            if let Err(restore_error) = service_restore_result {
-                recovery_errors.push(format!("native service restore failed: {restore_error}"));
+            if let Err(restore_error) = service_definition_restore_result {
+                recovery_errors.push(format!("native service definition restore failed: {restore_error}"));
             }
-            if let Err(scheduler_error) = scheduler_restore_result {
-                recovery_errors.push(format!("scheduler restore failed: {scheduler_error}"));
+            if let Err(service_error) = service_state_restore_result {
+                recovery_errors.push(format!("original native service state restore failed: {service_error}"));
             }
             let recovery = if recovery_errors.is_empty() {
                 "rollback and scheduler recovery succeeded".to_owned()
@@ -1155,6 +1156,101 @@ fn run_managed_service_action(
         .args(spec.args)
         .output()
         .map_err(Into::into)
+}
+
+fn doctor_service_status_is_inactive(
+    manager: gitrun_platform::ServiceManager,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> bool {
+    let output = format!(
+        "{}\\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    )
+    .to_ascii_lowercase();
+    match manager.as_str() {
+        "systemd" => matches!(output.trim(), "inactive" | "failed" | "unknown"),
+        "openrc" => output.contains("status: stopped") || output.contains("status: crashed"),
+        "runit" => output.lines().any(|line| line.trim_start().starts_with("down: ")),
+        _ => false,
+    }
+}
+
+fn capture_native_service_state(
+) -> Result<Vec<(gitrun_platform::ManagedService, bool)>, Box<dyn std::error::Error>> {
+    let Some(manager) = gitrun_platform::detect_service_manager() else {
+        return Ok(Vec::new());
+    };
+    let mut snapshot = Vec::new();
+    for service in [
+        gitrun_platform::ManagedService::ControlManager,
+        gitrun_platform::ManagedService::Scheduler,
+        gitrun_platform::ManagedService::Gsr,
+    ] {
+        if !gitrun_platform::service_is_installed(manager, service) {
+            continue;
+        }
+        let output = run_managed_service_action(service, gitrun_platform::ServiceAction::Status)?;
+        let active = doctor_service_status_is_active(
+            manager,
+            output.status.success(),
+            &output.stdout,
+        );
+        if !active
+            && !doctor_service_status_is_inactive(manager, &output.stdout, &output.stderr)
+        {
+            return Err(std::io::Error::other(format!(
+                "cannot safely snapshot the original {:?} service state for rollback",
+                service
+            ))
+            .into());
+        }
+        snapshot.push((service, active));
+    }
+    Ok(snapshot)
+}
+
+fn restore_native_service_state(
+    snapshot: &[(gitrun_platform::ManagedService, bool)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for (service, was_active) in snapshot {
+        let action = if *was_active {
+            gitrun_platform::ServiceAction::Restart
+        } else {
+            gitrun_platform::ServiceAction::Stop
+        };
+        // The action may return non-zero for an already-stopped service; the
+        // authoritative check below decides whether the original state is back.
+        let _ = run_managed_service_action(*service, action)?;
+        let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
+            std::io::Error::other("native service manager disappeared during rollback")
+        })?;
+        let status = run_managed_service_action(
+            *service,
+            gitrun_platform::ServiceAction::Status,
+        )?;
+        let active = doctor_service_status_is_active(
+            manager,
+            status.status.success(),
+            &status.stdout,
+        );
+        if active != *was_active
+            || (!active
+                && !doctor_service_status_is_inactive(
+                    manager,
+                    &status.stdout,
+                    &status.stderr,
+                ))
+        {
+            return Err(std::io::Error::other(format!(
+                "rollback did not restore the original {:?} service state (expected active={was_active})",
+                service
+            ))
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn stop_scheduler_service_for_update() -> Result<(), Box<dyn std::error::Error>> {

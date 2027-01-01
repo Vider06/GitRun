@@ -1172,7 +1172,7 @@ fn doctor_service_status_is_inactive(
     stderr: &[u8],
 ) -> bool {
     let output = format!(
-        "{}\\n{}",
+        "{}\n{}",
         String::from_utf8_lossy(stdout),
         String::from_utf8_lossy(stderr)
     )

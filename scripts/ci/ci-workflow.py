@@ -3891,7 +3891,9 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
                 timed_out = True
                 terminate_owned_process_group()
                 break
-            wait_for = None if deadline is None else max(0.0, deadline - time.monotonic())
+            wait_for = (
+                None if deadline is None else max(0.0, deadline - time.monotonic())
+            )
             try:
                 item = lines.get(timeout=wait_for)
             except queue.Empty:
@@ -3909,7 +3911,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             rendered = cargo_console_text(item) if is_cargo else item
             if rendered:
                 print(rendered, end="", flush=True)
-    
+
         # EOF on stdout does not imply the child has exited. Conversely, a
         # descendant may keep stdout open after the direct child exits. Both waits
         # are bounded by the same deadline.
@@ -3922,14 +3924,16 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             except subprocess.TimeoutExpired:
                 timed_out = True
                 terminate_owned_process_group()
-    
+
         if timed_out:
             # Preserve every queued diagnostic, including a final partial line,
             # without requiring EOF from a descendant outside the owned group.
             drain_deadline = time.monotonic() + 0.5
             while not reader_finished and time.monotonic() < drain_deadline:
                 try:
-                    item = lines.get(timeout=max(0.0, drain_deadline - time.monotonic()))
+                    item = lines.get(
+                        timeout=max(0.0, drain_deadline - time.monotonic())
+                    )
                 except queue.Empty:
                     break
                 if item is None:
@@ -3949,7 +3953,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
         returncode = (
             process.returncode if process.returncode is not None else process.wait()
         )
-    
+
     except KeyboardInterrupt:
         # Cover interrupts from every point in the streaming loop, not only
         # queue.get()/wait(): stdout rendering and queue processing can also

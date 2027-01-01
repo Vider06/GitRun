@@ -3217,17 +3217,29 @@ pub fn ensure_control_manager_service_with_binary(
                     gitrun_platform::ManagedService::Scheduler,
                 );
             let migration_marker_exists = control_manager_migration_marker_exists()?;
+            let pre_upgrade_state = control_manager_pre_upgrade_state()?;
             let activation_link_exists = control_manager_activation_link_exists(manager);
-            if !migration_marker_exists && (scheduler_running || activation_link_exists) {
-                if control_manager_first_activation_required(
-                    scheduler_running,
-                    migration_marker_exists,
-                    activation_link_exists,
-                ) {
-                    start_gitrun_service(manager, &program, "gitrun-control", false)?;
-                    wait_for_control_manager_ipc()?;
-                }
+            let activate_control_manager = control_manager_first_activation_required(
+                scheduler_running,
+                migration_marker_exists,
+                pre_upgrade_state,
+                activation_link_exists,
+            );
+            let record_migration = control_manager_migration_should_record(
+                scheduler_running,
+                migration_marker_exists,
+                pre_upgrade_state,
+                activation_link_exists,
+            );
+            if activate_control_manager {
+                start_gitrun_service(manager, &program, "gitrun-control", false)?;
+                wait_for_control_manager_ipc()?;
+            }
+            if record_migration {
                 mark_control_manager_migration_complete()?;
+            }
+            if migration_marker_exists || record_migration {
+                clear_control_manager_pre_upgrade_state()?;
             }
         }
     }
@@ -3267,9 +3279,85 @@ fn expected_service_link(link: &Path, expected_target: &Path) -> bool {
 fn control_manager_first_activation_required(
     scheduler_running: bool,
     migration_marker_exists: bool,
+    pre_upgrade_state: Option<&str>,
     activation_link_exists: bool,
 ) -> bool {
-    scheduler_running && !migration_marker_exists && !activation_link_exists
+    !migration_marker_exists
+        && scheduler_running
+        && match pre_upgrade_state {
+            Some("legacy") => true,
+            Some("enabled") => !activation_link_exists,
+            Some("disabled") | None => false,
+            Some(_) => false,
+        }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn control_manager_migration_should_record(
+    scheduler_running: bool,
+    migration_marker_exists: bool,
+    pre_upgrade_state: Option<&str>,
+    activation_link_exists: bool,
+) -> bool {
+    !migration_marker_exists
+        && match pre_upgrade_state {
+            Some("legacy") => scheduler_running,
+            Some("enabled") => scheduler_running || activation_link_exists,
+            Some("disabled") => true,
+            None => activation_link_exists,
+            Some(_) => false,
+        }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn control_manager_pre_upgrade_state() -> Result<Option<&'static str>, SetupError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let marker = Path::new("/var/lib/gitrun/control-manager-pre-upgrade-v1");
+    let metadata = match fs::symlink_metadata(marker) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(SetupError::Command(format!(
+                "inspect Control Manager pre-upgrade state: {error}"
+            )))
+        }
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.nlink() != 1
+        || metadata.permissions().mode() & 0o777 != 0o600
+    {
+        return Err(SetupError::Command(
+            "Control Manager pre-upgrade state is not a trusted root-owned file".into(),
+        ));
+    }
+    let contents = fs::read_to_string(marker)?;
+    match contents.trim() {
+        "legacy" => Ok(Some("legacy")),
+        "enabled" => Ok(Some("enabled")),
+        "disabled" => Ok(Some("disabled")),
+        _ => Err(SetupError::Command(
+            "Control Manager pre-upgrade state has an invalid value".into(),
+        )),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn clear_control_manager_pre_upgrade_state() -> Result<(), SetupError> {
+    let marker = Path::new("/var/lib/gitrun/control-manager-pre-upgrade-v1");
+    match fs::symlink_metadata(marker) {
+        Ok(_) => fs::remove_file(marker).map_err(|error| {
+            SetupError::Command(format!(
+                "remove consumed Control Manager pre-upgrade state: {error}"
+            ))
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(SetupError::Command(format!(
+            "inspect consumed Control Manager pre-upgrade state: {error}"
+        ))),
+    }
 }
 
 fn control_manager_migration_marker_exists() -> Result<bool, SetupError> {
@@ -5856,25 +5944,62 @@ fn main() {}
 
 #[cfg(test)]
 mod control_manager_first_activation_tests {
-    use super::control_manager_first_activation_required;
+    use super::{
+        control_manager_first_activation_required, control_manager_migration_should_record,
+    };
 
     #[test]
-    fn migrates_a_configured_legacy_host_once_when_no_activation_exists() {
-        assert!(control_manager_first_activation_required(true, false, false));
+    fn activates_a_legacy_configured_host_when_the_scheduler_is_running() {
+        assert!(control_manager_first_activation_required(
+            true, false, Some("legacy"), false
+        ));
     }
 
     #[test]
-    fn preserves_an_intentionally_disabled_service_after_migration() {
-        assert!(!control_manager_first_activation_required(true, true, false));
+    fn preserves_a_previously_disabled_control_manager() {
+        assert!(!control_manager_first_activation_required(
+            true, false, Some("disabled"), false
+        ));
+        assert!(control_manager_migration_should_record(
+            true, false, Some("disabled"), false
+        ));
     }
 
     #[test]
-    fn records_existing_activation_without_restarting_a_stopped_service() {
-        assert!(!control_manager_first_activation_required(true, false, true));
+    fn restores_a_previously_enabled_service_if_package_upgrade_removed_its_link() {
+        assert!(control_manager_first_activation_required(
+            true, false, Some("enabled"), false
+        ));
     }
 
     #[test]
-    fn does_not_activate_control_manager_without_a_running_scheduler() {
-        assert!(!control_manager_first_activation_required(false, false, false));
+    fn does_not_restart_an_enabled_service_with_its_activation_link() {
+        assert!(!control_manager_first_activation_required(
+            true, false, Some("enabled"), true
+        ));
+    }
+
+    #[test]
+    fn defers_legacy_activation_until_the_scheduler_is_running() {
+        assert!(!control_manager_first_activation_required(
+            false, false, Some("legacy"), false
+        ));
+        assert!(!control_manager_migration_should_record(
+            false, false, Some("legacy"), false
+        ));
+    }
+
+    #[test]
+    fn does_not_guess_when_the_package_pre_upgrade_hook_did_not_run() {
+        assert!(!control_manager_first_activation_required(
+            true, false, None, false
+        ));
+    }
+
+    #[test]
+    fn existing_migration_marker_prevents_reactivation() {
+        assert!(!control_manager_first_activation_required(
+            true, true, Some("legacy"), false
+        ));
     }
 }

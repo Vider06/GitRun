@@ -369,7 +369,10 @@ def main() -> int:
         )[0]
         status_helper = setup.split("fn service_status_is_active", 1)
         if len(status_helper) != 2:
-            fail("gitrun-setup: missing shared service-status interpretation helper", errors)
+            fail(
+                "gitrun-setup: missing shared service-status interpretation helper",
+                errors,
+            )
             status_helper_body = ""
         else:
             status_helper_body = status_helper[1].split(
@@ -379,7 +382,8 @@ def main() -> int:
             "expected_runit_service_link(&link, service_name)" not in runit_restart_body
             or "service_status_is_active(manager, output.status.success(), &output.stdout)"
             not in runit_restart_body
-            or "ServiceManager::Runit => runit_status_is_running(output)" not in status_helper_body
+            or "ServiceManager::Runit => runit_status_is_running(output)"
+            not in status_helper_body
             or "read_link(link)" not in setup
             or "symlink_metadata(link)" not in setup
         ):

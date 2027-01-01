@@ -2542,12 +2542,80 @@ fn execute(
             }
 
             // A previous attempt may have created the deterministic successor
-            // before crashing. Never create a second container under a new name;
-            // preserve the recovery record for explicit reconciliation instead.
-            if docker::container_id_on(&record.host, successor_name)?.is_some() {
-                return Err(std::io::Error::other(format!(
-                    "recovery successor {repo}/{successor_name} already exists; preserving the recovery record rather than creating a duplicate"
-                )).into());
+            // before crashing. Verify its immutable GitRun labels and adopt the
+            // same container; never mint a second random successor identity.
+            if let Some(successor_id) = docker::container_id_on(&record.host, successor_name)? {
+                let managed = docker::container_label_on(
+                    &record.host,
+                    &successor_id,
+                    "gitrun.runner",
+                )?
+                .as_deref()
+                    == Some("true")
+                    && docker::container_label_on(
+                        &record.host,
+                        &successor_id,
+                        "gitrun.managed",
+                    )?
+                    .as_deref()
+                        == Some("true")
+                    && docker::container_label_on(
+                        &record.host,
+                        &successor_id,
+                        "gitrun.repo",
+                    )?
+                    .as_deref()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(repo))
+                    && docker::container_label_on(
+                        &record.host,
+                        &successor_id,
+                        "gitrun.permanent",
+                    )?
+                    .as_deref()
+                        == Some(if record.permanent { "true" } else { "false" });
+                if !managed {
+                    return Err(std::io::Error::other(format!(
+                        "recovery successor name {repo}/{successor_name} is occupied by a container without the expected GitRun identity labels"
+                    ))
+                    .into());
+                }
+                let Some(successor_runner) =
+                    runners.iter().find(|runner| runner.name == successor_name)
+                else {
+                    // Docker creation completed but registration may still be
+                    // in flight. Keep the durable recovery record and retry
+                    // this exact identity on the next reconciliation.
+                    return Ok(None);
+                };
+                let expected_labels = docker::container_label_on(
+                    &record.host,
+                    &successor_id,
+                    "gitrun.runner_labels",
+                )?
+                .ok_or_else(|| {
+                    std::io::Error::other(
+                        "recovery successor is missing its persisted runner-label identity",
+                    )
+                })?;
+                let github_labels: Vec<&str> = successor_runner
+                    .labels
+                    .iter()
+                    .map(|label| label.name.as_str())
+                    .collect();
+                if !expected_labels
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
+                    .all(|expected| github_labels.contains(&expected))
+                {
+                    return Err(std::io::Error::other(format!(
+                        "recovery successor {repo}/{successor_name} GitHub labels do not match its managed Docker identity"
+                    ))
+                    .into());
+                }
+                state.clear_orphan_recovery_record(name)?;
+                state.clear_recovery(name);
+                return Ok(None);
             }
 
             // A missing container is already retired; otherwise this action

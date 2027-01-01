@@ -167,7 +167,10 @@ jobs:
 """
         errors = helper.ci_execution_contract_errors(workflow)
         self.assertTrue(
-            any("summary must depend on verification-attestation" in error for error in errors)
+            any(
+                "summary must depend on verification-attestation" in error
+                for error in errors
+            )
         )
         valid_workflow = workflow.replace(
             "needs: cargo-lock", "needs: verification-attestation"

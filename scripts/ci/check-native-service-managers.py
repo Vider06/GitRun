@@ -282,7 +282,9 @@ def main() -> int:
         "systemd_unit()",
         '"/run/systemd/system"',
         'init_name == "systemd"',
-        '"is-active"',
+        '"show"',
+        '"--property=ActiveState"',
+        '"--value"',
         "trusted_service_manager_binary",
     ):
         if marker not in platform:

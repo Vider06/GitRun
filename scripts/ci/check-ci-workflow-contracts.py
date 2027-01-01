@@ -76,6 +76,33 @@ if "summary" not in jobs:
 elif "verification-attestation" not in needs_for(jobs["summary"]):
     errors.append("summary must depend on verification-attestation")
 
+required_commands = {
+    "python-quality": (
+        "python-quality-setup",
+        "python-compile",
+        "python-lint",
+        "python-tests",
+    ),
+    "workflows": (
+        "check-secret-patterns.py",
+        "--defer-failure",
+        "--fail-on-findings",
+        "check-ci-workflow-contracts.py",
+        "actionlint",
+        "zizmor-audit",
+    ),
+}
+for job_name, required in required_commands.items():
+    if job_name not in jobs:
+        errors.append(f"missing required validation job: {job_name}")
+        continue
+    commands = re.findall(r"(?m)^\s+run:\s*(.+)$", jobs[job_name])
+    for token in required:
+        if not any(token in command for command in commands):
+            errors.append(
+                f"{job_name} is missing required validation command/token: {token}"
+            )
+
 errors.extend(ci_matrix_parallelism_contract_errors(workflow))
 
 errors.extend(ci_execution_contract_errors(workflow))

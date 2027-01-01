@@ -1766,7 +1766,7 @@ esac
             rollback_root.join("runner-1").to_str().unwrap()
         ));
         assert!(rollback_log.contains("btrfs qgroup destroy"));
-        assert!(rollback_log.contains(&format!("0/{}", qgroup_id("runner-1"))));
+        assert!(rollback_log.contains(&format!("1/{}", qgroup_id("runner-1"))));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let collision_root = harness_root.join("collision-root");

@@ -2203,7 +2203,8 @@ pub fn start_control_manager_service() -> Result<(), SetupError> {
             manager.as_str()
         ))
     })?;
-    start_gitrun_service(manager, &program, "gitrun-control", true)
+    start_gitrun_service(manager, &program, "gitrun-control", true)?;
+    mark_control_manager_migration_complete()
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -3183,21 +3184,11 @@ pub fn ensure_control_manager_service_with_binary(
         }
         gitrun_platform::ServiceManager::OpenRc | gitrun_platform::ServiceManager::Runit => {
             // Reinstall definitions without changing the administrator's
-            // enabled/disabled or active/inactive choices. The first-install
-            // bootstrap path is responsible for enabling services. Capture
-            // whether the Control Manager definition existed before replacing
-            // it: an absent activation link alone cannot distinguish a legacy
-            // installation that needs migration from an intentionally disabled
-            // Control Manager.
-            let control_manager_definition_preexisting = match manager {
-                gitrun_platform::ServiceManager::OpenRc => {
-                    Path::new("/etc/init.d/gitrun-control").is_file()
-                }
-                gitrun_platform::ServiceManager::Runit => {
-                    Path::new("/etc/sv/gitrun-control/run").is_file()
-                }
-                gitrun_platform::ServiceManager::Systemd => true,
-            };
+            // enabled/disabled or active/inactive choices. First activation is
+            // tracked in persistent state rather than inferred from the
+            // definition file: package managers may install that file before
+            // this repair command runs. Once the marker exists, an absent
+            // activation link is an intentional administrator choice.
             let recovery_installed = Path::new("/usr/local/bin/gitrun-recovery").is_file();
             install_gitrun_service_definitions(recovery_installed).map_err(|error| {
                 SetupError::Command(format!(
@@ -3213,21 +3204,25 @@ pub fn ensure_control_manager_service_with_binary(
                     ))
                 })?;
             restart_active_gitrun_services(manager, &program)?;
-            // First-activation migration: if the Scheduler is already running
-            // but no Control Manager activation link existed in the native
-            // service manager, enable/start the newly introduced service.
-            // A service that remains linked/enabled but is stopped is preserved.
+            // Migrate an existing configured host exactly once. The marker
+            // survives package upgrades and records that the administrator's
+            // activation choice has already been observed. This handles the
+            // case where package extraction installed the service definition
+            // before fix-update, while preserving a deliberately disabled
+            // service on every subsequent repair.
             if manager != gitrun_platform::ServiceManager::Systemd
                 && service_is_running(
                     manager,
                     &program,
                     gitrun_platform::ManagedService::Scheduler,
                 )
-                && !control_manager_definition_preexisting
-                && !control_manager_activation_link_exists(manager)
+                && !control_manager_migration_marker_exists()?
             {
-                start_gitrun_service(manager, &program, "gitrun-control", false)?;
-                wait_for_control_manager_ipc()?;
+                if !control_manager_activation_link_exists(manager) {
+                    start_gitrun_service(manager, &program, "gitrun-control", false)?;
+                    wait_for_control_manager_ipc()?;
+                }
+                mark_control_manager_migration_complete()?;
             }
         }
     }
@@ -3260,6 +3255,44 @@ fn expected_service_link(link: &Path, expected_target: &Path) -> bool {
                 .ok()
                 .is_some_and(|expected| actual == expected)
         })
+}
+
+#[cfg(not(any(kani, verus)))]
+fn control_manager_migration_marker_exists() -> Result<bool, SetupError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let marker = Path::new("/var/lib/gitrun/control-manager-activation-v1");
+    let metadata = match fs::symlink_metadata(marker) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(SetupError::Command(format!(
+                "inspect Control Manager migration marker: {error}"
+            )))
+        }
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.nlink() != 1
+        || metadata.permissions().mode() & 0o077 != 0
+        || fs::read_to_string(marker).ok().as_deref() != Some("v1\\n")
+    {
+        return Err(SetupError::Command(
+            "Control Manager migration marker is not a trusted root-owned file".into(),
+        ));
+    }
+    Ok(true)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn mark_control_manager_migration_complete() -> Result<(), SetupError> {
+    ensure_directory(Path::new("/var/lib/gitrun"), 0o755)?;
+    write_resource(
+        Path::new("/var/lib/gitrun/control-manager-activation-v1"),
+        "v1\\n",
+        0o600,
+    )
 }
 
 #[cfg(not(any(kani, verus)))]

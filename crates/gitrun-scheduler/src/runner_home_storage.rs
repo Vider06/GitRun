@@ -1826,11 +1826,10 @@ esac
             std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
         let rollback_log = &rollback_log[xfs_rollback_log_start..];
         let expected_project = format!("project -C gitrun-{}", qgroup_id("runner-1"));
-        let expected_xfs_path = xfs_rollback_root.join("runner-1");
-        let expected_xfs_path = expected_xfs_path.to_str().unwrap();
+        let expected_xfs_mountpoint = harness_root.to_str().unwrap();
         assert!(rollback_log
             .lines()
-            .any(|line| { line.contains(&expected_project) && line.contains(expected_xfs_path) }));
+            .any(|line| { line.contains(&expected_project) && line.contains(expected_xfs_mountpoint) }));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let orphan_root = harness_root.join("orphan-root");

@@ -1227,22 +1227,22 @@ mod service_status_tests {
         assert!(service_status_is_active(
             ServiceManager::Systemd,
             true,
-            b"active\\n",
+            b"active\n",
         ));
         assert!(!service_status_is_active(
             ServiceManager::Systemd,
             true,
-            b"inactive\\n",
+            b"inactive\n",
         ));
         assert!(!service_status_is_active(
             ServiceManager::OpenRc,
             true,
-            b" * status: stopped\\n",
+            b" * status: stopped\n",
         ));
         assert!(service_status_is_active(
             ServiceManager::OpenRc,
             true,
-            b" * status: started\\n",
+            b" * status: started\n",
         ));
     }
 }

@@ -7115,32 +7115,32 @@ mod doctor_service_status_tests {
         assert!(doctor_service_status_is_active(
             ServiceManager::Systemd,
             true,
-            b"active\\n",
+            b"active\n",
         ));
         assert!(!doctor_service_status_is_active(
             ServiceManager::Systemd,
             true,
-            b"inactive\\n",
+            b"inactive\n",
         ));
         assert!(!doctor_service_status_is_active(
             ServiceManager::Systemd,
             false,
-            b"active\\n",
+            b"active\n",
         ));
         assert!(doctor_service_status_is_active(
             ServiceManager::OpenRc,
             true,
-            b" * status: started\\n",
+            b" * status: started\n",
         ));
         assert!(!doctor_service_status_is_active(
             ServiceManager::OpenRc,
             true,
-            b" * status: stopped\\n",
+            b" * status: stopped\n",
         ));
         assert!(!doctor_service_status_is_active(
             ServiceManager::OpenRc,
             false,
-            b" * status: started\\n",
+            b" * status: started\n",
         ));
     }
 
@@ -7153,12 +7153,12 @@ mod doctor_service_status_tests {
         ));
         assert!(doctor_service_status_is_inactive(
             ServiceManager::OpenRc,
-            b" * status: stopped\\n",
+            b" * status: stopped\n",
             b"",
         ));
         assert!(doctor_service_status_is_inactive(
             ServiceManager::Runit,
-            b"down: /var/service/gitrun-control: 0s\\n",
+            b"down: /var/service/gitrun-control: 0s\n",
             b"",
         ));
     }

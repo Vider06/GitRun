@@ -815,18 +815,20 @@ pub fn recover_pending_conversions(
                         );
                         let nonlocal_occupied = nonlocal_managed_runner_count(
                             &name,
-                            runners.iter().map(|runner| (
-                                runner.name.as_str(),
-                                runner.is_online() || runner.busy,
-                                inventory.iter().any(|container| container.name == runner.name),
-                                runner.labels.iter().any(|label| {
-                                    label.name == "gitrun" || label.name == "gitrun-ci"
-                                }),
-                            )),
+                            runners.iter().map(|runner| {
+                                (
+                                    runner.name.as_str(),
+                                    runner.is_online() || runner.busy,
+                                    inventory
+                                        .iter()
+                                        .any(|container| container.name == runner.name),
+                                    runner.labels.iter().any(|label| {
+                                        label.name == "gitrun" || label.name == "gitrun-ci"
+                                    }),
+                                )
+                            }),
                         );
-                        if docker_occupied.saturating_add(nonlocal_occupied)
-                            >= config.max_runners
-                        {
+                        if docker_occupied.saturating_add(nonlocal_occupied) >= config.max_runners {
                             continue;
                         }
                         let registration_token = client.registration_token(&repo)?;

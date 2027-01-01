@@ -83,7 +83,9 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
     return errors
 
 
-def ci_matrix_parallelism_contract_errors(workflow: str, expected: int = 4) -> list[str]:
+def ci_matrix_parallelism_contract_errors(
+    workflow: str, expected: int = 4
+) -> list[str]:
     """Require every matrix job to declare the configured strategy parallelism."""
     try:
         document = yaml.safe_load(workflow)

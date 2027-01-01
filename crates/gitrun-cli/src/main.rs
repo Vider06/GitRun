@@ -1168,6 +1168,7 @@ fn run_managed_service_action(
 
 fn doctor_service_status_is_inactive(
     manager: gitrun_platform::ServiceManager,
+    command_succeeded: bool,
     stdout: &[u8],
     stderr: &[u8],
 ) -> bool {
@@ -1178,10 +1179,10 @@ fn doctor_service_status_is_inactive(
     )
     .to_ascii_lowercase();
     match manager.as_str() {
-        "systemd" => matches!(
-            output.trim(),
-            "inactive" | "failed" | "unknown" | "deactivating"
-        ),
+        // systemctl show succeeds for a loaded but stopped unit. Require
+        // a successful query as well as an explicit terminal inactive state;
+        // never turn a failed systemctl invocation into a rollback snapshot.
+        "systemd" => command_succeeded && matches!(output.trim(), "inactive" | "failed"),
         "OpenRC" => output.contains("status: stopped") || output.contains("status: crashed"),
         "runit" => output
             .lines()
@@ -1221,7 +1222,12 @@ fn capture_native_service_state(
         let output = run_managed_service_action(service, gitrun_platform::ServiceAction::Status)?;
         let active =
             doctor_service_status_is_active(manager, output.status.success(), &output.stdout);
-        if !active && !doctor_service_status_is_inactive(manager, &output.stdout, &output.stderr) {
+        if !active && !doctor_service_status_is_inactive(
+                manager,
+                output.status.success(),
+                &output.stdout,
+                &output.stderr,
+            ) {
             return Err(std::io::Error::other(format!(
                 "cannot safely snapshot the original {:?} service state for rollback",
                 service
@@ -1277,7 +1283,12 @@ fn restore_native_service_state(
             doctor_service_status_is_active(manager, status.status.success(), &status.stdout);
         if active != was_active
             || (!active
-                && !doctor_service_status_is_inactive(manager, &status.stdout, &status.stderr))
+                && !doctor_service_status_is_inactive(
+                    manager,
+                    status.status.success(),
+                    &status.stdout,
+                    &status.stderr,
+                ))
         {
             failures.push(format!(
                 "{service:?}: rollback did not restore expected active={was_active}"
@@ -7144,20 +7155,75 @@ mod doctor_service_status_tests {
         ));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_snapshot_recognizes_a_real_loaded_stopped_unit() {
+        use std::fs;
+        use std::process::Command;
+
+        // This is an integration check, not a mock: create a transiently
+        // installed unit definition and ask the host systemd manager for its
+        // actual ActiveState while the unit has never been started.
+        let systemd_dir = std::path::Path::new("/run/systemd/system");
+        if !systemd_dir.is_dir() || !Command::new("systemctl").arg("show").arg("--property=Version").output().is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let unit = format!("gitrun-snapshot-stopped-{}.service", std::process::id());
+        let unit_path = systemd_dir.join(&unit);
+        let definition = "[Unit]\\nDescription=GitRun stopped snapshot test\\n[Service]\\nType=oneshot\\nExecStart=/usr/bin/true\\n";
+        if fs::write(&unit_path, definition).is_err() {
+            return;
+        }
+        let reload = Command::new("systemctl").arg("daemon-reload").output();
+        if !reload.is_ok_and(|output| output.status.success()) {
+            let _ = fs::remove_file(&unit_path);
+            return;
+        }
+        let query = Command::new("systemctl")
+            .args(["show", "--property=ActiveState", "--value", &unit])
+            .output()
+            .expect("systemctl is available after daemon-reload");
+        let load_state = Command::new("systemctl")
+            .args(["show", "--property=LoadState", "--value", &unit])
+            .output()
+            .expect("systemctl is available after daemon-reload");
+        assert!(load_state.status.success());
+        assert_eq!(String::from_utf8_lossy(&load_state.stdout).trim(), "loaded");
+        assert!(query.status.success());
+        assert_eq!(String::from_utf8_lossy(&query.stdout).trim(), "inactive");
+        assert!(doctor_service_status_is_inactive(
+            ServiceManager::Systemd,
+            query.status.success(),
+            &query.stdout,
+            &query.stderr,
+        ));
+        let _ = fs::remove_file(&unit_path);
+        let _ = Command::new("systemctl").arg("daemon-reload").output();
+    }
+
     #[test]
     fn rollback_snapshot_recognizes_stopped_services_for_each_manager() {
         assert!(doctor_service_status_is_inactive(
             ServiceManager::Systemd,
+            true,
             b"inactive\n",
             b"",
         ));
+        assert!(!doctor_service_status_is_inactive(
+            ServiceManager::Systemd,
+            false,
+            b"inactive\n",
+            b"systemctl: connection failed",
+        ));
         assert!(doctor_service_status_is_inactive(
             ServiceManager::OpenRc,
+            false,
             b" * status: stopped\n",
             b"",
         ));
         assert!(doctor_service_status_is_inactive(
             ServiceManager::Runit,
+            false,
             b"down: /var/service/gitrun-control: 0s\n",
             b"",
         ));

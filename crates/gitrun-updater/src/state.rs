@@ -374,6 +374,19 @@ fn command_output_with_timeout(
 }
 
 #[cfg(not(any(kani, verus)))]
+fn service_status_is_active(
+    manager: gitrun_platform::ServiceManager,
+    success: bool,
+    output: &[u8],
+) -> bool {
+    success
+        && (manager != gitrun_platform::ServiceManager::Runit
+            || String::from_utf8_lossy(output)
+                .lines()
+                .any(|line| line.starts_with("run: ")))
+}
+
+#[cfg(not(any(kani, verus)))]
 fn service_status(service: ManagedService) -> (bool, bool, Option<ServiceManager>) {
     let Some(manager) = gitrun_platform::detect_service_manager() else {
         return (false, false, None);

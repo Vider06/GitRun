@@ -1646,10 +1646,14 @@ fn reconcile_repo(
             ..
         } = &action
         {
-            let has_matching_recovery = state
-                .orphan_recovery_records_for_repo(repo)
-                .iter()
-                .any(|record| record.permanent == *permanent && record.job_labels.as_slice() == job_labels.as_slice());
+            let has_matching_recovery =
+                state
+                    .orphan_recovery_records_for_repo(repo)
+                    .iter()
+                    .any(|record| {
+                        record.permanent == *permanent
+                            && record.job_labels.as_slice() == job_labels.as_slice()
+                    });
             if has_matching_recovery {
                 eprintln!(
                     "gitrun-autoscaler: deferring generic runner creation for {repo}; a durable specialized recovery record owns this replacement"
@@ -2310,20 +2314,17 @@ fn execute(
                         .collect::<Vec<_>>()
                 })
                 .filter(|labels| !labels.is_empty());
-            let persisted_labels = docker::container_label_on(
-                backend,
-                expected_id,
-                "gitrun.runner_labels",
-            )?
-            .map(|labels| {
-                labels
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|label| !label.is_empty())
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|labels| !labels.is_empty());
+            let persisted_labels =
+                docker::container_label_on(backend, expected_id, "gitrun.runner_labels")?
+                    .map(|labels| {
+                        labels
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|label| !label.is_empty())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|labels| !labels.is_empty());
             let route_labels = container
                 .workload_routing_id
                 .as_deref()
@@ -2335,7 +2336,9 @@ fn execute(
                 .or_else(|| {
                     registered_labels
                         .as_ref()
-                        .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                        .filter(|labels| {
+                            gitrun_smart_scheduler::has_dispatch_routing_marker(labels)
+                        })
                         .cloned()
                 });
             let prior_runner_labels = persisted_labels.or(registered_labels);

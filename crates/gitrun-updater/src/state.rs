@@ -888,6 +888,22 @@ const CONTROL_MANAGER_SOCKET: &str = "/run/gitrun-control/manager.sock";
 #[cfg(not(any(kani, verus)))]
 const CONTROL_MANAGER_MAX_MESSAGE: usize = 1024 * 1024;
 
+/// Verify that the persistent Control Manager can complete a bounded,
+/// read-only IPC request. This is used by setup readiness checks; it avoids
+/// treating a stale socket pathname or a merely accepting listener as ready.
+#[cfg(not(any(kani, verus)))]
+pub fn verify_control_manager_ipc(
+    read_timeout: std::time::Duration,
+) -> Result<(), String> {
+    control_manager_request_with_timeout(
+        "read",
+        "updater_settings",
+        serde_json::json!({}),
+        read_timeout,
+    )
+    .map(|_| ())
+}
+
 #[cfg(not(any(kani, verus)))]
 fn control_manager_enabled() -> bool {
     #[cfg(target_os = "linux")]

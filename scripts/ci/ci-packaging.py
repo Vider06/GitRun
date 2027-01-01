@@ -369,6 +369,8 @@ def server_build():
                     )
             if not archive_has_entry(listing, ".pre-deinstall"):
                 raise RuntimeError("APK package missing pre-deinstall hook")
+            if not archive_has_entry(listing, ".pre-upgrade"):
+                raise RuntimeError("APK package missing pre-upgrade hook")
             if not archive_has_entry(listing, ".post-upgrade"):
                 raise RuntimeError("APK package missing post-upgrade hook")
             if any(re.search(r"(^|/)(etc|usr/lib)/systemd/", x) for x in listing):

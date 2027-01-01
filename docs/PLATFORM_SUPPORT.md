@@ -65,6 +65,8 @@ For 1.9.1 only, the release workflow also built a one-time Debian migration pack
 - Built-in runner images retain Debian/x86_64 assumptions and must contain `/usr/local/bin/gitrun-gsr-agent`. The supervised GitDockRun Execute path requires the exact supported supervisor-protocol image label; runner creation itself does not validate that label, so a custom image may start successfully but will be rejected when supervised Execute is requested.
 - GSR seccomp/ptrace supervision is implemented for Linux x86_64 runner containers. Building Server binaries for aarch64 or musl does not make the runner image, GSR agent or its kernel-supervision behavior multi-architecture or musl-compatible.
 - Runner-home storage defaults to tmpfs. XFS project-quota homes are disabled until Docker runtime enforcement blocks project-ID and inheritance changes independently of the image entrypoint. Btrfs qgroup-backed runner homes are also rejected until runner seccomp blocks subvolume-create ioctls. The storage layer rejects XFS/Btrfs on non-local Docker hosts.
+- XFS project-quota homes are supported only on a local Linux Docker host.
+- Btrfs qgroup-backed runner homes are currently rejected.
 - The `runner_home_storage_status` management action is exposed through the same privileged Control Manager allowlist on systemd, OpenRC and runit. The service-manager adapter changes only supervision and lifecycle integration; the Control Manager process, IPC protocol, socket permissions and operation allowlist are shared.
 
 ## Native service-manager integration

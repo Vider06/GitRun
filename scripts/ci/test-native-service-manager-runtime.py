@@ -277,6 +277,23 @@ class ServiceManagerCase:
 
     def install_fixture(self) -> None:
         self.stage_resources()
+        if self.manager == "openrc":
+            # The scheduler declares a hard dependency on the Docker service.
+            # This lifecycle-only fixture does not exercise Docker itself, so
+            # provide a harmless OpenRC dependency stub instead of installing
+            # or starting a nested Docker daemon.
+            self.exec_root(
+                "cat > /etc/init.d/docker <<'OPENRC_DOCKER'\n"
+                "#!/sbin/openrc-run\n"
+                "description=\"GitRun E2E Docker dependency placeholder\"\n"
+                "command=\"/bin/sleep\"\n"
+                "command_args=\"2147483647\"\n"
+                "command_background=\"yes\"\n"
+                "pidfile=\"/run/docker-e2e.pid\"\n"
+                "OPENRC_DOCKER\n"
+                "chmod 0755 /etc/init.d/docker "
+                "&& rc-update add docker default"
+            )
         self.exec_root(
             "mkdir -p /usr/bin /usr/local/bin /usr/libexec/gitrun "
             "/etc/gitrun /var/lib /var/cache /var/log/gitrun /opt/gitrun "

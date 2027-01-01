@@ -2243,11 +2243,21 @@ fn start_gitrun_service(
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             run_command(Command::new(program).args(["up", &path]))?;
-            let status = Command::new(program).args(["status", &path]).output()?;
-            if !status.status.success() || !runit_status_is_running(&status.stdout) {
-                return Err(SetupError::Command(format!(
-                    "runit service {service} did not reach the running state"
-                )));
+            // `sv up` only requests a state transition; runsv may need a
+            // short interval to spawn the service before status reports run.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                let status = Command::new(program).args(["status", &path]).output()?;
+                if status.status.success() && runit_status_is_running(&status.stdout) {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(SetupError::Command(format!(
+                        "runit service {service} did not reach the running state: {}",
+                        String::from_utf8_lossy(&status.stdout).trim()
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
         }
     }

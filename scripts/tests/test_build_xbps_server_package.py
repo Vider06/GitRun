@@ -36,7 +36,8 @@ class XbpsServerPackageTests(unittest.TestCase):
         self.install_hook = self.root / "INSTALL"
         self.remove_hook = self.root / "REMOVE"
         self.install_hook.write_text(
-            "sv -w 15 down /var/service/gitrun-control\nsv -w 30 up /var/service/gitrun-control\nsv -w 15 down /var/service/gitrun\nsv -w 30 up /var/service/gitrun\nsv -w 15 down /var/service/gitrun-gsr\nsv -w 30 up /var/service/gitrun-gsr\n", encoding="utf-8"
+            "sv -w 15 down /var/service/gitrun-control\nsv -w 30 up /var/service/gitrun-control\nsv -w 15 down /var/service/gitrun\nsv -w 30 up /var/service/gitrun\nsv -w 15 down /var/service/gitrun-gsr\nsv -w 30 up /var/service/gitrun-gsr\n",
+            encoding="utf-8",
         )
         self.remove_hook.write_text(
             "sv down gitrun-gsr gitrun gitrun-control\n", encoding="utf-8"

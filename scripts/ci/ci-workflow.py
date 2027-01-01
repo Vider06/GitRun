@@ -3885,81 +3885,80 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
 
     reader_finished = False
     reader_error = None
-    while True:
-        if deadline is not None and time.monotonic() >= deadline:
-            timed_out = True
-            terminate_owned_process_group()
-            break
-        wait_for = None if deadline is None else max(0.0, deadline - time.monotonic())
-        try:
-            item = lines.get(timeout=wait_for)
-        except KeyboardInterrupt:
-            terminate_owned_process_group()
-            reader.join(timeout=1.0)
-            if not reader.is_alive():
-                process.stdout.close()
-            raise
-        except queue.Empty:
-            timed_out = True
-            terminate_owned_process_group()
-            break
-        if item is None:
-            reader_finished = True
-            break
-        if isinstance(item, BaseException):
-            reader_error = item
-            terminate_owned_process_group()
-            break
-        output.append(item)
-        rendered = cargo_console_text(item) if is_cargo else item
-        if rendered:
-            print(rendered, end="", flush=True)
-
-    # EOF on stdout does not imply the child has exited. Conversely, a
-    # descendant may keep stdout open after the direct child exits. Both waits
-    # are bounded by the same deadline.
-    if not timed_out:
-        try:
-            if deadline is None:
-                process.wait()
-            else:
-                process.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except KeyboardInterrupt:
-            terminate_owned_process_group()
-            reader.join(timeout=1.0)
-            if not reader.is_alive():
-                process.stdout.close()
-            raise
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            terminate_owned_process_group()
-
-    if timed_out:
-        # Preserve every queued diagnostic, including a final partial line,
-        # without requiring EOF from a descendant outside the owned group.
-        drain_deadline = time.monotonic() + 0.5
-        while not reader_finished and time.monotonic() < drain_deadline:
+    try:
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                terminate_owned_process_group()
+                break
+            wait_for = None if deadline is None else max(0.0, deadline - time.monotonic())
             try:
-                item = lines.get(timeout=max(0.0, drain_deadline - time.monotonic()))
+                item = lines.get(timeout=wait_for)
             except queue.Empty:
+                timed_out = True
+                terminate_owned_process_group()
                 break
             if item is None:
                 reader_finished = True
                 break
             if isinstance(item, BaseException):
                 reader_error = item
+                terminate_owned_process_group()
                 break
             output.append(item)
             rendered = cargo_console_text(item) if is_cargo else item
             if rendered:
                 print(rendered, end="", flush=True)
+    
+        # EOF on stdout does not imply the child has exited. Conversely, a
+        # descendant may keep stdout open after the direct child exits. Both waits
+        # are bounded by the same deadline.
+        if not timed_out:
+            try:
+                if deadline is None:
+                    process.wait()
+                else:
+                    process.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                terminate_owned_process_group()
+    
+        if timed_out:
+            # Preserve every queued diagnostic, including a final partial line,
+            # without requiring EOF from a descendant outside the owned group.
+            drain_deadline = time.monotonic() + 0.5
+            while not reader_finished and time.monotonic() < drain_deadline:
+                try:
+                    item = lines.get(timeout=max(0.0, drain_deadline - time.monotonic()))
+                except queue.Empty:
+                    break
+                if item is None:
+                    reader_finished = True
+                    break
+                if isinstance(item, BaseException):
+                    reader_error = item
+                    break
+                output.append(item)
+                rendered = cargo_console_text(item) if is_cargo else item
+                if rendered:
+                    print(rendered, end="", flush=True)
+            reader.join(timeout=0.1)
         reader.join(timeout=0.1)
-    reader.join(timeout=0.1)
-    if not reader.is_alive():
-        process.stdout.close()
-    returncode = (
-        process.returncode if process.returncode is not None else process.wait()
-    )
+        if not reader.is_alive():
+            process.stdout.close()
+        returncode = (
+            process.returncode if process.returncode is not None else process.wait()
+        )
+    
+    except KeyboardInterrupt:
+        # Cover interrupts from every point in the streaming loop, not only
+        # queue.get()/wait(): stdout rendering and queue processing can also
+        # receive SIGINT while the child process group is still alive.
+        terminate_owned_process_group()
+        reader.join(timeout=1.0)
+        if not reader.is_alive():
+            process.stdout.close()
+        raise
     output_text = "".join(output)
     (logdir / (slug + ".log")).write_text(output_text, encoding="utf-8")
     if timed_out:

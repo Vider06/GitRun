@@ -12,7 +12,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "scripts" / "ci" / "check-dashboard-distro-dependencies.py"
-SPEC = importlib.util.spec_from_file_location("dashboard_distro_dependencies", MODULE_PATH)
+SPEC = importlib.util.spec_from_file_location(
+    "dashboard_distro_dependencies", MODULE_PATH
+)
 assert SPEC is not None and SPEC.loader is not None
 PROBES = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PROBES)
@@ -27,9 +29,7 @@ class DashboardDistroDependencyTests(unittest.TestCase):
             marker = root / "pkg-config-called"
             pkg_config = bin_dir / "pkg-config"
             pkg_config.write_text(
-                "#!/bin/sh\n"
-                'printf called >"$PKG_CONFIG_MARKER"\n'
-                "exit 0\n",
+                '#!/bin/sh\nprintf called >"$PKG_CONFIG_MARKER"\nexit 0\n',
                 encoding="utf-8",
             )
             pkg_config.chmod(0o755)

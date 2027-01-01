@@ -1639,7 +1639,10 @@ mod tests {
         config.runner_home_size = "1536m".into();
         assert!(config.validate().is_ok());
         config.runner_home_size = "1073741825".into();
-        assert!(config.validate().is_err(), "XFS quota sizes must be KiB-aligned");
+        assert!(
+            config.validate().is_err(),
+            "XFS quota sizes must be KiB-aligned"
+        );
 
         config.runner_home_backend = "btrfs".into();
         config.runner_home_size = "1536m".into();

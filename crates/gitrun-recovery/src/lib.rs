@@ -443,8 +443,7 @@ fn is_trusted_root_executable(_path: &Path) -> bool {
 #[cfg(not(any(kani, verus)))]
 fn canonical_trusted_gitrun_candidate(path: &Path) -> Option<PathBuf> {
     let canonical = fs::canonicalize(path).ok()?;
-    if canonical != Path::new("/usr/local/bin/gitrun")
-        && canonical != Path::new("/usr/bin/gitrun")
+    if canonical != Path::new("/usr/local/bin/gitrun") && canonical != Path::new("/usr/bin/gitrun")
     {
         return None;
     }

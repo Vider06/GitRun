@@ -647,8 +647,7 @@ fn nonlocal_managed_runner_count<'a>(
 
 #[cfg(not(any(kani, verus)))]
 fn runner_is_dock_bound(config: &GtuuConfig, repo: &str, name: &str) -> Result<bool> {
-    crate::api_service::is_dock_bound(config.state_dir, repo, name)
-        .map_err(GtuuError::DockBinding)
+    crate::api_service::is_dock_bound(config.state_dir, repo, name).map_err(GtuuError::DockBinding)
 }
 
 #[cfg(not(any(kani, verus)))]

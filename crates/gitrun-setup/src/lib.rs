@@ -1303,7 +1303,9 @@ fn trusted_desktop_uid_from_config(contents: &str) -> Result<Option<u32>, SetupE
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let config = Config::from_env_contents(contents).map_err(|error| {
-        SetupError::Command(format!("cannot resolve trusted desktop identity from config: {error}"))
+        SetupError::Command(format!(
+            "cannot resolve trusted desktop identity from config: {error}"
+        ))
     })?;
     let log_dir = PathBuf::from(config.log_dir);
     let Some(parent) = log_dir.parent() else {
@@ -3230,7 +3232,9 @@ fn expected_service_link(link: &Path, expected_target: &Path) -> bool {
     };
     metadata.file_type().is_symlink()
         && fs::canonicalize(link).ok().is_some_and(|actual| {
-            fs::canonicalize(expected_target).ok().is_some_and(|expected| actual == expected)
+            fs::canonicalize(expected_target)
+                .ok()
+                .is_some_and(|expected| actual == expected)
         })
 }
 
@@ -3255,11 +3259,8 @@ fn service_is_running(
     program: &Path,
     service: gitrun_platform::ManagedService,
 ) -> bool {
-    let command = gitrun_platform::service_command(
-        manager,
-        gitrun_platform::ServiceAction::Status,
-        service,
-    );
+    let command =
+        gitrun_platform::service_command(manager, gitrun_platform::ServiceAction::Status, service);
     command.candidates.iter().any(|candidate| {
         if Path::new(candidate) != program {
             return false;
@@ -3338,7 +3339,9 @@ fn wait_for_control_manager_ipc() -> Result<(), SetupError> {
         .output()
         .map_err(|error| SetupError::Command(format!("resolve Control Manager group: {error}")))?;
     if !group.status.success() {
-        return Err(SetupError::Command("Control Manager group is unavailable".into()));
+        return Err(SetupError::Command(
+            "Control Manager group is unavailable".into(),
+        ));
     }
     let group = String::from_utf8(group.stdout)
         .map_err(|error| SetupError::Command(format!("decode Control Manager group: {error}")))?;

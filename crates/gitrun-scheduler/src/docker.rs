@@ -4173,9 +4173,12 @@ mod tests {
     #[test]
     fn quota_backends_fail_closed_until_runtime_confinement_exists() {
         assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Tmpfs).is_ok());
-        let xfs_error = ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs)
-            .expect_err("XFS must remain disabled without entrypoint-independent ioctl confinement");
-        assert!(xfs_error.to_string().contains("independently of the image entrypoint"));
+        let xfs_error = ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).expect_err(
+            "XFS must remain disabled without entrypoint-independent ioctl confinement",
+        );
+        assert!(xfs_error
+            .to_string()
+            .contains("independently of the image entrypoint"));
         let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
             .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
         assert!(error

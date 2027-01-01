@@ -48,7 +48,7 @@ class MatrixParallelismContractTests(unittest.TestCase):
     def test_flow_style_strategy_mapping_with_excess_parallelism_is_rejected(
         self,
     ) -> None:
-        workflow = "jobs:\\n  build:\\n    strategy: {matrix: {os: [linux]}, max-parallel: 40}\\n  summary:\\n    steps: []\\n"
+        workflow = "jobs:\n  build:\n    strategy: {matrix: {os: [linux]}, max-parallel: 40}\n  summary:\n    steps: []\n"
         self.assertEqual(
             len(self.helper().ci_matrix_parallelism_contract_errors(workflow)), 1
         )
@@ -56,7 +56,7 @@ class MatrixParallelismContractTests(unittest.TestCase):
     def test_block_style_strategy_mapping_with_correct_parallelism_is_accepted(
         self,
     ) -> None:
-        workflow = "jobs:\\n  build:\\n    strategy:\\n      matrix:\\n        os: [linux]\\n      max-parallel: 4\\n  summary:\\n    steps: []\\n"
+        workflow = "jobs:\n  build:\n    strategy:\n      matrix:\n        os: [linux]\n      max-parallel: 4\n  summary:\n    steps: []\n"
         self.assertEqual(
             self.helper().ci_matrix_parallelism_contract_errors(workflow), []
         )

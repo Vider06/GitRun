@@ -2646,7 +2646,7 @@ impl ApiExecutionBackend {
                 "mount ID is not registered to this workflow and container",
             ));
         };
-        let record = registry.mounts[index].clone();
+        let mut record = registry.mounts[index].clone();
 
         let current_id = docker::container_id(&binding.container)
             .map_err(|error| failed(error.to_string()))?
@@ -2655,6 +2655,18 @@ impl ApiExecutionBackend {
             return Err(failed(
                 "GitDockRun target container identity changed before unmount",
             ));
+        }
+        // Upgrade legacy leases before the relocation side effect. Without a
+        // durable staging path, a crash after move_mount would strand the mount
+        // outside the original target and make safe recovery impossible.
+        if record.staging_path.is_none() {
+            if let Some(kernel_mount_id) = record.kernel_mount_id {
+                record.staging_path = Some(format!(
+                    "/run/gitrun/.gitrun-unmount-{kernel_mount_id}"
+                ));
+                registry.mounts[index] = record.clone();
+                registry.save(&self.state_dir).map_err(failed)?;
+            }
         }
         cleanup_mount_record(&record).map_err(failed)?;
 

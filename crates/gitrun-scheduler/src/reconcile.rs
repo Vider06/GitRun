@@ -73,6 +73,11 @@ pub struct ReconcileInput {
     /// count toward both the global cap and the permanent warm-pool floor
     /// until GTUU recreates the canonical runner and clears each intent.
     pub pending_permanent_conversions: u32,
+    /// Recovery records whose original container is already absent. They
+    /// reserve global capacity until their stable successor is registered.
+    pub pending_orphan_recoveries: u32,
+    /// Subset of pending orphan recoveries that belong to permanent runners.
+    pub pending_permanent_recoveries: u32,
     pub containers: Vec<ContainerView>,
     pub runners: Vec<RunnerView>,
     pub queued_jobs: u32,
@@ -291,9 +296,11 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
     // role rather than treating every orphan as permanent.
     let mut current = (live_containers.len() as u32)
         .saturating_add(input.reserved_runners)
-        .saturating_add(input.pending_permanent_conversions);
+        .saturating_add(input.pending_permanent_conversions)
+        .saturating_add(input.pending_orphan_recoveries);
     let mut permanent_count = (live_containers.iter().filter(|c| c.permanent).count() as u32)
-        .saturating_add(input.pending_permanent_conversions);
+        .saturating_add(input.pending_permanent_conversions)
+        .saturating_add(input.pending_permanent_recoveries);
 
     // The permanent warm pool is a separate invariant from total demand:
     // dynamic/orphaned runners must not satisfy the configured permanent
@@ -502,6 +509,8 @@ mod tests {
             max_runners: 8,
             reserved_runners: 0,
             pending_permanent_conversions: 0,
+            pending_orphan_recoveries: 0,
+            pending_permanent_recoveries: 0,
             containers: Vec::new(),
             runners: Vec::new(),
             queued_jobs: 0,
@@ -548,6 +557,39 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, Action::CreateRunner { .. })),
             "the remote runner must consume the only repository-wide slot"
+        );
+    }
+
+    #[test]
+    fn pending_orphan_recovery_reserves_global_capacity() {
+        let mut input = base_input();
+        input.min_runners = 0;
+        input.max_runners = 1;
+        input.queued_jobs = 1;
+        input.pending_orphan_recoveries = 1;
+
+        let actions = plan(&input);
+        assert!(
+            !actions.iter().any(|action| matches!(action, Action::CreateRunner { .. })),
+            "a pending orphan successor reserves the only available slot"
+        );
+    }
+
+    #[test]
+    fn pending_permanent_recovery_counts_toward_the_warm_pool_floor() {
+        let mut input = base_input();
+        input.min_runners = 1;
+        input.max_runners = 1;
+        input.pending_orphan_recoveries = 1;
+        input.pending_permanent_recoveries = 1;
+
+        let actions = plan(&input);
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::CreateRunner { permanent: true, .. }
+            )),
+            "a pending permanent successor already reserves the warm-pool slot"
         );
     }
 

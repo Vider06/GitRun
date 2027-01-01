@@ -79,6 +79,12 @@ REQUIRED = {
     ),
     "packaging/runit/gitrun/log/run": ("exec svlogd", "/var/log/gitrun/gitrun"),
     "packaging/runit/gitrun-gsr/log/run": ("exec svlogd", "/var/log/gitrun/gitrun-gsr"),
+    "packaging/apk-pre-upgrade": (
+        "control-manager-pre-upgrade-v1",
+        "legacy",
+        "enabled",
+        "disabled",
+    ),
     "packaging/apk-post-upgrade": (
         "rc-service",
         "status",
@@ -90,15 +96,16 @@ REQUIRED = {
         "rc-update del",
     ),
     "packaging/xbps/INSTALL": (
-        '"${ACTION:-}"',
-        '"${UPDATE:-no}"',
+        '"${1:-}"',
+        '"${4:-no}"',
+        "control-manager-pre-upgrade-v1",
         'status="$(sv status "$path" 2>&1 || true)"',
         '"run: "*)',
         "sv restart",
     ),
     "packaging/xbps/REMOVE": (
-        '"${ACTION:-}"',
-        '"${UPDATE:-no}"',
+        '"${1:-}"',
+        '"${4:-no}"',
         "sv down",
         '"/etc/sv/$service"',
     ),

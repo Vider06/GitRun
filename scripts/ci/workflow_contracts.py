@@ -10,7 +10,10 @@ def _python_entry_point(command: str) -> bool:
     """Accept one direct Python script invocation without shell composition."""
     if not command or "\n" in command or "\r" in command:
         return False
-    if any(token in command for token in (";", "&", "|", ">", "<", "$(")) or chr(96) in command:
+    if (
+        any(token in command for token in (";", "&", "|", ">", "<", "$("))
+        or chr(96) in command
+    ):
         return False
     try:
         arguments = shlex.split(command, posix=True)
@@ -72,7 +75,9 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
     if not run_count:
         errors.append("CI workflow has no step-level run commands")
     if len(bootstrap_step_ids) != 1:
-        errors.append("CI workflow must define exactly one shared Python bootstrap step")
+        errors.append(
+            "CI workflow must define exactly one shared Python bootstrap step"
+        )
     if list(jobs)[-1] != "summary":
         errors.append("summary must be the final workflow job")
     return errors

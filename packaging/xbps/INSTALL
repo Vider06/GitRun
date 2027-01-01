@@ -49,9 +49,18 @@ post)
         "run: "*) ;;
         *) continue ;;
         esac
-        sv restart "$path" >/dev/null 2>&1 || {
-          echo "gitrun XBPS: warning: failed to restart active $service" >&2
-        }
+        # Wait for the old process to exit before asking runsv to spawn the
+        # replacement binary. A fire-and-forget restart can return while the
+        # service is still down, allowing an upgrade to report success with
+        # the Control Manager socket absent.
+        if ! sv -w 15 down "$path" >/dev/null 2>&1; then
+          echo "gitrun XBPS: failed to stop active $service for upgrade" >&2
+          exit 1
+        fi
+        if ! sv -w 30 up "$path" >/dev/null 2>&1; then
+          echo "gitrun XBPS: failed to restart active $service after upgrade" >&2
+          exit 1
+        fi
       fi
     done
   fi

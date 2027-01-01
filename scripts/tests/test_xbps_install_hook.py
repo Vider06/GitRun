@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Regression tests for the XBPS runit upgrade hook."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HOOK = ROOT / "packaging/xbps/INSTALL"
+
+
+class XbpsInstallHookTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.log = self.root / "sv.log"
+        fake_sv = self.bin / "sv"
+        fake_sv.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$*" >>"$SV_LOG"\n'
+            'if [ "$1" = status ]; then\n'
+            '  if [ "${SV_INITIAL_STATUS:-run}" = run ]; then\n'
+            '    printf "run: %s: (pid 123) 1s\\n" "$2"\n'
+            "  else\n"
+            '    printf "down: %s: 0s, normally up, want down\\n" "$2"\n'
+            "  fi\n"
+            "  exit 0\n"
+            "fi\n"
+            'if [ "$1" = -w ] && [ "$3" = up ] && [ "${SV_FAIL_UP:-0}" = 1 ]; then exit 1; fi\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake_sv.chmod(0o755)
+
+    def run_hook(self, **extra_env: str) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": f"{self.bin}:{env.get('PATH', '')}",
+                "SV_LOG": str(self.log),
+                **extra_env,
+            }
+        )
+        return subprocess.run(
+            ["/bin/sh", str(HOOK), "post", "", "", "yes"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def test_active_services_are_stopped_and_started_with_waits(self) -> None:
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            commands,
+            [
+                "status /var/service/gitrun-control",
+                "-w 15 down /var/service/gitrun-control",
+                "-w 30 up /var/service/gitrun-control",
+                "status /var/service/gitrun",
+                "-w 15 down /var/service/gitrun",
+                "-w 30 up /var/service/gitrun",
+                "status /var/service/gitrun-gsr",
+                "-w 15 down /var/service/gitrun-gsr",
+                "-w 30 up /var/service/gitrun-gsr",
+            ],
+        )
+
+    def test_inactive_services_are_not_enabled_or_restarted(self) -> None:
+        result = self.run_hook(SV_INITIAL_STATUS="down")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(commands)
+        self.assertTrue(all(command.startswith("status ") for command in commands))
+
+    def test_failed_restart_fails_the_package_hook(self) -> None:
+        result = self.run_hook(SV_FAIL_UP="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failed to restart active gitrun-control", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

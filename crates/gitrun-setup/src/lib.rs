@@ -3383,6 +3383,7 @@ fn clear_control_manager_pre_upgrade_state() -> Result<(), SetupError> {
     }
 }
 
+#[cfg(not(any(kani, verus)))]
 fn control_manager_migration_marker_exists() -> Result<bool, SetupError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 

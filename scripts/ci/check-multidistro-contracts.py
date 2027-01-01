@@ -82,6 +82,7 @@ CONTEXT_ALLOWLIST = {
 }
 
 PREFIX_ALLOWLIST = (
+    "scripts/ci/",  # CI-only scripts provision and inspect runners; they are not installed host runtime.
     ".github/workflows/",  # GitHub-hosted/self-hosted runner provisioning, not product runtime.
     "docker/",  # Pinned Debian container build environments.
     "Core/Dockers/",  # Pinned Debian runner/workbench container build environments.

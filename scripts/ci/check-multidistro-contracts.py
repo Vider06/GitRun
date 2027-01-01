@@ -42,7 +42,9 @@ RUNTIME_BASELINE = {
     "crates/gitrun-cli/src/main.rs": {
         "apt-get": 2,
         "dpkg": 4,
-        "systemctl": 6,
+        # Includes the Linux-only systemd snapshot integration test in
+        # main.rs; production runtime references remain unchanged.
+        "systemctl": 8,
         "systemd-path": 12,
     },
     "crates/gitrun-recovery/src/lib.rs": {

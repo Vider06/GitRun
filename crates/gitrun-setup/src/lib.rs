@@ -3467,6 +3467,26 @@ fn runit_status_is_running(output: &[u8]) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn service_status_is_active(
+    manager: gitrun_platform::ServiceManager,
+    command_succeeded: bool,
+    output: &[u8],
+) -> bool {
+    if !command_succeeded {
+        return false;
+    }
+    match manager {
+        // systemctl show exits successfully for both active and inactive
+        // units; its ActiveState value, not the process exit code, is decisive.
+        gitrun_platform::ServiceManager::Systemd => {
+            String::from_utf8_lossy(output).trim() == "active"
+        }
+        gitrun_platform::ServiceManager::OpenRc => true,
+        gitrun_platform::ServiceManager::Runit => runit_status_is_running(output),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
 fn restart_active_gitrun_services(
     manager: gitrun_platform::ServiceManager,
     program: &Path,
@@ -3498,9 +3518,7 @@ fn restart_active_gitrun_services(
             let Ok(output) = Command::new(program).args(&command.args).output() else {
                 return false;
             };
-            output.status.success()
-                && (manager != gitrun_platform::ServiceManager::Runit
-                    || runit_status_is_running(&output.stdout))
+            service_status_is_active(manager, output.status.success(), &output.stdout)
         });
         if !active {
             continue;
@@ -5954,11 +5972,42 @@ mod verus_verification {
 }
 
 #[cfg(all(test, unix, not(any(kani, verus))))]
-mod runit_status_tests {
-    use super::runit_status_is_running;
+mod service_status_tests {
+    use super::{runit_status_is_running, service_status_is_active};
+    use gitrun_platform::ServiceManager;
 
     #[test]
-    fn only_a_run_status_counts_as_active() {
+    fn systemd_uses_active_state_instead_of_success_exit_code() {
+        assert!(service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"active\\n"
+        ));
+        assert!(!service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"inactive\\n"
+        ));
+        assert!(!service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"failed\\n"
+        ));
+        assert!(!service_status_is_active(
+            ServiceManager::Systemd,
+            false,
+            b"active\\n"
+        ));
+    }
+
+    #[test]
+    fn openrc_requires_a_successful_status_command() {
+        assert!(service_status_is_active(ServiceManager::OpenRc, true, b""));
+        assert!(!service_status_is_active(ServiceManager::OpenRc, false, b""));
+    }
+
+    #[test]
+    fn runit_requires_a_run_status() {
         assert!(runit_status_is_running(
             b"run: /var/service/gitrun-control: (pid 123) 10s"
         ));
@@ -5969,7 +6018,7 @@ mod runit_status_tests {
             b"fail: /var/service/gitrun-control: unable to change to service directory"
         ));
         assert!(!runit_status_is_running(
-            b"down: /var/service/gitrun-control: 0s\nrun: /var/service/gitrun-control/log: (pid 42) 5s"
+            b"down: /var/service/gitrun-control: 0s\\nrun: /var/service/gitrun-control/log: (pid 42) 5s"
         ));
     }
 }

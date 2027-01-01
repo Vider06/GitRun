@@ -489,14 +489,14 @@ class ServiceManagerCase:
             manager = (
                 "printf '%s\\n' '[DIAG] systemd state'; "
                 "for unit in gitrun-control.service gitrun.service docker.service; do "
-                "printf '[DIAG] unit=%s\\n' \\"$unit\\"; "
-                "systemctl show \\"$unit\\" "
+                "printf '[DIAG] unit=%s\\n' $unit; "
+                "systemctl show $unit "
                 "-p LoadState -p ActiveState -p SubState -p MainPID -p Result "
                 "-p ExecMainCode -p ExecMainStatus -p FragmentPath "
                 "-p UnitFileState 2>&1; "
                 "done; "
                 "systemctl is-active gitrun-control.service 2>&1; "
-                "printf 'systemctl_is_active_exit=%s\\n' \\"$?\\""
+                "printf 'systemctl_is_active_exit=%s\\n' $?"
             )
         elif self.manager == "openrc":
             manager = (

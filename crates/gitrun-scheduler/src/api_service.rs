@@ -2656,16 +2656,11 @@ impl ApiExecutionBackend {
                 "GitDockRun target container identity changed before unmount",
             ));
         }
-        // Upgrade legacy leases before the relocation side effect. Without a
-        // durable staging path, a crash after move_mount would strand the mount
-        // outside the original target and make safe recovery impossible.
-        if record.staging_path.is_none() {
-            if let Some(kernel_mount_id) = record.kernel_mount_id {
-                record.staging_path =
-                    Some(format!("/run/gitrun/.gitrun-unmount-{kernel_mount_id}"));
-                registry.mounts[index] = record.clone();
-                registry.save(&self.state_dir).map_err(failed)?;
-            }
+        // Persist a recovered mount ID and its deterministic staging path
+        // before any relocation side effect can occur.
+        if prepare_mount_record_for_cleanup(&mut record).map_err(failed)? {
+            registry.mounts[index] = record.clone();
+            registry.save(&self.state_dir).map_err(failed)?;
         }
         cleanup_mount_record(&record).map_err(failed)?;
 
@@ -4362,7 +4357,18 @@ where
     // earlier now-stale lease is safe: the next reconciliation can confirm
     // that its exact kernel mount ID is absent.
     for mount in &owned_mounts {
-        cleanup(mount).map_err(|error| {
+        let Some(index) = registry.mounts.iter().position(|record| record.id == mount.id) else {
+            return Err(format!(
+                "GitDockRun mount {} disappeared from its registry during cleanup",
+                mount.id
+            ));
+        };
+        let mut prepared = registry.mounts[index].clone();
+        if prepare_mount_record_for_cleanup(&mut prepared)? {
+            registry.mounts[index] = prepared.clone();
+            registry.save(state_dir)?;
+        }
+        cleanup(&prepared).map_err(|error| {
             format!(
                 "cannot disconnect while GitDockRun mount {} needs cleanup: {error}",
                 mount.id
@@ -4389,6 +4395,43 @@ fn mount_cleanup_status_is_terminal(status: &str) -> bool {
         status.to_ascii_lowercase().as_str(),
         "created" | "dead" | "exited"
     )
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_mount_record_for_cleanup(record: &mut MountRecord) -> Result<bool, String> {
+    if record.state == "preparing" {
+        return Ok(false);
+    }
+    let pid = match container_pid_for_mount(&record.container_id) {
+        Ok(pid) => pid,
+        // A terminal or inaccessible container is handled by the normal
+        // cleanup path, which refuses to infer mount identity without a PID.
+        Err(_) => return Ok(false),
+    };
+    let mut changed = false;
+    if record.kernel_mount_id.is_none() {
+        if let Some(mount_id) = recover_mount_id_by_source_identity(pid, record)? {
+            record.kernel_mount_id = Some(mount_id);
+            changed = true;
+        }
+    }
+    if let Some(mount_id) = record.kernel_mount_id {
+        let expected = format!("/run/gitrun/.gitrun-unmount-{mount_id}");
+        match record.staging_path.as_deref() {
+            None => {
+                record.staging_path = Some(expected);
+                changed = true;
+            }
+            Some(actual) if actual == expected => {}
+            Some(_) => {
+                return Err(format!(
+                    "mount lease {} has a staging path that does not match its kernel mount ID; preserving it for manual review",
+                    record.id
+                ));
+            }
+        }
+    }
+    Ok(changed)
 }
 
 #[cfg(target_os = "linux")]
@@ -4438,7 +4481,14 @@ fn reconcile_completed_mounts(
             record.state.as_str(),
             "preparing" | "attaching" | "read-only-pending" | "cleanup-required"
         ) {
-            match cleanup_mount_record(record) {
+            let mut prepared = record.clone();
+            if prepare_mount_record_for_cleanup(&mut prepared)? {
+                if let Some(index) = registry.mounts.iter().position(|item| item.id == record.id) {
+                    registry.mounts[index] = prepared.clone();
+                    registry.save(state_dir)?;
+                }
+            }
+            match cleanup_mount_record(&prepared) {
                 Ok(()) => remove_ids.push(record.id.clone()),
                 Err(error) => eprintln!(
                     "gitrun-api: preserving incomplete mount lease {} for safe recovery: {error}",
@@ -4465,7 +4515,14 @@ fn reconcile_completed_mounts(
             continue;
         }
 
-        match cleanup_mount_record(record) {
+        let mut prepared = record.clone();
+        if prepare_mount_record_for_cleanup(&mut prepared)? {
+            if let Some(index) = registry.mounts.iter().position(|item| item.id == record.id) {
+                registry.mounts[index] = prepared.clone();
+                registry.save(state_dir)?;
+            }
+        }
+        match cleanup_mount_record(&prepared) {
             Ok(()) => remove_ids.push(record.id.clone()),
             Err(error) => eprintln!(
                 "gitrun-api: preserving mount lease {} because cleanup could not be verified: {error}",

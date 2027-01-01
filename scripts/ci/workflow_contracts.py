@@ -19,7 +19,7 @@ def _python_entry_point(command: str) -> bool:
     return (
         len(arguments) >= 2
         and arguments[0] == "python3"
-        and re.fullmatch(r"scripts/ci/[A-Za-z0-9_.-]+\\.py", arguments[1]) is not None
+        and re.fullmatch(r"scripts/ci/[A-Za-z0-9_.-]+\.py", arguments[1]) is not None
     )
 
 

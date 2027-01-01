@@ -1751,9 +1751,10 @@ esac
 
         let rollback_root = harness_root.join("rollback-root");
         std::fs::create_dir(&rollback_root).unwrap();
-        let rollback_log_start = std::fs::read_to_string(
-            std::env::var_os("GITRUN_TEST_LOG").unwrap(),
-        ).unwrap().len();
+        let rollback_log_start =
+            std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap())
+                .unwrap()
+                .len();
         std::env::set_var("GITRUN_TEST_FAIL", "btrfs-limit");
         assert!(provision(Backend::Btrfs, &rollback_root, "runner-1", "1m").is_err());
         assert!(!rollback_root.join("runner-1").exists());
@@ -1800,9 +1801,10 @@ esac
 
         let xfs_rollback_root = harness_root.join("xfs-rollback-root");
         std::fs::create_dir(&xfs_rollback_root).unwrap();
-        let xfs_rollback_log_start = std::fs::read_to_string(
-            std::env::var_os("GITRUN_TEST_LOG").unwrap(),
-        ).unwrap().len();
+        let xfs_rollback_log_start =
+            std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap())
+                .unwrap()
+                .len();
         std::env::set_var("GITRUN_TEST_FILESYSTEM", "xfs");
         std::env::set_var("GITRUN_TEST_FAIL", "xfs-report");
         assert!(provision(Backend::Xfs, &xfs_rollback_root, "runner-1", "1m").is_err());

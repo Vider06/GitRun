@@ -1074,7 +1074,8 @@ fn update_one(
         return Ok(UpdateOutcome::Busy);
     }
     let require_single_use = (config.single_use_for_mounts_for_repo)(repo);
-    let ephemeral_mismatch = require_single_use && !docker::container_is_ephemeral(expected_container_id)?;
+    let ephemeral_mismatch =
+        require_single_use && !docker::container_is_ephemeral(expected_container_id)?;
 
     if ephemeral_mismatch {
         // Never overlap an old reusable runner with its one-use replacement:

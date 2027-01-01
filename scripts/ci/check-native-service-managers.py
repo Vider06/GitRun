@@ -447,7 +447,7 @@ def main() -> int:
 
     for hook_path in (
         "packaging/apk-pre-upgrade",
-    "packaging/apk-post-upgrade",
+        "packaging/apk-post-upgrade",
         "packaging/apk-pre-remove",
         "packaging/xbps/INSTALL",
         "packaging/xbps/REMOVE",
@@ -497,7 +497,7 @@ def main() -> int:
         "packaging/openrc/gitrun-control",
         "etc/init.d/gitrun-control",
         "packaging/apk-pre-upgrade",
-    "packaging/apk-post-upgrade",
+        "packaging/apk-post-upgrade",
         "packaging/apk-pre-remove",
         "packaging/runit/gitrun/run",
         "packaging/runit/gitrun-gsr/run",

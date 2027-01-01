@@ -29,7 +29,10 @@ pre)
         fi
         umask 077
         temporary="$state_dir/.control-manager-pre-upgrade.$"
-        ( set -C; printf '%s\n' "$state" > "$temporary" )
+        (
+          set -C
+          printf '%s\n' "$state" >"$temporary"
+        )
         chmod 600 "$temporary"
         mv -f "$temporary" "$marker"
       fi

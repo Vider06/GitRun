@@ -6931,7 +6931,6 @@ mod maintenance_lock_fd_tests {
     }
 }
 
-
 #[cfg(test)]
 mod doctor_service_status_tests {
     use super::doctor_service_status_is_active;

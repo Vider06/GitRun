@@ -5940,7 +5940,6 @@ fn main() {}
 #[cfg(verus)]
 fn main() {}
 
-
 #[cfg(test)]
 mod control_manager_first_activation_tests {
     use super::{
@@ -5950,41 +5949,62 @@ mod control_manager_first_activation_tests {
     #[test]
     fn activates_a_legacy_configured_host_when_the_scheduler_is_running() {
         assert!(control_manager_first_activation_required(
-            true, false, Some("legacy"), false
+            true,
+            false,
+            Some("legacy"),
+            false
         ));
     }
 
     #[test]
     fn preserves_a_previously_disabled_control_manager() {
         assert!(!control_manager_first_activation_required(
-            true, false, Some("disabled"), false
+            true,
+            false,
+            Some("disabled"),
+            false
         ));
         assert!(control_manager_migration_should_record(
-            true, false, Some("disabled"), false
+            true,
+            false,
+            Some("disabled"),
+            false
         ));
     }
 
     #[test]
     fn restores_a_previously_enabled_service_if_package_upgrade_removed_its_link() {
         assert!(control_manager_first_activation_required(
-            true, false, Some("enabled"), false
+            true,
+            false,
+            Some("enabled"),
+            false
         ));
     }
 
     #[test]
     fn does_not_restart_an_enabled_service_with_its_activation_link() {
         assert!(!control_manager_first_activation_required(
-            true, false, Some("enabled"), true
+            true,
+            false,
+            Some("enabled"),
+            true
         ));
     }
 
     #[test]
     fn defers_legacy_activation_until_the_scheduler_is_running() {
         assert!(!control_manager_first_activation_required(
-            false, false, Some("legacy"), false
+            false,
+            false,
+            Some("legacy"),
+            false
         ));
         assert!(!control_manager_migration_should_record(
-            false, false, Some("legacy"), false
+            false,
+            false,
+            Some("legacy"),
+            false
         ));
     }
 
@@ -5998,7 +6018,10 @@ mod control_manager_first_activation_tests {
     #[test]
     fn existing_migration_marker_prevents_reactivation() {
         assert!(!control_manager_first_activation_required(
-            true, true, Some("legacy"), false
+            true,
+            true,
+            Some("legacy"),
+            false
         ));
     }
 }

@@ -701,9 +701,7 @@ print("MAINTENANCE_LOCK_RELEASED")
         elif self.manager == "openrc":
             command = "sh /usr/share/gitrun/ci-hooks/apk-post-upgrade"
         else:
-            command = (
-                "sh /usr/share/gitrun/ci-hooks/xbps-install post '' '' yes"
-            )
+            command = "sh /usr/share/gitrun/ci-hooks/xbps-install post '' '' yes"
         result = self.exec_root(command, check=False, capture=True, timeout=120)
         print(
             f"[DIAG][{self.manager}][{self.phase}] hook_exit={result.returncode}",
@@ -794,9 +792,7 @@ print("MAINTENANCE_LOCK_RELEASED")
         elif self.manager == "openrc":
             self.exec_root("sh /usr/share/gitrun/ci-hooks/apk-pre-remove")
         else:
-            self.exec_root(
-                "sh /usr/share/gitrun/ci-hooks/xbps-remove pre '' '' no"
-            )
+            self.exec_root("sh /usr/share/gitrun/ci-hooks/xbps-remove pre '' '' no")
 
     def uninstall(self) -> None:
         self.run_remove_hook()

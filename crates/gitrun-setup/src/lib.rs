@@ -1294,7 +1294,8 @@ fn remove_path_if_present(path: &Path) -> Result<(), SetupError> {
 /// request beyond the existing setup flow.
 #[cfg(not(any(kani, verus)))]
 fn settings_group_is_supported(mode: u32, gid: u32, desktop_gid: Option<u32>) -> bool {
-    (mode == 0o600 && gid == 0)
+    (mode == 0o600
+        && (gid == 0 || desktop_gid.is_some_and(|expected| expected != 0 && gid == expected)))
         || (mode == 0o640 && desktop_gid.is_some_and(|expected| expected != 0 && gid == expected))
 }
 
@@ -3541,6 +3542,7 @@ fn wait_for_control_manager_ipc() -> Result<(), SetupError> {
                 && metadata.gid() == expected_gid
                 && metadata.permissions().mode() & 0o777 == 0o660
                 && metadata.nlink() == 1
+                && std::os::unix::net::UnixStream::connect(socket).is_ok()
             {
                 return Ok(());
             }

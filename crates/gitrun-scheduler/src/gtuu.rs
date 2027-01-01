@@ -398,6 +398,8 @@ fn persist_pending_conversion(state_dir: &Path, repo: &str, name: &str) -> Resul
                     "GTUU conversion intent key collision",
                 )));
             }
+            // Make a pre-existing marker durable before recovery relies on it.
+            fs::File::open(&directory)?.sync_all()?;
             return Ok(destination);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

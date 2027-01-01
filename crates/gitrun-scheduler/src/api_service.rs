@@ -6858,7 +6858,7 @@ fn ensure_safe_package_name(value: &str) -> Result<(), ExecutionError> {
         || name.ends_with('.')
         || !bytes
             .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || b".+_-".contains(byte))
     {
         return Err(failed("package name must be a literal package identifier"));
     }

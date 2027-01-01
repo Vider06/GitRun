@@ -663,9 +663,12 @@ fn managed_disk_directory_at(home: &Path) -> Result<PathBuf> {
         ));
     }
     let mut current = fs::canonicalize(home)?;
-    if current.to_str().is_none() {
+    let home_text = current.to_str().ok_or_else(|| {
+        VmError::InvalidConfig("VM disk storage HOME must be UTF-8 for libvirt XML paths".into())
+    })?;
+    if home_text.chars().any(char::is_control) {
         return Err(VmError::InvalidConfig(
-            "VM disk storage HOME must be UTF-8 for libvirt XML paths".into(),
+            "VM disk storage HOME must not contain XML-normalized control characters".into(),
         ));
     }
     for (index, component) in [".local", "share", "gitrun", "vm-disks"].iter().enumerate() {

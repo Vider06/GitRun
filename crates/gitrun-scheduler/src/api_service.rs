@@ -2494,10 +2494,7 @@ impl ApiExecutionBackend {
         }
 
         record.kernel_mount_id = Some(mount_info.id);
-        record.staging_path = Some(format!(
-            "/run/gitrun/.gitrun-unmount-{}",
-            mount_info.id
-        ));
+        record.staging_path = Some(format!("/run/gitrun/.gitrun-unmount-{}", mount_info.id));
         record.state = if read_only {
             "read-only-pending"
         } else {
@@ -2606,10 +2603,7 @@ impl ApiExecutionBackend {
             }
         };
         record.kernel_mount_id = Some(verified_mount.id);
-        record.staging_path = Some(format!(
-            "/run/gitrun/.gitrun-unmount-{}",
-            verified_mount.id
-        ));
+        record.staging_path = Some(format!("/run/gitrun/.gitrun-unmount-{}", verified_mount.id));
         record.state = "mounted".into();
         registry.mounts.retain(|item| item.id != mount_id);
         registry.mounts.push(record);
@@ -3797,17 +3791,15 @@ fn execute_mount_namespace(
                             libc::_exit(66);
                         }
 
-                        let staging_name = match CString::new(format!(
-                            ".gitrun-unmount-{}",
-                            expected_mount_id
-                        )) {
-                            Ok(name) => name,
-                            Err(_) => {
-                                let _ = libc::close(run_fd);
-                                let _ = libc::close(target_fd);
-                                libc::_exit(66);
-                            }
-                        };
+                        let staging_name =
+                            match CString::new(format!(".gitrun-unmount-{}", expected_mount_id)) {
+                                Ok(name) => name,
+                                Err(_) => {
+                                    let _ = libc::close(run_fd);
+                                    let _ = libc::close(target_fd);
+                                    libc::_exit(66);
+                                }
+                            };
                         let target_is_dir = target_type == libc::S_IFDIR;
                         let expected_staging_relative =
                             format!("run/gitrun/.gitrun-unmount-{expected_mount_id}");
@@ -3815,14 +3807,15 @@ fn execute_mount_namespace(
                             // Recovery found this exact mount already relocated
                             // by a previous worker. Do not try to move it onto
                             // the same staging pathname again.
-                            let staging_path = match CString::new(format!("/{expected_staging_relative}")) {
-                                Ok(path) => path,
-                                Err(_) => {
-                                    let _ = libc::close(run_fd);
-                                    let _ = libc::close(target_fd);
-                                    libc::_exit(66);
-                                }
-                            };
+                            let staging_path =
+                                match CString::new(format!("/{expected_staging_relative}")) {
+                                    Ok(path) => path,
+                                    Err(_) => {
+                                        let _ = libc::close(run_fd);
+                                        let _ = libc::close(target_fd);
+                                        libc::_exit(66);
+                                    }
+                                };
                             if libc::umount2(staging_path.as_ptr(), 0) != 0 {
                                 let _ = libc::close(run_fd);
                                 let _ = libc::close(target_fd);

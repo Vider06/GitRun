@@ -2378,7 +2378,9 @@ fn execute(
             let runners = client.list_runners(repo)?;
             let runner = runners.iter().find(|runner| runner.name == *name);
             if runner.is_some_and(|runner| runner.busy)
-                || client.find_active_workflow_job_for_runner(repo, name)?.is_some()
+                || client
+                    .find_active_workflow_job_for_runner(repo, name)?
+                    .is_some()
             {
                 return Ok(None);
             }

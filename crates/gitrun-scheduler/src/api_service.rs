@@ -6929,18 +6929,37 @@ fn redact_secret_values(
         return Ok(text.to_owned());
     }
 
-    // Aho-Corasick scans the original input once. LeftmostLongest preserves
-    // the previous policy: choose the earliest match, then the longest value
-    // when multiple secrets begin at the same byte offset.
+    // Collect every occurrence, including overlaps that begin after an
+    // earlier match. A non-overlapping leftmost scan can expose a suffix of a
+    // second secret (for example ABCDEF + CDEFGH in ABCDEFGH).
+    const MAX_SECRET_MATCHES: usize = 262_144;
     let matcher = AhoCorasickBuilder::new()
-        .match_kind(MatchKind::LeftmostLongest)
+        .match_kind(MatchKind::Standard)
         .build(secrets.iter().map(|secret| secret.as_bytes()))
         .map_err(|_| failed("unable to build bounded GitVault redaction matcher"))?;
 
+    let mut spans = Vec::new();
+    for matched in matcher.find_overlapping_iter(text) {
+        if spans.len() >= MAX_SECRET_MATCHES {
+            return Err(failed("GitVault redaction match budget exceeded"));
+        }
+        spans.push((matched.start(), matched.end()));
+    }
+    spans.sort_unstable_by_key(|(start, end)| (*start, *end));
+
     let mut output = String::with_capacity(text.len().min(max_output_bytes));
     let mut cursor = 0usize;
-    for matched in matcher.find_iter(text) {
-        let unchanged = &text[cursor..matched.start()];
+    let mut index = 0usize;
+    while index < spans.len() {
+        let start = spans[index].0;
+        let mut end = spans[index].1;
+        index += 1;
+        while index < spans.len() && spans[index].0 < end {
+            end = end.max(spans[index].1);
+            index += 1;
+        }
+
+        let unchanged = &text[cursor..start];
         let next_len = output
             .len()
             .checked_add(unchanged.len())
@@ -6951,7 +6970,7 @@ fn redact_secret_values(
         }
         output.push_str(unchanged);
         output.push_str("***");
-        cursor = matched.end();
+        cursor = end;
     }
 
     let tail = &text[cursor..];
@@ -7035,6 +7054,28 @@ mod vault_log_redaction_tests {
             redact_secret_values("plain", Vec::<String>::new(), 5).unwrap(),
             "plain"
         );
+    }
+
+    #[test]
+    fn redaction_masks_the_union_of_secrets_with_different_start_offsets() {
+        let redacted = redact_secret_values(
+            "ABCDEFGH",
+            ["ABCDEF", "CDEFGH"].into_iter().map(str::to_owned),
+            3,
+        )
+        .unwrap();
+        assert_eq!(redacted, "***");
+    }
+
+    #[test]
+    fn redaction_fails_closed_when_overlapping_match_budget_is_exceeded() {
+        let text = "a".repeat(262_145);
+        assert!(redact_secret_values(
+            &text,
+            ["a", "aa"].into_iter().map(str::to_owned),
+            text.len(),
+        )
+        .is_err());
     }
 
     #[test]

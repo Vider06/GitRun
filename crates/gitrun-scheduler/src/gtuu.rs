@@ -672,6 +672,19 @@ pub fn recover_pending_conversions(
         {
             continue;
         }
+        // GSR bans apply to pending recovery exactly as they do to ordinary
+        // runner creation. Read failures fail closed and leave the durable
+        // intent untouched; banned repositories are deferred before any
+        // inventory, cleanup, token request, deregistration, or provisioning.
+        let ban_store = crate::gsr_poll::BanStore::load(config.state_dir).map_err(|error| {
+            GtuuError::Docker(docker::DockerError::Command(format!(
+                "cannot safely recover pending conversion for {repo}: GSR ban state is unreadable: {error}"
+            )))
+        })?;
+        if ban_store.is_banned(&repo) {
+            continue;
+        }
+
         // A persistent GitDockRun binding outlives the GitHub job's busy
         // state. Do not let pending conversion recovery destroy its container
         // or runner home; an unreadable registry is an error, never "unbound".
@@ -738,7 +751,16 @@ pub fn recover_pending_conversions(
                 };
                 let permanent = parse_bool(permanent_label, "gitrun.permanent")?;
                 let dynamic = parse_bool(dynamic_label, "gitrun.dynamic")?;
-                let ephemeral = parse_bool(ephemeral_label, "gitrun.ephemeral")?;
+                let ephemeral = match ephemeral_label.as_deref() {
+                    Some("true") => true,
+                    Some("false") | None => false,
+                    Some(_) => {
+                        return Err(docker::DockerError::Command(format!(
+                            "pending GTUU recovery for {repo}/{name} has an invalid gitrun.ephemeral ownership label"
+                        ))
+                        .into());
+                    }
+                };
                 if permanent == dynamic || permanent != container.permanent {
                     return Err(docker::DockerError::Command(format!(
                         "pending GTUU recovery for {repo}/{name} has inconsistent permanent/dynamic ownership labels"
@@ -786,6 +808,18 @@ pub fn recover_pending_conversions(
                         let secret_env =
                             (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
                         let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
+                        #[cfg(target_os = "linux")]
+                        let _dock_lifecycle_guard =
+                            crate::api_service::acquire_gitdock_lifecycle_guard(config.state_dir)
+                                .map_err(GtuuError::DockBinding)?;
+                        if runner_is_dock_bound(config, &repo, &name)? {
+                            continue;
+                        }
+                        if docker::container_id(&name)?.as_deref() != Some(container_id.as_str()) {
+                            return Err(docker::DockerError::Command(format!(
+                                "pending GTUU recovery for {repo}/{name} changed Docker identity before retirement"
+                            )).into());
+                        }
                         if let Some(runner) = runner {
                             client.delete_runner(&repo, runner.id)?;
                         }
@@ -1101,6 +1135,23 @@ fn update_one(
         let secret_env = (config.secret_env_for_repo)(repo).map_err(GtuuError::Vault)?;
         let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(repo);
 
+        // Serialize the retirement decision with GitDockRun binding publication.
+        // Recheck both the binding and immutable container identity after taking
+        // the guard; a binding committed while credentials were being resolved
+        // must prevent deregistration and removal.
+        #[cfg(target_os = "linux")]
+        let _dock_lifecycle_guard =
+            crate::api_service::acquire_gitdock_lifecycle_guard(config.state_dir)
+                .map_err(GtuuError::DockBinding)?;
+        if runner_is_dock_bound(config, repo, name)? {
+            return Ok(UpdateOutcome::Busy);
+        }
+        if docker::container_id(name)?.as_deref() != Some(expected_container_id) {
+            return Err(docker::DockerError::Command(format!(
+                "GTUU runner {repo}/{name} changed Docker identity before retirement"
+            )).into());
+        }
+
         // Persist intent before removing the only Docker/GitHub inventory
         // entry for this runner. Token/Vault outages and later creation failures
         // can then be retried by a subsequent GTUU invocation.
@@ -1193,6 +1244,19 @@ fn update_one(
         return Ok(UpdateOutcome::Offline);
     }
 
+    #[cfg(target_os = "linux")]
+    let _dock_lifecycle_guard =
+        crate::api_service::acquire_gitdock_lifecycle_guard(config.state_dir)
+            .map_err(GtuuError::DockBinding)?;
+    if runner_is_dock_bound(config, repo, name)? {
+        return Ok(UpdateOutcome::Busy);
+    }
+    if docker::container_id(name)?.as_deref() != Some(expected_container_id) {
+        return Err(docker::DockerError::Command(format!(
+            "GTUU runner {repo}/{name} changed Docker identity before retirement"
+        ))
+        .into());
+    }
     if let Some(runner) = runner {
         client.delete_runner(repo, runner.id)?;
     }

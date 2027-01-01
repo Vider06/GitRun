@@ -1533,6 +1533,22 @@ fn reconcile_repo(
         repo,
         &live_conversion_names,
     )?;
+    let pending_recovery_records = state.orphan_recovery_records_for_repo(repo);
+    let missing_pending_recoveries: Vec<_> = pending_recovery_records
+        .iter()
+        .filter(|record| {
+            !containers.iter().any(|container| {
+                container.name == record.name
+                    && !container.status.eq_ignore_ascii_case("exited")
+            })
+        })
+        .collect();
+    let pending_orphan_recoveries = missing_pending_recoveries.len().min(u32::MAX as usize) as u32;
+    let pending_permanent_recoveries = missing_pending_recoveries
+        .iter()
+        .filter(|record| record.permanent)
+        .count()
+        .min(u32::MAX as usize) as u32;
     let input = ReconcileInput {
         min_runners: effective_min_runners,
         max_runners: config.max_runners,
@@ -1546,6 +1562,8 @@ fn reconcile_repo(
             .count()
             .min(u32::MAX as usize) as u32,
         pending_permanent_conversions,
+        pending_orphan_recoveries,
+        pending_permanent_recoveries,
         containers: plan_containers.iter().map(to_container_view).collect(),
         runners: planner_runners,
         queued_jobs,
@@ -1572,12 +1590,12 @@ fn reconcile_repo(
     let mut actions =
         actions_for_resource_pressure(reconcile::plan(&input), allow_new_runner_creation);
     if allow_new_runner_creation {
-        for record in state.orphan_recovery_records_for_repo(repo) {
+        for record in &pending_recovery_records {
             if !actions.iter().any(|action| {
                 matches!(action, Action::RecreateOrphaned { name, .. } if name == &record.name)
             }) {
                 actions.push(Action::RecreateOrphaned {
-                    name: record.name,
+                    name: record.name.clone(),
                     permanent: record.permanent,
                 });
             }

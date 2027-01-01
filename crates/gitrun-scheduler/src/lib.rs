@@ -2271,6 +2271,110 @@ fn execute(
             let expected_id = container.id.as_str();
             let backend = &container.host;
             ensure_current_container_identity(backend, name, expected_id)?;
+
+            // Capture the complete immutable dispatch/backend snapshot before
+            // deregistration. If Docker removal fails after GitHub deletion,
+            // the next reconciliation resumes this exact replacement instead
+            // of losing the specialized labels, image, or workflow binding.
+            let registered_runners = client.list_runners(repo)?;
+            let registered_labels = registered_runners
+                .iter()
+                .find(|runner| runner.name == *name)
+                .map(|runner| {
+                    runner
+                        .labels
+                        .iter()
+                        .map(|label| label.name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|labels| !labels.is_empty());
+            let persisted_labels = docker::container_label_on(
+                backend,
+                expected_id,
+                "gitrun.runner_labels",
+            )?
+            .map(|labels| {
+                labels
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|labels| !labels.is_empty());
+            let route_labels = container
+                .workload_routing_id
+                .as_deref()
+                .map(|workload_id| vec![format!("gitrun-job-{workload_id}")]);
+            let prior_dispatch_labels = persisted_labels
+                .as_ref()
+                .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                .cloned()
+                .or_else(|| {
+                    registered_labels
+                        .as_ref()
+                        .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                        .cloned()
+                });
+            let prior_runner_labels = persisted_labels.or(registered_labels);
+            let job_labels = if let Some(family_labels) = route_labels {
+                let recovered = prior_dispatch_labels.unwrap_or(family_labels);
+                let recovered_family = explicit_workload_routing_id(&recovered)?;
+                if recovered_family.as_deref() != container.workload_routing_id.as_deref() {
+                    return Err(std::io::Error::other(
+                        "exited dispatch runner labels do not match its persisted workload identity",
+                    )
+                    .into());
+                }
+                recovered
+            } else {
+                prior_runner_labels.ok_or_else(|| {
+                    std::io::Error::other(format!(
+                        "cannot recover selection labels for exited runner {name}; refusing to replace its specialized backend/image with a generic runner"
+                    ))
+                })?
+            };
+            let image = docker::container_image_on(backend, expected_id)?;
+            let is_windows = if let Some(vm_name) = container.backend_id.strip_prefix("vm:") {
+                let vm_configs = vm::load_vm_configs(state_dir)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                vm::find_vm_config(&vm_configs, vm_name)
+                    .ok_or_else(|| {
+                        std::io::Error::other(format!(
+                            "exited runner backend VM '{vm_name}' is no longer configured; refusing to recreate it on another host"
+                        ))
+                    })?
+                    .is_windows
+            } else if container.backend_id == "local" {
+                false
+            } else {
+                return Err(std::io::Error::other(format!(
+                    "exited runner has unknown backend identity '{}'; refusing to recreate it on the default host",
+                    container.backend_id
+                ))
+                .into());
+            };
+            let recovery_record = crate::state::OrphanRecoveryRecord {
+                repository: repo.to_owned(),
+                name: name.clone(),
+                successor_name: None,
+                container_id: container.id.clone(),
+                backend_id: container.backend_id.clone(),
+                host: container.host.clone(),
+                image,
+                is_windows,
+                permanent: container.permanent,
+                job_labels,
+                workflow_job: container.workflow_job.clone(),
+                workflow_run_id: container.workflow_run_id,
+                workflow_job_id: container.workflow_job_id,
+                workload_routing_id: container.workload_routing_id.clone(),
+                prewarm_workload_id: container.prewarm_workload_id.clone(),
+                prewarm_target_epoch: container.prewarm_target_epoch,
+                prewarm_hold_until_epoch: container.prewarm_hold_until_epoch,
+            };
+            state.store_orphan_recovery_record(recovery_record)?;
+
             // An exited runner crosses a trust boundary: never restart/reuse
             // its filesystem or credentials. Quarantine the identity first,
             // then remove the container and create a fresh runner if capacity

@@ -644,7 +644,9 @@ pub fn repair_service_unit() -> Result<(), String> {
     let binary = find_trusted_installed_gitrun_binary()
         .ok_or("trusted installed GitRun executable was not found for service repair")?;
     gitrun_setup::ensure_control_manager_service_with_binary(None, &binary)
-        .map_err(|_| "native GitRun service definition repair failed".to_owned())
+        .map_err(|_| "native GitRun service definition repair failed".to_owned())?;
+    gitrun_setup::start_gitrun_services_for_recovery()
+        .map_err(|_| "GitRun services could not be started and verified during recovery".to_owned())
 }
 
 #[cfg(not(any(kani, verus)))]

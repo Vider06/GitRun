@@ -49,6 +49,8 @@ pub enum GtuuError {
     Io(#[from] std::io::Error),
     #[error("GitVault secret resolution failed: {0}")]
     Vault(String),
+    #[error("GitDockRun binding state could not be verified: {0}")]
+    DockBinding(String),
     #[error("local runner image refresh failed: {0}")]
     RunnerImageRefresh(String),
 }
@@ -644,6 +646,12 @@ fn nonlocal_managed_runner_count<'a>(
 }
 
 #[cfg(not(any(kani, verus)))]
+fn runner_is_dock_bound(config: &GtuuConfig, repo: &str, name: &str) -> Result<bool> {
+    crate::api_service::is_dock_bound(config.state_dir, repo, name)
+        .map_err(GtuuError::DockBinding)
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn has_pending_conversions(state_dir: &Path) -> Result<bool> {
     Ok(!load_pending_conversions(state_dir)?.is_empty())
 }
@@ -663,6 +671,12 @@ pub fn recover_pending_conversions(
             .any(|entry| entry.eq_ignore_ascii_case(&repo))
             || repository_filter.is_some_and(|filter| !repo.eq_ignore_ascii_case(filter))
         {
+            continue;
+        }
+        // A persistent GitDockRun binding outlives the GitHub job's busy
+        // state. Do not let pending conversion recovery destroy its container
+        // or runner home; an unreadable registry is an error, never "unbound".
+        if runner_is_dock_bound(config, &repo, &name)? {
             continue;
         }
         match docker::container_image_id(&name)? {
@@ -962,6 +976,12 @@ fn update_one(
         UpdateCurrentImage::Present(id) => id,
         UpdateCurrentImage::Missing => return Ok(UpdateOutcome::Missing),
     };
+    // This guard covers both reusable-to-ephemeral conversion and ordinary
+    // image replacement. A bound runner is not replaceable even when GitHub
+    // reports it idle; registry read failures are propagated fail-closed.
+    if runner_is_dock_bound(config, repo, name)? {
+        return Ok(UpdateOutcome::Busy);
+    }
     let require_single_use = (config.single_use_for_mounts_for_repo)(repo);
     let ephemeral_mismatch = require_single_use && !docker::container_is_ephemeral(name)?;
 

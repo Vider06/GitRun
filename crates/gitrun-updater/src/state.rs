@@ -346,30 +346,44 @@ fn current_process_is_root() -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn command_success_with_timeout(
+fn command_output_with_timeout(
     program: &Path,
     args: &[String],
     timeout: std::time::Duration,
-) -> bool {
-    let Ok(mut child) = std::process::Command::new(program).args(args).spawn() else {
-        return false;
-    };
+) -> Option<std::process::Output> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(_)) => return child.wait_with_output().ok(),
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
 }
 
+#[cfg(not(any(kani, verus)))]
+fn command_success_with_timeout(
+    program: &Path,
+    args: &[String],
+    timeout: std::time::Duration,
+) -> bool {
+    command_output_with_timeout(program, args, timeout)
+        .is_some_and(|output| output.status.success())
+}
+
+#[cfg(not(any(kani, verus)))]
 #[cfg(not(any(kani, verus)))]
 fn service_status(service: ManagedService) -> (bool, bool, Option<ServiceManager>) {
     let Some(manager) = gitrun_platform::detect_service_manager() else {
@@ -381,7 +395,10 @@ fn service_status(service: ManagedService) -> (bool, bool, Option<ServiceManager
     }
     let spec = gitrun_platform::service_command(manager, ServiceAction::Status, service);
     let active = gitrun_platform::trusted_service_manager_binary(manager).is_some_and(|program| {
-        command_success_with_timeout(&program, &spec.args, std::time::Duration::from_secs(3))
+        command_output_with_timeout(&program, &spec.args, std::time::Duration::from_secs(3))
+            .is_some_and(|output| {
+                service_status_is_active(manager, output.status.success(), &output.stdout)
+            })
     });
     (installed, active, Some(manager))
 }

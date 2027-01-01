@@ -2723,16 +2723,23 @@ fn create_runner(
     let routed_workload_id = prewarm_workload_id
         .map(str::to_owned)
         .or(explicit_workload_id.clone());
-    let backend_labels: &[String] = match explicit_workload_id.as_deref() {
-        Some(workload_id) => workload_routing_profiles
-            .get(workload_id)
-            .map(Vec::as_slice)
-            .ok_or_else(|| {
-                std::io::Error::other(format!(
-                    "no validated Kitty workload profile exists for routed workload {workload_id}; refusing to guess a backend or image"
-                ))
-            })?,
-        None => job_labels,
+    // Recreation is pinned to the saved backend and immutable image below;
+    // it must not depend on a mutable Kitty profile that may have been evicted.
+    // Profile labels are resolved only for genuinely new runner creation.
+    let backend_labels: &[String] = if recreation.is_some() {
+        job_labels
+    } else {
+        match explicit_workload_id.as_deref() {
+            Some(workload_id) => workload_routing_profiles
+                .get(workload_id)
+                .map(Vec::as_slice)
+                .ok_or_else(|| {
+                    std::io::Error::other(format!(
+                        "no validated Kitty workload profile exists for routed workload {workload_id}; refusing to guess a backend or image"
+                    ))
+                })?,
+            None => job_labels,
+        }
     };
     let ban_store = gsr_poll::BanStore::load(state_dir).map_err(|error| {
         std::io::Error::other(format!(

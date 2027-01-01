@@ -1293,6 +1293,42 @@ fn remove_path_if_present(path: &Path) -> Result<(), SetupError> {
 /// supplied by the caller so no secret is copied into a temporary privileged
 /// request beyond the existing setup flow.
 #[cfg(not(any(kani, verus)))]
+fn settings_group_is_supported(mode: u32, gid: u32, desktop_gid: Option<u32>) -> bool {
+    (mode == 0o600 && gid == 0)
+        || (mode == 0o640 && desktop_gid.is_some_and(|expected| expected != 0 && gid == expected))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn trusted_desktop_uid_from_config(contents: &str) -> Result<Option<u32>, SetupError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let config = Config::from_env_contents(contents).map_err(|error| {
+        SetupError::Command(format!("cannot resolve trusted desktop identity from config: {error}"))
+    })?;
+    let log_dir = PathBuf::from(config.log_dir);
+    let Some(parent) = log_dir.parent() else {
+        return Ok(None);
+    };
+    if !log_dir.is_absolute() {
+        return Ok(None);
+    }
+    validate_root_owned_directory_chain(parent)?;
+    let metadata = match fs::symlink_metadata(&log_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() == 0
+        || metadata.permissions().mode() & 0o022 != 0
+    {
+        return Ok(None);
+    }
+    Ok(Some(metadata.uid()))
+}
+
+#[cfg(not(any(kani, verus)))]
 fn preflight_reinstall_path(
     path: &Path,
     label: &str,
@@ -1342,10 +1378,10 @@ fn preflight_reinstall_path(
     }
     let uid = metadata.uid();
     if settings_file {
-        let expected_gid = owner_uid.map(primary_gid_for_uid).transpose()?.unwrap_or(0);
-        if metadata.gid() != expected_gid {
+        let desktop_gid = owner_uid.map(primary_gid_for_uid).transpose()?;
+        if !settings_group_is_supported(mode, metadata.gid(), desktop_gid) {
             return Err(SetupError::Command(format!(
-                "reinstall refused before teardown: {label} {} has an unexpected group",
+                "reinstall refused before teardown: {label} {} has an unsupported owner/group/mode combination",
                 path.display()
             )));
         }
@@ -1380,6 +1416,13 @@ pub fn reinstall_linux_with_auth(
         ));
     }
     let existing_config = fs::read_to_string(config_path)?;
+    // When maintenance has no desktop UID, recover it only from the configured
+    // log directory under a root-owned ancestry; never trust the settings GID
+    // itself as the identity source.
+    let preflight_owner_uid = match owner_uid {
+        Some(uid) => Some(uid),
+        None => trusted_desktop_uid_from_config(&existing_config)?,
+    };
     // Validate credentials and complete the GitHub App token exchange before
     // stopping services or removing any installed runtime resources.
     validate_bootstrap_auth(&auth, owner_uid)?;
@@ -1403,7 +1446,7 @@ pub fn reinstall_linux_with_auth(
             (settings_path.as_path(), "settings file", false),
             (lock_path.as_path(), "settings lock", false),
         ] {
-            preflight_reinstall_path(path, label, expect_directory, owner_uid)?;
+            preflight_reinstall_path(path, label, expect_directory, preflight_owner_uid)?;
         }
     }
 
@@ -2198,7 +2241,12 @@ fn start_gitrun_service(
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
             run_command(Command::new(program).args(["up", &path]))?;
-            run_command(Command::new(program).args(["status", &path]))?;
+            let status = Command::new(program).args(["status", &path]).output()?;
+            if !status.status.success() || !runit_status_is_running(&status.stdout) {
+                return Err(SetupError::Command(format!(
+                    "runit service {service} did not reach the running state"
+                )));
+            }
         }
     }
     Ok(())
@@ -2222,6 +2270,14 @@ fn start_gitrun_services() -> Result<(), SetupError> {
         start_gitrun_service(manager, &program, service, index == 0)?;
     }
     Ok(())
+}
+
+/// Explicit Recovery action: unlike package upgrades, this operation
+/// deliberately enables and starts all configured GitRun services.
+#[cfg(not(any(kani, verus)))]
+pub fn start_gitrun_services_for_recovery() -> Result<(), SetupError> {
+    start_gitrun_services()?;
+    wait_for_control_manager_ipc()
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -3132,6 +3188,21 @@ pub fn ensure_control_manager_service_with_binary(
                     ))
                 })?;
             restart_active_gitrun_services(manager, &program)?;
+            // First-activation migration: if the Scheduler is already running
+            // but no Control Manager activation link existed in the native
+            // service manager, enable/start the newly introduced service.
+            // A service that remains linked/enabled but is stopped is preserved.
+            if manager != gitrun_platform::ServiceManager::Systemd
+                && service_is_running(
+                    manager,
+                    &program,
+                    gitrun_platform::ManagedService::Scheduler,
+                )
+                && !control_manager_activation_link_exists(manager)
+            {
+                start_gitrun_service(manager, &program, "gitrun-control", false)?;
+                wait_for_control_manager_ipc()?;
+            }
         }
     }
     Ok(())
@@ -3150,6 +3221,56 @@ fn expected_runit_service_link(link: &Path, service: &str) -> bool {
         return false;
     }
     fs::read_link(link).is_ok_and(|target| target == expected_target)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn expected_service_link(link: &Path, expected_target: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(link) else {
+        return false;
+    };
+    metadata.file_type().is_symlink()
+        && fs::canonicalize(link).ok().is_some_and(|actual| {
+            fs::canonicalize(expected_target).ok().is_some_and(|expected| actual == expected)
+        })
+}
+
+#[cfg(not(any(kani, verus)))]
+fn control_manager_activation_link_exists(manager: gitrun_platform::ServiceManager) -> bool {
+    match manager {
+        gitrun_platform::ServiceManager::Systemd => true,
+        gitrun_platform::ServiceManager::OpenRc => expected_service_link(
+            Path::new("/etc/runlevels/default/gitrun-control"),
+            Path::new("/etc/init.d/gitrun-control"),
+        ),
+        gitrun_platform::ServiceManager::Runit => expected_service_link(
+            Path::new("/var/service/gitrun-control"),
+            Path::new("/etc/sv/gitrun-control"),
+        ),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn service_is_running(
+    manager: gitrun_platform::ServiceManager,
+    program: &Path,
+    service: gitrun_platform::ManagedService,
+) -> bool {
+    let command = gitrun_platform::service_command(
+        manager,
+        gitrun_platform::ServiceAction::Status,
+        service,
+    );
+    command.candidates.iter().any(|candidate| {
+        if Path::new(candidate) != program {
+            return false;
+        }
+        let Ok(output) = Command::new(program).args(&command.args).output() else {
+            return false;
+        };
+        output.status.success()
+            && (manager != gitrun_platform::ServiceManager::Runit
+                || runit_status_is_running(&output.stdout))
+    })
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -3206,6 +3327,48 @@ fn restart_active_gitrun_services(
         run_command(Command::new(program).args(&status.args))?;
     }
     Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
+fn wait_for_control_manager_ipc() -> Result<(), SetupError> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+
+    let group = Command::new("/usr/bin/getent")
+        .args(["group", "gitrun-control"])
+        .output()
+        .map_err(|error| SetupError::Command(format!("resolve Control Manager group: {error}")))?;
+    if !group.status.success() {
+        return Err(SetupError::Command("Control Manager group is unavailable".into()));
+    }
+    let group = String::from_utf8(group.stdout)
+        .map_err(|error| SetupError::Command(format!("decode Control Manager group: {error}")))?;
+    let expected_gid = group
+        .trim_end()
+        .split(':')
+        .nth(2)
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| SetupError::Command("Control Manager group has an invalid GID".into()))?;
+
+    let socket = Path::new("/run/gitrun-control/manager.sock");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if let Ok(metadata) = fs::symlink_metadata(socket) {
+            if metadata.file_type().is_socket()
+                && metadata.uid() == 0
+                && metadata.gid() == expected_gid
+                && metadata.permissions().mode() & 0o777 == 0o660
+                && metadata.nlink() == 1
+            {
+                return Ok(());
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(SetupError::Command(
+                "Control Manager IPC socket did not become ready after service activation".into(),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -5203,6 +5366,16 @@ mod tests {
             "a hard-linked settings file must fail preflight"
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reinstall_settings_group_modes_are_strict_and_support_desktop_private_groups() {
+        assert!(settings_group_is_supported(0o600, 0, None));
+        assert!(settings_group_is_supported(0o600, 0, Some(1000)));
+        assert!(settings_group_is_supported(0o640, 1000, Some(1000)));
+        assert!(!settings_group_is_supported(0o640, 1000, None));
+        assert!(!settings_group_is_supported(0o640, 0, Some(1000)));
+        assert!(!settings_group_is_supported(0o600, 1000, Some(1000)));
     }
 
     #[test]

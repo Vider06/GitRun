@@ -586,6 +586,21 @@ pub fn run_with_hosts(
     };
 
     while !should_stop() {
+        // GSR can remove a container and its quota-backed home. Serialize that
+        // destructive action with GTUU replacement and scheduler reconciliation
+        // so stale cleanup cannot delete a same-name replacement's live home.
+        let _lifecycle_lock = match crate::gtuu::GtuuLock::acquire(state_dir) {
+            Ok(lock) => lock,
+            Err(crate::gtuu::GtuuError::AlreadyRunning) => {
+                sleep_interruptible(poll_interval, &should_stop);
+                continue;
+            }
+            Err(error) => {
+                eprintln!("gitrun-scheduler: gsr_poll could not acquire runner lifecycle lock; skipping destructive enforcement this tick: {error}");
+                sleep_interruptible(poll_interval, &should_stop);
+                continue;
+            }
+        };
         for host in host_provider() {
             match poll_once(&host, &policy, action, &mut ban_store) {
                 Ok(violations) => {

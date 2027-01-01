@@ -2661,9 +2661,8 @@ impl ApiExecutionBackend {
         // outside the original target and make safe recovery impossible.
         if record.staging_path.is_none() {
             if let Some(kernel_mount_id) = record.kernel_mount_id {
-                record.staging_path = Some(format!(
-                    "/run/gitrun/.gitrun-unmount-{kernel_mount_id}"
-                ));
+                record.staging_path =
+                    Some(format!("/run/gitrun/.gitrun-unmount-{kernel_mount_id}"));
                 registry.mounts[index] = record.clone();
                 registry.save(&self.state_dir).map_err(failed)?;
             }

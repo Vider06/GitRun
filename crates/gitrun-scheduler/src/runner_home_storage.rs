@@ -1762,7 +1762,11 @@ esac
             std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
         let rollback_log = &rollback_log[rollback_log_start..];
         assert!(rollback_log.contains("btrfs subvolume delete"));
+        assert!(rollback_log.contains(
+            rollback_root.join("runner-1").to_str().unwrap()
+        ));
         assert!(rollback_log.contains("btrfs qgroup destroy"));
+        assert!(rollback_log.contains(&format!("0/{}", qgroup_id("runner-1"))));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let collision_root = harness_root.join("collision-root");
@@ -1818,7 +1822,13 @@ esac
         let rollback_log =
             std::fs::read_to_string(std::env::var_os("GITRUN_TEST_LOG").unwrap()).unwrap();
         let rollback_log = &rollback_log[xfs_rollback_log_start..];
-        assert!(rollback_log.contains("project -C gitrun-"));
+        assert!(rollback_log.contains(&format!(
+            "project -C gitrun-{}",
+            qgroup_id("runner-1")
+        )));
+        assert!(rollback_log.contains(
+            xfs_rollback_root.join("runner-1").to_str().unwrap()
+        ));
         std::env::remove_var("GITRUN_TEST_FAIL");
 
         let orphan_root = harness_root.join("orphan-root");

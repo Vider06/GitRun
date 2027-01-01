@@ -37,6 +37,8 @@ static STATE_TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[cfg(not(any(kani, verus)))]
 const MAX_JOB_IDENTITIES: usize = 4096;
 #[cfg(not(any(kani, verus)))]
+const MAX_ORPHAN_RECOVERY_RECORDS: usize = 512;
+#[cfg(not(any(kani, verus)))]
 const JOB_ID_RETENTION_SECONDS: u64 = 90 * 86_400;
 #[cfg(not(any(kani, verus)))]
 const JOB_ID_REFRESH_BUCKET_SECONDS: u64 = 300;
@@ -65,6 +67,27 @@ struct PersistedJobIdentity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg(not(any(kani, verus)))]
+pub struct OrphanRecoveryRecord {
+    pub repository: String,
+    pub name: String,
+    pub container_id: String,
+    pub backend_id: String,
+    pub host: crate::docker::DockerHost,
+    pub image: String,
+    pub is_windows: bool,
+    pub permanent: bool,
+    pub job_labels: Vec<String>,
+    pub workflow_job: Option<String>,
+    pub workflow_run_id: Option<u64>,
+    pub workflow_job_id: Option<u64>,
+    pub workload_routing_id: Option<String>,
+    pub prewarm_workload_id: Option<String>,
+    pub prewarm_target_epoch: Option<u64>,
+    pub prewarm_hold_until_epoch: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg(not(any(kani, verus)))]
 struct StateFile {
     #[serde(default)]
     idle_since: HashMap<String, u64>,
@@ -75,6 +98,8 @@ struct StateFile {
     /// Provider IDs are lookup keys only; values have an independent GitRun ID.
     #[serde(default)]
     job_identities: HashMap<String, PersistedJobIdentity>,
+    #[serde(default)]
+    orphan_recovery_records: HashMap<String, OrphanRecoveryRecord>,
     #[serde(default = "default_next_job_identity_sequence")]
     next_job_identity_sequence: u64,
 }
@@ -92,6 +117,7 @@ impl Default for StateFile {
             recovery_since: HashMap::new(),
             quarantined_since: HashMap::new(),
             job_identities: HashMap::new(),
+            orphan_recovery_records: HashMap::new(),
             next_job_identity_sequence: 1,
         }
     }
@@ -253,7 +279,10 @@ fn job_identity_key(repository: &str, run_id: u64, job_id: u64) -> String {
 fn validate_state(data: &StateFile) -> Result<(), StateError> {
     let now = SchedulerState::now();
 
-    if data.job_identities.len() > MAX_JOB_IDENTITIES || data.next_job_identity_sequence == 0 {
+    if data.job_identities.len() > MAX_JOB_IDENTITIES
+        || data.orphan_recovery_records.len() > MAX_ORPHAN_RECOVERY_RECORDS
+        || data.next_job_identity_sequence == 0
+    {
         return Err(StateError::Invalid(
             "GitRun job identity registry exceeds its bound or has an invalid sequence".into(),
         ));
@@ -271,6 +300,32 @@ fn validate_state(data: &StateFile) -> Result<(), StateError> {
         {
             return Err(StateError::Invalid(
                 "persisted GitRun job identity has invalid fields or duplicate IDs".into(),
+            ));
+        }
+    }
+
+    for (name, record) in &data.orphan_recovery_records {
+        if name != &record.name
+            || name.trim().is_empty()
+            || name.len() > 128
+            || name.chars().any(char::is_control)
+            || !valid_repository_identity(&record.repository)
+            || record.container_id.len() != 64
+            || !record.container_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !(record.backend_id == "local" || record.backend_id.starts_with("vm:"))
+            || record.image.trim().is_empty()
+            || record.image.len() > 2048
+            || record.image.chars().any(char::is_control)
+            || record.job_labels.is_empty()
+            || record.job_labels.len() > 128
+            || record.job_labels.iter().any(|label| {
+                label.trim().is_empty()
+                    || label.len() > 256
+                    || label.chars().any(char::is_control)
+            })
+        {
+            return Err(StateError::Invalid(
+                "persisted orphan recovery record has invalid identity or dispatch fields".into(),
             ));
         }
     }
@@ -530,6 +585,37 @@ impl SchedulerState {
 
     pub fn clear_recovery(&mut self, name: &str) {
         self.data.recovery_since.remove(name);
+    }
+
+    pub fn orphan_recovery_record(&self, name: &str) -> Option<&OrphanRecoveryRecord> {
+        self.data.orphan_recovery_records.get(name)
+    }
+
+    pub fn orphan_recovery_records_for_repo(
+        &self,
+        repository: &str,
+    ) -> Vec<OrphanRecoveryRecord> {
+        self.data
+            .orphan_recovery_records
+            .values()
+            .filter(|record| record.repository.eq_ignore_ascii_case(repository))
+            .cloned()
+            .collect()
+    }
+
+    pub fn store_orphan_recovery_record(
+        &mut self,
+        record: OrphanRecoveryRecord,
+    ) -> Result<(), StateError> {
+        self.data
+            .orphan_recovery_records
+            .insert(record.name.clone(), record);
+        self.save()
+    }
+
+    pub fn clear_orphan_recovery_record(&mut self, name: &str) -> Result<(), StateError> {
+        self.data.orphan_recovery_records.remove(name);
+        self.save()
     }
 
     pub fn quarantine(&mut self, name: &str) {

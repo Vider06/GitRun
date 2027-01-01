@@ -14,6 +14,8 @@ use vstd::prelude::{verus_spec, verus_verify};
 use vstd::string::View;
 
 #[cfg(not(any(kani, verus)))]
+use serde::{Deserialize, Serialize};
+#[cfg(not(any(kani, verus)))]
 use serde_json::Value;
 #[cfg(not(any(kani, verus)))]
 use std::collections::{HashMap, HashSet};
@@ -139,7 +141,7 @@ const GITRUN_API_SOCKET_GID: &str = "10000";
 /// needs for a Windows-container host running inside a VirtualBox VM: same
 /// `docker run`/`docker ps`/etc. commands, just pointed at a different
 /// daemon via `DOCKER_HOST`, rather than a different code path per OS.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg(not(any(kani, verus)))]
 pub enum DockerHost {
     #[default]

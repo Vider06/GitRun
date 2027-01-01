@@ -65,7 +65,7 @@ def ci_execution_contract_errors(workflow: str) -> list[str]:
             run_count += 1
             if not _python_entry_point(command):
                 errors.append(
-                    "every CI workflow run step must invoke a Python entry point exactly once"
+                    "every CI workflow run step must invoke a Python entry point"
                 )
             if command == bootstrap:
                 # PyYAML preserves alias identity, so repeated uses of the

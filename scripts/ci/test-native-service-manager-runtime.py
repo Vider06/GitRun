@@ -567,6 +567,20 @@ class ServiceManagerCase:
         )
         if "IPC_OK" not in allowed.stdout:
             raise RuntimeError("authorized group member could not use IPC")
+        if self.manager == "runit":
+            updater = self.exec_root(
+                "runuser -u gitrun-ci -- /usr/bin/gitrun update --info",
+                check=False,
+                capture=True,
+                timeout=30,
+            )
+            if updater.returncode or "GitRun Updater Information" not in (
+                updater.stdout or ""
+            ):
+                raise RuntimeError(
+                    "runit: authorized gitrun-control group member could not use "
+                    "the updater's real Control Manager IPC path"
+                )
         denied = self.exec_root(
             "runuser -u gitrun-outsider -- python3 -c " + shell_quote(IPC_DENY),
             capture=True,

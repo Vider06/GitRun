@@ -376,6 +376,16 @@ class ServiceManagerCase:
             "useradd -M -s /bin/sh gitrun-outsider)"
         )
         self.assert_service_definitions_installed()
+        if self.manager == "systemd":
+            # A fresh systemd container can have units activated while the
+            # installer reloads the manager, even though they remain disabled.
+            # Normalize all GitRun units to a stopped baseline before testing
+            # the explicit Control Manager start and later lifecycle actions.
+            self.exec_root(
+                "systemctl stop gitrun-control.service gitrun.service "
+                "gitrun-gsr.service",
+                check=False,
+            )
         self.assert_disabled()
 
     def assert_service_definitions_installed(self) -> None:

@@ -1275,7 +1275,7 @@ fn restore_native_service_state(
             };
         let active =
             doctor_service_status_is_active(manager, status.status.success(), &status.stdout);
-        if active != *was_active
+        if active != was_active
             || (!active
                 && !doctor_service_status_is_inactive(manager, &status.stdout, &status.stderr))
         {

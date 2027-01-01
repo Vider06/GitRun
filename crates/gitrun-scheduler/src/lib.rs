@@ -1537,10 +1537,11 @@ fn reconcile_repo(
     let missing_pending_recoveries: Vec<_> = pending_recovery_records
         .iter()
         .filter(|record| {
-            !containers.iter().any(|container| {
-                container.name == record.name
-                    && !container.status.eq_ignore_ascii_case("exited")
-            })
+            !preserved_docks.contains(&record.name)
+                && !plan_containers.iter().any(|container| {
+                    container.name == record.name
+                        && !container.status.eq_ignore_ascii_case("exited")
+                })
         })
         .collect();
     let pending_orphan_recoveries = missing_pending_recoveries.len().min(u32::MAX as usize) as u32;

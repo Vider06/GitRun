@@ -56,7 +56,7 @@ The managed storage directory must be private and service-owned. Its path must b
 
 GitRun does not provide guest operating-system images. The operator must supply a compatible base disk image and configure the guest for the intended, operator-managed purpose.
 
-VM Docker endpoint credentials, when configured for health checks or other explicit management operations, must be held in an absolute, protected directory containing regular, non-symlink `ca.pem`, `cert.pem` and `key.pem` files. The private key must not be group/world-accessible. A healthy TLS endpoint is not sufficient to make that endpoint a supported runner backend.
+Every VM definition requires VM Docker endpoint credentials, held in an absolute, protected directory containing regular, non-symlink `ca.pem`, `cert.pem` and `key.pem` files. GitRun validates these credentials when a VM definition is saved or loaded, even though a healthy TLS endpoint does not make that endpoint a supported runner backend. The private key must not be group/world-accessible. A healthy TLS endpoint is not sufficient to make that endpoint a supported runner backend.
 
 Do not expose a guest Docker daemon to an untrusted network. A VM is not automatically secure merely because it is a VM; protect the guest, base image, endpoint credentials and hypervisor control plane.
 

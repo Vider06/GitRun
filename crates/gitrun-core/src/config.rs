@@ -172,8 +172,10 @@ pub struct Config {
     /// Host-only allowlist for GitDockRun Execute. This is deliberately
     /// separate from the runner-container whitelist so enabling host Execute
     /// cannot prevent the runner supervisor from launching `run.sh`.
+    #[serde(default)]
     pub gsr_execute_command_whitelist_enabled: bool,
     /// Comma-separated substrings for the host-only Execute allowlist.
+    #[serde(default)]
     pub gsr_execute_command_whitelist: String,
     /// What GSR does on a policy violation: `"log_only"`, `"kill"`
     /// (default), or `"kill_and_ban"`. See `command_policy::ViolationAction`.

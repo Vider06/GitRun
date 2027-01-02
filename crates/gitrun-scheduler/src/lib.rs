@@ -2326,8 +2326,7 @@ fn execute(
                 .iter()
                 .find(|runner| runner.name == *name);
             let active_workflow_job = client.find_active_workflow_job_for_runner(repo, name)?;
-            if registered_runner.is_some_and(|runner| runner.busy)
-                || active_workflow_job.is_some()
+            if registered_runner.is_some_and(|runner| runner.busy) || active_workflow_job.is_some()
             {
                 // A stale inventory action must not retire a runner while
                 // GitHub still associates it with active work.
@@ -2753,10 +2752,7 @@ fn execute(
                             {
                                 if successor_runner.busy
                                     || client
-                                        .find_active_workflow_job_for_runner(
-                                            repo,
-                                            successor_name,
-                                        )?
+                                        .find_active_workflow_job_for_runner(repo, successor_name)?
                                         .is_some()
                                 {
                                     return Ok(None);

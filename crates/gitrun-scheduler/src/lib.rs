@@ -2305,10 +2305,9 @@ fn execute(
             let expected_id = container.id.as_str();
             let backend = &container.host;
             ensure_current_container_identity(backend, name, expected_id)?;
-            let current_status = docker::container_status_on(backend, name)?
-                .ok_or_else(|| std::io::Error::other(
-                    "exited runner container disappeared before retirement",
-                ))?;
+            let current_status = docker::container_status_on(backend, name)?.ok_or_else(|| {
+                std::io::Error::other("exited runner container disappeared before retirement")
+            })?;
             if !matches!(
                 current_status.to_ascii_lowercase().as_str(),
                 "created" | "exited" | "dead"

@@ -3919,10 +3919,9 @@ fn execute_mount_namespace(
                                                 empty &= *libc::__errno_location() == 0;
                                                 break;
                                             }
-                                            let entry_name = std::ffi::CStr::from_ptr(
-                                                (*entry).d_name.as_ptr(),
-                                            )
-                                            .to_bytes();
+                                            let entry_name =
+                                                std::ffi::CStr::from_ptr((*entry).d_name.as_ptr())
+                                                    .to_bytes();
                                             if entry_name != b"." && entry_name != b".." {
                                                 empty = false;
                                                 break;

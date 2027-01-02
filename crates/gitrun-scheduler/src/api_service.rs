@@ -3877,8 +3877,7 @@ fn execute_mount_namespace(
                                 } as *const OpenHow,
                                 std::mem::size_of::<OpenHow>(),
                             ) as libc::c_int;
-                            let mut existing_stat =
-                                std::mem::MaybeUninit::<libc::stat>::uninit();
+                            let mut existing_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
                             let valid = existing_fd >= 0
                                 && libc::fstat(existing_fd, existing_stat.as_mut_ptr()) == 0;
                             let existing_stat = if valid {

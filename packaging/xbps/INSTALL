@@ -23,19 +23,19 @@ pre)
       # Refresh every upgrade attempt so an old legacy snapshot cannot
       # override a later administrator choice to disable the service.
       if [ -f /etc/sv/gitrun-control/run ]; then
-          state=disabled
-          [ ! -L /var/service/gitrun-control ] || state=enabled
-        else
-          state=legacy
-        fi
-        umask 077
-        temporary="$(mktemp "$state_dir/.control-manager-pre-upgrade.XXXXXX")"
-        (
-          trap 'rm -f "$temporary"' EXIT HUP INT TERM
-          printf '%s\n' "$state" >"$temporary"
-          chmod 600 "$temporary"
-          mv -f "$temporary" "$marker"
-        )
+        state=disabled
+        [ ! -L /var/service/gitrun-control ] || state=enabled
+      else
+        state=legacy
+      fi
+      umask 077
+      temporary="$(mktemp "$state_dir/.control-manager-pre-upgrade.XXXXXX")"
+      (
+        trap 'rm -f "$temporary"' EXIT HUP INT TERM
+        printf '%s\n' "$state" >"$temporary"
+        chmod 600 "$temporary"
+        mv -f "$temporary" "$marker"
+      )
     fi
   fi
   ;;

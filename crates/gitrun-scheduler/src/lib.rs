@@ -2325,18 +2325,19 @@ fn execute(
             let registered_runner = registered_runners
                 .iter()
                 .find(|runner| runner.name == *name);
+            let active_workflow_job = client.find_active_workflow_job_for_runner(repo, name)?;
+            if registered_runner.is_some_and(|runner| runner.busy)
+                || active_workflow_job.is_some()
+            {
+                // A stale inventory action must not retire a runner while
+                // GitHub still associates it with active work.
+                return Ok(None);
+            }
 
             // A completed single-use job is not an orphan that needs another
             // runner for the same finished occurrence. Release its slot after
             // confirming GitHub no longer reports an active job.
-            if config.ephemeral
-                && !container.permanent
-                && container.workflow_job_id.is_some()
-                && !registered_runner.is_some_and(|runner| runner.busy)
-                && client
-                    .find_active_workflow_job_for_runner(repo, name)?
-                    .is_none()
-            {
+            if config.ephemeral && !container.permanent && container.workflow_job_id.is_some() {
                 deregister_and_remove(backend, client, repo, name, expected_id)?;
                 eprintln!(
                     "gitrun-autoscaler: removed completed ephemeral runner {name} for {repo} without scheduling a replacement"
@@ -2395,16 +2396,8 @@ fn execute(
                 labels
             } else {
                 // Older GitRun containers predate the immutable runner-label
-                // identity. Do not remove one while GitHub still reports an
-                // active workflow or a busy registration, even if its Docker
-                // state changed after the inventory snapshot.
-                if registered_runner.is_some_and(|runner| runner.busy)
-                    || client
-                        .find_active_workflow_job_for_runner(repo, name)?
-                        .is_some()
-                {
-                    return Ok(None);
-                }
+                // identity. The activity check above ensures cleanup cannot
+                // race a registered or active workflow job.
                 eprintln!(
                     "gitrun-autoscaler: cleaning up legacy exited runner {name} for {repo} without a replacement; no persisted or registered selection labels exist"
                 );

@@ -2750,11 +2750,15 @@ fn execute(
                                 .into_iter()
                                 .find(|runner| runner.name == successor_name)
                             {
-                                if successor_runner.busy
-                                    || client
-                                        .find_active_workflow_job_for_runner(repo, successor_name)?
-                                        .is_some()
+                                if client
+                                    .find_active_workflow_job_for_runner(repo, successor_name)?
+                                    .is_some()
                                 {
+                                    state.clear_orphan_recovery_record(name)?;
+                                    state.clear_recovery(name);
+                                    return Ok(None);
+                                }
+                                if successor_runner.busy {
                                     return Ok(None);
                                 }
                                 client.delete_runner(repo, successor_runner.id)?;

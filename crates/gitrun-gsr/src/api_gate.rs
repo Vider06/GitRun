@@ -468,7 +468,7 @@ fn authorize_dock(
                 if !policy.user_whitelist.enabled {
                     return Err(ApiGateError::CommandDenied {
                         reason:
-                            "GitDockRun Execute requires the host command whitelist to be enabled"
+                            "GitDockRun Execute requires the host-only Execute command whitelist to be enabled"
                                 .into(),
                     });
                 }

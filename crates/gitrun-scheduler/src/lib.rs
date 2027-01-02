@@ -2599,6 +2599,136 @@ fn execute(
                 return Ok(None);
             }
 
+            // A durable recovery record can outlive the dynamic workflow job
+            // that originally required its runner. Do not recreate a finished
+            // occurrence merely because the record survived a failed cleanup.
+            if config.ephemeral && !*permanent {
+                if let Some(record) = existing_record.as_ref().filter(|record| {
+                    !record.permanent
+                        && record.workflow_job_id.is_some()
+                        && record.workflow_run_id.is_some()
+                        && record.workflow_job.is_some()
+                }) {
+                    let run_id = record.workflow_run_id.expect("checked above");
+                    let job_id = record.workflow_job_id.expect("checked above");
+                    let job_name = record.workflow_job.as_deref().expect("checked above");
+                    if client
+                        .find_workflow_job(repo, run_id, job_name)?
+                        .is_some_and(|job| {
+                            job.id == job_id && job.status.eq_ignore_ascii_case("completed")
+                        })
+                    {
+                        if let Some(current) =
+                            inventory.iter().find(|container| container.name == *name)
+                        {
+                            if current.id != record.container_id
+                                || current.backend_id != record.backend_id
+                                || current.host != record.host
+                            {
+                                return Err(std::io::Error::other(
+                                    "completed dynamic recovery predecessor changed identity",
+                                )
+                                .into());
+                            }
+                            ensure_current_container_identity(
+                                &record.host,
+                                name,
+                                &record.container_id,
+                            )?;
+                            deregister_and_remove(
+                                &record.host,
+                                client,
+                                repo,
+                                name,
+                                &record.container_id,
+                            )?;
+                        }
+
+                        if let Some(successor_name) = record.successor_name.as_deref() {
+                            if let Some(successor_id) =
+                                docker::container_id_on(&record.host, successor_name)?
+                            {
+                                let same_occurrence = docker::container_label_on(
+                                    &record.host,
+                                    &successor_id,
+                                    "gitrun.runner",
+                                )?
+                                .as_deref()
+                                    == Some("true")
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.managed",
+                                    )?
+                                    .as_deref()
+                                        == Some("true")
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.repo",
+                                    )?
+                                    .as_deref()
+                                        .is_some_and(|value| value.eq_ignore_ascii_case(repo))
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.workflow_run",
+                                    )?
+                                    .as_deref()
+                                        == Some(run_id.to_string().as_str())
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.workflow_job_id",
+                                    )?
+                                    .as_deref()
+                                        == Some(job_id.to_string().as_str());
+                                if !same_occurrence {
+                                    return Err(std::io::Error::other(
+                                        "completed dynamic recovery successor has a different managed identity",
+                                    )
+                                    .into());
+                                }
+                                let successor_runner = client
+                                    .list_runners(repo)?
+                                    .into_iter()
+                                    .find(|runner| runner.name == successor_name);
+                                if successor_runner.is_some_and(|runner| runner.busy) {
+                                    return Ok(None);
+                                }
+                                if client
+                                    .find_active_workflow_job_for_runner(repo, successor_name)?
+                                    .is_some()
+                                {
+                                    // The successor has already accepted a
+                                    // different active job; it now owns useful
+                                    // capacity and must not be retired with the
+                                    // completed predecessor's record.
+                                    state.clear_orphan_recovery_record(name)?;
+                                    state.clear_recovery(name);
+                                    return Ok(None);
+                                }
+                                if let Some(successor_runner) = successor_runner {
+                                    client.delete_runner(repo, successor_runner.id)?;
+                                }
+                                ensure_current_container_identity(
+                                    &record.host,
+                                    successor_name,
+                                    &successor_id,
+                                )?;
+                                docker::remove_container_on(&record.host, &successor_id)?;
+                            }
+                        }
+                        state.clear_orphan_recovery_record(name)?;
+                        state.clear_recovery(name);
+                        eprintln!(
+                            "gitrun-autoscaler: discarded completed ephemeral recovery for {repo}/{name}; no replacement was created"
+                        );
+                        return Ok(None);
+                    }
+                }
+            }
+
             let mut record = if let Some(record) = existing_record {
                 record
             } else {

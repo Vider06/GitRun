@@ -662,6 +662,17 @@ pub fn has_pending_conversions(state_dir: &Path) -> Result<bool> {
 }
 
 #[cfg(not(any(kani, verus)))]
+pub fn has_pending_conversion_for_runner(
+    state_dir: &Path,
+    repository: &str,
+    runner_name: &str,
+) -> Result<bool> {
+    Ok(load_pending_conversions(state_dir)?.iter().any(|(_, repo, name)| {
+        repo.eq_ignore_ascii_case(repository) && name == runner_name
+    }))
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn recover_pending_conversions(
     client: &GitHubClient,
     config: &GtuuConfig,

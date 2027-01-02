@@ -6454,11 +6454,30 @@ mod native_service_transitional_state_tests {
 
     #[test]
     fn systemd_transitional_states_are_preserved_for_rollback() {
-        assert_eq!(doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"activating\n"), Some(NativeServiceState::Starting));
-        assert_eq!(doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"reloading\\n"), Some(NativeServiceState::Reloading));
-        assert_eq!(doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"deactivating\\n"), Some(NativeServiceState::Stopping));
-        assert_eq!(doctor_service_status_is_transitional(ServiceManager::Systemd, false, b"activating\n"), None);
-        assert_eq!(doctor_service_status_is_transitional(ServiceManager::OpenRc, true, b"activating\n"), None);
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"activating\n"),
+            Some(NativeServiceState::Starting)
+        );
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"reloading\\n"),
+            Some(NativeServiceState::Reloading)
+        );
+        assert_eq!(
+            doctor_service_status_is_transitional(
+                ServiceManager::Systemd,
+                true,
+                b"deactivating\\n"
+            ),
+            Some(NativeServiceState::Stopping)
+        );
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::Systemd, false, b"activating\n"),
+            None
+        );
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::OpenRc, true, b"activating\n"),
+            None
+        );
     }
 }
 

@@ -126,8 +126,14 @@ class PackagePreUpgradeSnapshotTests(unittest.TestCase):
                 ("/var/lib/gitrun", str(self.state_dir)),
                 ("/etc/init.d/gitrun-control", str(self.init_script)),
                 ("/etc/sv/gitrun-control/run", f"{self.service_definition}/run"),
-                ("/etc/runlevels/default/gitrun-control", str(self.runlevel_root / "gitrun-control")),
-                ("/var/service/gitrun-control", str(self.service_root / "gitrun-control")),
+                (
+                    "/etc/runlevels/default/gitrun-control",
+                    str(self.runlevel_root / "gitrun-control"),
+                ),
+                (
+                    "/var/service/gitrun-control",
+                    str(self.service_root / "gitrun-control"),
+                ),
             ),
         )
 

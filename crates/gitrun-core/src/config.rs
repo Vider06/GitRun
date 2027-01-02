@@ -150,10 +150,9 @@ pub struct Config {
     /// so a bug or omission elsewhere in config loading fails closed
     /// (hardening stays on) rather than open.
     pub gsr_allow_unsafe_runner: bool,
-    /// Master switch for GSR's runtime command policy (whitelist/blacklist
-    /// enforcement inside runner containers). If false, none of the three
-    /// lists below are consulted regardless of their own `_enabled` flags —
-    /// this is the single kill switch for the whole feature.
+    /// Master switch for GSR command policy. If false, runner-container
+    /// whitelist/blacklist enforcement and the host-only GitDockRun Execute
+    /// allowlist are disabled regardless of their individual flags.
     pub gsr_command_policy_enabled: bool,
     /// Our shipped list of known-dangerous commands/patterns (see
     /// `command_policy::baseline_patterns`). On by default.

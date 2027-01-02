@@ -190,7 +190,7 @@ mod linux {
     const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 
     const MAX_ARGC: usize = 256;
-    const MAX_STRING: usize = 4096;
+    const MAX_STRING: usize = 64 * 1024;
     const EXECVEAT_AT_EMPTY_PATH: u64 = 0x1000;
 
     #[derive(Clone)]

@@ -1166,6 +1166,22 @@ fn run_managed_service_action(
         .map_err(Into::into)
 }
 
+fn doctor_service_status_is_transitional(
+    manager: gitrun_platform::ServiceManager,
+    command_succeeded: bool,
+    stdout: &[u8],
+) -> Option<NativeServiceState> {
+    if manager.as_str() != "systemd" || !command_succeeded {
+        return None;
+    }
+    match String::from_utf8_lossy(stdout).trim().to_ascii_lowercase().as_str() {
+        "activating" => Some(NativeServiceState::Starting),
+        "reloading" => Some(NativeServiceState::Reloading),
+        "deactivating" => Some(NativeServiceState::Stopping),
+        _ => None,
+    }
+}
+
 fn doctor_service_status_is_inactive(
     manager: gitrun_platform::ServiceManager,
     command_succeeded: bool,
@@ -1195,6 +1211,9 @@ fn doctor_service_status_is_inactive(
 enum NativeServiceState {
     Active,
     Inactive,
+    Starting,
+    Reloading,
+    Stopping,
     Unsupervised,
 }
 
@@ -1222,6 +1241,11 @@ fn capture_native_service_state(
         let output = run_managed_service_action(service, gitrun_platform::ServiceAction::Status)?;
         let active =
             doctor_service_status_is_active(manager, output.status.success(), &output.stdout);
+        let transitional = doctor_service_status_is_transitional(
+            manager,
+            output.status.success(),
+            &output.stdout,
+        );
         if !active
             && !doctor_service_status_is_inactive(
                 manager,
@@ -1229,6 +1253,7 @@ fn capture_native_service_state(
                 &output.stdout,
                 &output.stderr,
             )
+            && transitional.is_none()
         {
             return Err(std::io::Error::other(format!(
                 "cannot safely snapshot the original {:?} service state for rollback",
@@ -1240,6 +1265,8 @@ fn capture_native_service_state(
             service,
             if active {
                 NativeServiceState::Active
+            } else if let Some(state) = transitional {
+                state
             } else {
                 NativeServiceState::Inactive
             },
@@ -1257,8 +1284,10 @@ fn restore_native_service_state(
     let mut failures = Vec::new();
     for (service, original_state) in snapshot {
         let was_active = match original_state {
-            NativeServiceState::Active => true,
-            NativeServiceState::Inactive => false,
+            NativeServiceState::Active
+            | NativeServiceState::Starting
+            | NativeServiceState::Reloading => true,
+            NativeServiceState::Inactive | NativeServiceState::Stopping => false,
             // Do not create a runit supervision link that was absent before
             // the update. That absence is a real, user-controlled state.
             NativeServiceState::Unsupervised => continue,

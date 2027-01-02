@@ -296,7 +296,11 @@ finally {
     try {
         $cleanupProcess = [System.Diagnostics.Process]::Start($cleanupInfo)
         if (-not $cleanupProcess.WaitForExit(12000)) {
-            try { $cleanupProcess.Kill() } catch {}
+            try { $cleanupProcess.Kill(); $cleanupProcess.WaitForExit() } catch {}
+            Write-Warning "Timed out removing the temporary remote log-export token file: $tokenFilePath"
+        }
+        elseif ($cleanupProcess.ExitCode -ne 0) {
+            Write-Warning "Could not remove the temporary remote log-export token file (SSH exit code $($cleanupProcess.ExitCode)): $tokenFilePath"
         }
     }
     catch {

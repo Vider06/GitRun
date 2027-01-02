@@ -1652,7 +1652,7 @@ fn reconcile_repo(
                     .iter()
                     .any(|record| {
                         record.permanent == *permanent
-                            && record.job_labels.as_slice() == job_labels.as_slice()
+                            && (*permanent || record.job_labels.as_slice() == job_labels.as_slice())
                     });
             if has_matching_recovery {
                 eprintln!(
@@ -2336,7 +2336,7 @@ fn execute(
             // A completed single-use job is not an orphan that needs another
             // runner for the same finished occurrence. Release its slot after
             // confirming GitHub no longer reports an active job.
-            if config.ephemeral && !container.permanent && container.workflow_job_id.is_some() {
+            if docker::container_is_ephemeral(expected_id)? && !container.permanent && container.workflow_job_id.is_some() {
                 deregister_and_remove(backend, client, repo, name, expected_id)?;
                 eprintln!(
                     "gitrun-autoscaler: removed completed ephemeral runner {name} for {repo} without scheduling a replacement"
@@ -2982,6 +2982,12 @@ fn execute(
                     successor_status.to_ascii_lowercase().as_str(),
                     "created" | "exited" | "dead"
                 ) {
+                    ensure_not_dock_bound(
+                        state_dir,
+                        repo,
+                        successor_name,
+                        "remove failed recovery successor",
+                    )?;
                     // A terminal/never-started successor cannot register. Remove
                     // only the exact container whose immutable labels were
                     // validated above, then retry creation under the same name.

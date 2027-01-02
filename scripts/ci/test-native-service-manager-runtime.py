@@ -225,7 +225,7 @@ class ServiceManagerCase:
         if registry:
             registry_path = Path(registry)
             with registry_path.open("a", encoding="utf-8") as handle:
-                handle.write(self.container + "\\n")
+                handle.write(self.container + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
         self.docker(

@@ -1140,6 +1140,14 @@ fn update_one(
     new_image_id: &str,
     force_replace: bool,
 ) -> Result<UpdateOutcome> {
+    let ban_store = crate::gsr_poll::BanStore::load(config.state_dir).map_err(|error| {
+        GtuuError::Docker(docker::DockerError::Command(format!(
+            "cannot safely update runner {repo}/{name}: GSR ban state is unreadable: {error}"
+        )))
+    })?;
+    if ban_store.is_banned(repo) {
+        return Ok(UpdateOutcome::Busy);
+    }
     let current_id = docker::container_id(name)?;
     if current_id.as_deref() != Some(expected_container_id) {
         return Err(docker::DockerError::Command(format!(

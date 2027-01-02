@@ -87,7 +87,7 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
     };
 
     let mut runner_image = config.runner_image.clone();
-    let mut runner_image_ready = report.runner_image_error.is_none();
+    let mut runner_image_ready = true;
 
     if let Some(image) = image_update.as_ref() {
         if image.reference.contains('/') {

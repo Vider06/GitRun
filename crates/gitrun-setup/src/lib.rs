@@ -1310,32 +1310,62 @@ fn settings_group_is_supported(
 fn trusted_desktop_uid_from_config(contents: &str) -> Result<Option<u32>, SetupError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    let config = Config::from_env_contents(contents).map_err(|error| {
+    // Parse the preserved configuration before consulting system identity.
+    // The log directory is deliberately root-owned on supported OpenRC
+    // installations, so it is not an authoritative source for the desktop UID.
+    Config::from_env_contents(contents).map_err(|error| {
         SetupError::Command(format!(
-            "cannot resolve trusted desktop identity from config: {error}"
+            "cannot validate trusted desktop identity from config: {error}"
         ))
     })?;
-    let log_dir = PathBuf::from(config.log_dir);
-    let Some(parent) = log_dir.parent() else {
-        return Ok(None);
-    };
-    if !log_dir.is_absolute() {
-        return Ok(None);
-    }
+
+    let state_dir = Path::new("/var/lib/gitrun");
+    let settings_path = GitRunSettings::path_for_state_dir(state_dir);
+    let parent = settings_path.parent().ok_or_else(|| {
+        SetupError::Command("GitRun settings path has no parent directory".into())
+    })?;
     validate_root_owned_directory_chain(parent)?;
-    let metadata = match fs::symlink_metadata(&log_dir) {
+    let metadata = match fs::symlink_metadata(&settings_path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
+    let mode = metadata.permissions().mode() & 0o777;
     if metadata.file_type().is_symlink()
-        || !metadata.is_dir()
-        || metadata.uid() == 0
-        || metadata.permissions().mode() & 0o022 != 0
+        || !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != 0
+        || mode != 0o640
+        || metadata.gid() == 0
     {
         return Ok(None);
     }
-    Ok(Some(metadata.uid()))
+
+    // The settings inode is root-owned and protected by the validated
+    // root-owned directory chain. Its group is the installer's primary group.
+    // Resolve that group against the system account database and accept only
+    // an unambiguous non-root primary UID; never trust an arbitrary GID alone.
+    let getent = trusted_command_path("getent")
+        .ok_or_else(|| SetupError::MissingCommand("trusted getent executable".into()))?;
+    let output = Command::new(getent).arg("passwd").output()?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let mut matching_uids = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let fields = line.split(':').collect::<Vec<_>>();
+            if fields.len() < 4 {
+                return None;
+            }
+            let uid = fields[2].parse::<u32>().ok()?;
+            let gid = fields[3].parse::<u32>().ok()?;
+            (uid != 0 && gid == metadata.gid()).then_some(uid)
+        })
+        .collect::<Vec<_>>();
+    matching_uids.sort_unstable();
+    matching_uids.dedup();
+    Ok((matching_uids.len() == 1).then_some(matching_uids[0]))
 }
 
 #[cfg(not(any(kani, verus)))]

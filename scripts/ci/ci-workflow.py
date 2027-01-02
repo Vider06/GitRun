@@ -4144,6 +4144,9 @@ def cleanup_native_service_runtime_e2e_containers(registry: Path) -> None:
 
 
 def native_service_runtime_e2e():
+    cargo_target_dir = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    if not cargo_target_dir.is_absolute():
+        cargo_target_dir = ROOT / cargo_target_dir
     gnu_binary = ROOT / "canonical" / "gnu" / "gitrun"
     musl_binary = ROOT / "canonical" / "musl" / "gitrun"
     if not run_logged(
@@ -4160,7 +4163,7 @@ def native_service_runtime_e2e():
         timeout=1800,
     ):
         raise SystemExit(1)
-    installer = ROOT / "target" / "debug" / "examples" / "native-service-manager-e2e"
+    installer = cargo_target_dir / "debug" / "examples" / "native-service-manager-e2e"
     if not installer.is_file():
         raise SystemExit("native service-manager installer test driver was not built")
     installer.chmod(0o755)
@@ -4191,8 +4194,7 @@ def native_service_runtime_e2e():
     ):
         raise SystemExit(1)
     musl_installer = (
-        ROOT
-        / "target"
+        cargo_target_dir
         / musl_target
         / "debug"
         / "examples"

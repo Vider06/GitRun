@@ -2311,7 +2311,9 @@ fn execute(
             // the next reconciliation resumes this exact replacement instead
             // of losing the specialized labels, image, or workflow binding.
             let registered_runners = client.list_runners(repo)?;
-            let registered_runner = registered_runners.iter().find(|runner| runner.name == *name);
+            let registered_runner = registered_runners
+                .iter()
+                .find(|runner| runner.name == *name);
 
             // A completed single-use job is not an orphan that needs another
             // runner for the same finished occurrence. Release its slot after
@@ -2777,11 +2779,12 @@ fn execute(
                     ))
                     .into());
                 }
-                let successor_status =
-                    docker::container_status_on(&record.host, &successor_id)?
-                        .ok_or_else(|| std::io::Error::other(
+                let successor_status = docker::container_status_on(&record.host, &successor_id)?
+                    .ok_or_else(|| {
+                        std::io::Error::other(
                             "recovery successor disappeared while its identity was being checked",
-                        ))?;
+                        )
+                    })?;
                 if matches!(
                     successor_status.to_ascii_lowercase().as_str(),
                     "created" | "exited" | "dead"
@@ -2789,11 +2792,7 @@ fn execute(
                     // A terminal/never-started successor cannot register. Remove
                     // only the exact container whose immutable labels were
                     // validated above, then retry creation under the same name.
-                    ensure_current_container_identity(
-                        &record.host,
-                        successor_name,
-                        &successor_id,
-                    )?;
+                    ensure_current_container_identity(&record.host, successor_name, &successor_id)?;
                     docker::remove_container_on(&record.host, &successor_id)?;
                 } else {
                     let Some(successor_runner) =
@@ -2803,32 +2802,32 @@ fn execute(
                         // durable record and retry this exact identity.
                         return Ok(None);
                     };
-                let expected_labels = docker::container_label_on(
-                    &record.host,
-                    &successor_id,
-                    "gitrun.runner_labels",
-                )?
-                .ok_or_else(|| {
-                    std::io::Error::other(
-                        "recovery successor is missing its persisted runner-label identity",
-                    )
-                })?;
-                let github_labels: Vec<&str> = successor_runner
-                    .labels
-                    .iter()
-                    .map(|label| label.name.as_str())
-                    .collect();
-                if !expected_labels
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|label| !label.is_empty())
-                    .all(|expected| github_labels.contains(&expected))
-                {
-                    return Err(std::io::Error::other(format!(
+                    let expected_labels = docker::container_label_on(
+                        &record.host,
+                        &successor_id,
+                        "gitrun.runner_labels",
+                    )?
+                    .ok_or_else(|| {
+                        std::io::Error::other(
+                            "recovery successor is missing its persisted runner-label identity",
+                        )
+                    })?;
+                    let github_labels: Vec<&str> = successor_runner
+                        .labels
+                        .iter()
+                        .map(|label| label.name.as_str())
+                        .collect();
+                    if !expected_labels
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .all(|expected| github_labels.contains(&expected))
+                    {
+                        return Err(std::io::Error::other(format!(
                         "recovery successor {repo}/{successor_name} GitHub labels do not match its managed Docker identity"
                     ))
                     .into());
-                }
+                    }
                     state.clear_orphan_recovery_record(name)?;
                     state.clear_recovery(name);
                     return Ok(None);

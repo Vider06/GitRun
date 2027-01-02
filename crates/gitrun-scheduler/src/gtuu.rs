@@ -667,9 +667,9 @@ pub fn has_pending_conversion_for_runner(
     repository: &str,
     runner_name: &str,
 ) -> Result<bool> {
-    Ok(load_pending_conversions(state_dir)?.iter().any(|(_, repo, name)| {
-        repo.eq_ignore_ascii_case(repository) && name == runner_name
-    }))
+    Ok(load_pending_conversions(state_dir)?
+        .iter()
+        .any(|(_, repo, name)| repo.eq_ignore_ascii_case(repository) && name == runner_name))
 }
 
 #[cfg(not(any(kani, verus)))]

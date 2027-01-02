@@ -3539,9 +3539,7 @@ fn restart_active_gitrun_services(
             .args(&status.args)
             .output()
             .map_err(|error| {
-                SetupError::Command(format!(
-                    "query {service:?} status after restart: {error}"
-                ))
+                SetupError::Command(format!("query {service:?} status after restart: {error}"))
             })?;
         if !service_status_is_active(
             manager,

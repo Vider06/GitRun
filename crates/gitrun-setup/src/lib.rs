@@ -3535,7 +3535,24 @@ fn restart_active_gitrun_services(
         let restart = gitrun_platform::service_command(manager, ServiceAction::Restart, service);
         run_command(Command::new(program).args(&restart.args))?;
         let status = gitrun_platform::service_command(manager, ServiceAction::Status, service);
-        run_command(Command::new(program).args(&status.args))?;
+        let status_output = Command::new(program)
+            .args(&status.args)
+            .output()
+            .map_err(|error| {
+                SetupError::Command(format!(
+                    "query {service:?} status after restart: {error}"
+                ))
+            })?;
+        if !service_status_is_active(
+            manager,
+            status_output.status.success(),
+            &status_output.stdout,
+        ) {
+            return Err(SetupError::Command(format!(
+                "{service:?} did not become active after restart: {}",
+                String::from_utf8_lossy(&status_output.stdout).trim()
+            )));
+        }
     }
     Ok(())
 }

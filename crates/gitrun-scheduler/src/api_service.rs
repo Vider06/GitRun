@@ -3851,11 +3851,65 @@ fn execute_mount_namespace(
                             )
                         };
                         if created < 0 {
-                            let _ = libc::close(run_fd);
-                            let _ = libc::close(target_fd);
-                            libc::_exit(66);
-                        }
-                        if !target_is_dir {
+                            let create_errno = *libc::__errno_location();
+                            if create_errno != libc::EEXIST {
+                                let _ = libc::close(run_fd);
+                                let _ = libc::close(target_fd);
+                                libc::_exit(66);
+                            }
+
+                            // A worker may have exited after creating the
+                            // deterministic staging entry but before moving
+                            // the mount. Reuse only the root-owned, correctly
+                            // typed placeholder on the same filesystem mount.
+                            let existing_fd = libc::syscall(
+                                libc::SYS_openat2,
+                                run_fd,
+                                staging_name.as_ptr(),
+                                &OpenHow {
+                                    flags: (libc::O_PATH
+                                        | libc::O_CLOEXEC
+                                        | libc::O_NOFOLLOW
+                                        | if target_is_dir { libc::O_DIRECTORY } else { 0 })
+                                        as u64,
+                                    mode: 0,
+                                    resolve: 0x02 | 0x04 | 0x08,
+                                } as *const OpenHow,
+                                std::mem::size_of::<OpenHow>(),
+                            ) as libc::c_int;
+                            let mut existing_stat =
+                                std::mem::MaybeUninit::<libc::stat>::uninit();
+                            let valid = existing_fd >= 0
+                                && libc::fstat(existing_fd, existing_stat.as_mut_ptr()) == 0;
+                            let existing_stat = if valid {
+                                Some(existing_stat.assume_init())
+                            } else {
+                                None
+                            };
+                            let expected_type = if target_is_dir {
+                                libc::S_IFDIR
+                            } else {
+                                libc::S_IFREG
+                            };
+                            let same_mount = existing_fd >= 0
+                                && mount_id_from_fd(existing_fd).is_some()
+                                && mount_id_from_fd(existing_fd) == mount_id_from_fd(run_fd);
+                            let valid_placeholder = existing_stat.is_some_and(|metadata| {
+                                metadata.st_uid == 0
+                                    && (metadata.st_mode & libc::S_IFMT) == expected_type
+                                    && (metadata.st_mode & 0o022) == 0
+                                    && (target_is_dir || metadata.st_size == 0)
+                            });
+                            if existing_fd < 0 || !same_mount || !valid_placeholder {
+                                if existing_fd >= 0 {
+                                    let _ = libc::close(existing_fd);
+                                }
+                                let _ = libc::close(run_fd);
+                                let _ = libc::close(target_fd);
+                                libc::_exit(66);
+                            }
+                            let _ = libc::close(existing_fd);
+                        } else if !target_is_dir {
                             let _ = libc::close(created);
                         }
 

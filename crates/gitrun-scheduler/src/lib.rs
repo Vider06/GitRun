@@ -2305,6 +2305,18 @@ fn execute(
             let expected_id = container.id.as_str();
             let backend = &container.host;
             ensure_current_container_identity(backend, name, expected_id)?;
+            let current_status = docker::container_status_on(backend, name)?
+                .ok_or_else(|| std::io::Error::other(
+                    "exited runner container disappeared before retirement",
+                ))?;
+            if !matches!(
+                current_status.to_ascii_lowercase().as_str(),
+                "created" | "exited" | "dead"
+            ) {
+                // The inventory snapshot is stale: never retire a container
+                // that has become live again since reconciliation.
+                return Ok(None);
+            }
 
             // Capture the complete immutable dispatch/backend snapshot before
             // deregistration. If Docker removal fails after GitHub deletion,
@@ -2384,9 +2396,16 @@ fn execute(
                 labels
             } else {
                 // Older GitRun containers predate the immutable runner-label
-                // identity. Once GitHub confirms the runner is not busy and no
-                // active job owns it, clean up the stale container rather than
-                // inventing generic labels and an unsafe replacement.
+                // identity. Do not remove one while GitHub still reports an
+                // active workflow or a busy registration, even if its Docker
+                // state changed after the inventory snapshot.
+                if registered_runner.is_some_and(|runner| runner.busy)
+                    || client
+                        .find_active_workflow_job_for_runner(repo, name)?
+                        .is_some()
+                {
+                    return Ok(None);
+                }
                 eprintln!(
                     "gitrun-autoscaler: cleaning up legacy exited runner {name} for {repo} without a replacement; no persisted or registered selection labels exist"
                 );

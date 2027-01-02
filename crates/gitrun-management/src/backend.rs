@@ -3564,27 +3564,35 @@ fn get_runner_home_storage_status() -> Result<serde_json::Value, String> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn command_success_with_timeout(program: &str, args: &[&str], timeout: Duration) -> bool {
-    let Ok(mut child) = std::process::Command::new(program)
+fn command_output_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    let mut child = std::process::Command::new(program)
         .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
-    else {
-        return false;
-    };
+        .ok()?;
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(_)) => return child.wait_with_output().ok(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn command_success_with_timeout(program: &str, args: &[&str], timeout: Duration) -> bool {
+    command_output_with_timeout(program, args, timeout)
+        .is_some_and(|output| output.status.success())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3669,11 +3677,19 @@ fn service_status(
         gitrun_platform::service_command(manager, gitrun_platform::ServiceAction::Status, service);
     let active = gitrun_platform::trusted_service_manager_binary(manager).is_some_and(|program| {
         let args = spec.args.iter().map(String::as_str).collect::<Vec<_>>();
-        command_success_with_timeout(
+        command_output_with_timeout(
             program.to_string_lossy().as_ref(),
             &args,
             Duration::from_secs(3),
         )
+        .is_some_and(|output| {
+            output.status.success()
+                && if manager.as_str().eq_ignore_ascii_case("systemd") {
+                    String::from_utf8_lossy(&output.stdout).trim() == "active"
+                } else {
+                    true
+                }
+        })
     });
     (installed, active, Some(manager))
 }

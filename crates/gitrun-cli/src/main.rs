@@ -1269,8 +1269,18 @@ fn restore_native_service_state(
             gitrun_platform::ServiceAction::Stop
         };
         // Attempt every service even if one command or status check fails.
-        if let Err(error) = run_managed_service_action(*service, action) {
-            failures.push(format!("{service:?}: action failed: {error}"));
+        let action_output = match run_managed_service_action(*service, action) {
+            Ok(output) => output,
+            Err(error) => {
+                failures.push(format!("{service:?}: action failed: {error}"));
+                continue;
+            }
+        };
+        if !action_output.status.success() {
+            failures.push(format!(
+                "{service:?}: rollback action exited unsuccessfully ({})",
+                action_output.status
+            ));
             continue;
         }
         let status =

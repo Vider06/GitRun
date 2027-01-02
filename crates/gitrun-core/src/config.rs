@@ -1737,8 +1737,10 @@ mod tests {
     fn command_policy_respects_master_switch() {
         let mut config = Config::default();
         assert!(config.command_policy().is_some());
+        assert!(config.execute_command_policy().is_some());
         config.gsr_command_policy_enabled = false;
         assert!(config.command_policy().is_none());
+        assert!(config.execute_command_policy().is_none());
     }
 
     #[test]

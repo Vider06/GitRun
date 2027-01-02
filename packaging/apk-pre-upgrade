@@ -11,7 +11,8 @@ mode="$(stat -c %a "$state_dir")"
 [ $((0$mode & 022)) -eq 0 ] || exit 1
 
 marker="$state_dir/control-manager-pre-upgrade-v1"
-[ ! -e "$marker" ] && [ ! -L "$marker" ] || exit 0
+# Refresh the snapshot on every upgrade attempt. A leftover marker from an
+# interrupted older upgrade must not override a later administrator choice.
 
 if [ -f /etc/init.d/gitrun-control ] || [ -f /etc/sv/gitrun-control/run ]; then
   state=disabled

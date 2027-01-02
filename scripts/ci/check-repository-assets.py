@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -17,9 +18,25 @@ CHECKSUM_MANIFESTS = (
 
 
 def tracked_files() -> list[Path]:
+    # GitHub Actions and nested tooling may export repository-location
+    # overrides for another checkout. This validator must inspect this
+    # repository root, not an inherited GIT_DIR or alternate index.
+    env = os.environ.copy()
+    for name in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    ):
+        env.pop(name, None)
     result = subprocess.run(
         ["git", "ls-files", "-z"],
         cwd=ROOT,
+        env=env,
         stdout=subprocess.PIPE,
         check=True,
     )

@@ -3934,10 +3934,11 @@ fn execute_mount_namespace(
                             } else {
                                 !target_is_dir
                             };
+                            let expected_mode = if target_is_dir { 0o700 } else { 0o600 };
                             let valid_placeholder = existing_stat.is_some_and(|metadata| {
                                 metadata.st_uid == 0
                                     && (metadata.st_mode & libc::S_IFMT) == expected_type
-                                    && (metadata.st_mode & 0o022) == 0
+                                    && (metadata.st_mode & 0o777) == expected_mode
                                     && (target_is_dir && directory_empty
                                         || !target_is_dir && metadata.st_size == 0)
                             });

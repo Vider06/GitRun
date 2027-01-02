@@ -4108,6 +4108,33 @@ def sync_markdown():
         raise SystemExit(1)
 
 
+def cleanup_native_service_runtime_e2e_containers(registry: Path) -> None:
+    try:
+        names = registry.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return
+    for name in dict.fromkeys(names):
+        if not re.fullmatch(r"gitrun-e2e-(?:systemd|openrc|runit)-[0-9a-f]{8}", name):
+            print(
+                f"WARNING: refusing unexpected native E2E container name in cleanup registry: {name!r}",
+                file=sys.stderr,
+            )
+            continue
+        result = subprocess.run(
+            ["docker", "rm", "--force", name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if result.returncode and "no such container" not in result.stderr.lower():
+            print(
+                f"WARNING: could not remove native E2E container {name}: {result.stderr.strip()}",
+                file=sys.stderr,
+            )
+    registry.unlink(missing_ok=True)
+
+
 def native_service_runtime_e2e():
     gnu_binary = ROOT / "canonical" / "gnu" / "gitrun"
     musl_binary = ROOT / "canonical" / "musl" / "gitrun"
@@ -4178,23 +4205,36 @@ def native_service_runtime_e2e():
             raise SystemExit(
                 f"service-manager test artifact is not executable: {binary}"
             )
-    if not run_logged(
-        "Real PID-1 service-manager lifecycle tests",
-        [
-            sys.executable,
-            str(ROOT / "scripts/ci/test-native-service-manager-runtime.py"),
-            "--binary",
-            str(gnu_binary),
-            "--musl-binary",
-            str(musl_binary),
-            "--installer",
-            str(installer),
-            "--musl-installer",
-            str(musl_installer),
-        ],
-        timeout=3500,
-    ):
-        raise SystemExit(1)
+    registry_root = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()))
+    registry_root.mkdir(parents=True, exist_ok=True)
+    registry = registry_root / f"gitrun-native-service-e2e-{os.getpid()}.containers"
+    registry.write_text("", encoding="utf-8")
+    child_env = os.environ.copy()
+    child_env["GITRUN_NATIVE_SERVICE_E2E_CONTAINER_REGISTRY"] = str(registry)
+    try:
+        if not run_logged(
+            "Real PID-1 service-manager lifecycle tests",
+            [
+                sys.executable,
+                str(ROOT / "scripts/ci/test-native-service-manager-runtime.py"),
+                "--binary",
+                str(gnu_binary),
+                "--musl-binary",
+                str(musl_binary),
+                "--installer",
+                str(installer),
+                "--musl-installer",
+                str(musl_installer),
+            ],
+            env=child_env,
+            timeout=3500,
+        ):
+            raise SystemExit(1)
+    finally:
+        # run_logged owns the child process group, but Docker containers are
+        # daemon-owned and survive SIGKILL. Clean them from this parent process
+        # after timeout, interruption, or an ordinary test exit.
+        cleanup_native_service_runtime_e2e_containers(registry)
 
 
 def native_service_contracts():

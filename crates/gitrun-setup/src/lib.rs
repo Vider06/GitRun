@@ -4536,6 +4536,8 @@ const MANAGED_CONFIG_KEYS: &[&str] = &[
     "GITRUN_GSR_COMMAND_BLACKLIST",
     "GITRUN_GSR_COMMAND_WHITELIST_ENABLED",
     "GITRUN_GSR_COMMAND_WHITELIST",
+    "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED",
+    "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST",
     "GITRUN_GSR_VIOLATION_ACTION",
     "GITRUN_GSR_WORKFLOW_VALIDATION_ENABLED",
     "GITRUN_GSR_ZIZMOR_ENABLED",
@@ -4632,6 +4634,14 @@ fn config_env_values(config: &Config) -> Vec<(&'static str, String)> {
         (
             "GITRUN_GSR_COMMAND_WHITELIST",
             config.gsr_command_whitelist.clone(),
+        ),
+        (
+            "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED",
+            config.gsr_execute_command_whitelist_enabled.to_string(),
+        ),
+        (
+            "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST",
+            config.gsr_execute_command_whitelist.clone(),
         ),
         (
             "GITRUN_GSR_VIOLATION_ACTION",

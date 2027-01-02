@@ -3822,9 +3822,11 @@ fn execute_mount_namespace(
                                         libc::_exit(66);
                                     }
                                 };
+                            // The descriptor refers to the mounted tree. Close
+                            // it before umount2 or it can keep the mount busy.
+                            let _ = libc::close(target_fd);
                             if libc::umount2(staging_path.as_ptr(), 0) != 0 {
                                 let _ = libc::close(run_fd);
-                                let _ = libc::close(target_fd);
                                 libc::_exit(68);
                             }
                             let _ = libc::unlinkat(
@@ -3833,7 +3835,6 @@ fn execute_mount_namespace(
                                 if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
                             );
                             let _ = libc::close(run_fd);
-                            let _ = libc::close(target_fd);
                             libc::_exit(0);
                         }
                         let created = if target_is_dir {

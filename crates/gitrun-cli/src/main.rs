@@ -6459,14 +6459,14 @@ mod native_service_transitional_state_tests {
             Some(NativeServiceState::Starting)
         );
         assert_eq!(
-            doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"reloading\\n"),
+            doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"reloading\n"),
             Some(NativeServiceState::Reloading)
         );
         assert_eq!(
             doctor_service_status_is_transitional(
                 ServiceManager::Systemd,
                 true,
-                b"deactivating\\n"
+                b"deactivating\n"
             ),
             Some(NativeServiceState::Stopping)
         );

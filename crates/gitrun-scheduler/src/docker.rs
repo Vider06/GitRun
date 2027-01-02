@@ -3134,6 +3134,11 @@ pub fn container_status(name: &str) -> Result<Option<String>> {
 }
 
 #[cfg(not(any(kani, verus)))]
+pub fn container_status_on(host: &DockerHost, name: &str) -> Result<Option<String>> {
+    container_status_string(host, name)
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn start_container(name: &str) -> Result<()> {
     run_checked(&["start", name])?;
     Ok(())

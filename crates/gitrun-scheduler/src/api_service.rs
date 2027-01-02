@@ -1019,7 +1019,7 @@ fn handle_stream_with_identity_provider(
     let settings_path = GitRunSettings::path_for_state_dir(&state_dir);
     let settings = GitRunSettings::load_or_default(&settings_path)
         .map_err(|error| format!("unable to load GitRun settings: {error}"))?;
-    let command_policy = config.command_policy();
+    let command_policy = config.execute_command_policy();
 
     let backend = ApiExecutionBackend {
         config,

@@ -2642,12 +2642,30 @@ fn execute(
                                 name,
                                 &record.container_id,
                             )?;
+                        } else if let Some(current_id) =
+                            docker::container_id_on(&record.host, name)?
+                        {
+                            if current_id != record.container_id {
+                                return Err(std::io::Error::other(
+                                    "completed dynamic recovery predecessor changed Docker identity",
+                                )
+                                .into());
+                            }
+                            deregister_and_remove(
+                                &record.host,
+                                client,
+                                repo,
+                                name,
+                                &record.container_id,
+                            )?;
                         }
 
                         if let Some(successor_name) = record.successor_name.as_deref() {
                             if let Some(successor_id) =
                                 docker::container_id_on(&record.host, successor_name)?
                             {
+                                let expected_run_id = run_id.to_string();
+                                let expected_job_id = job_id.to_string();
                                 let same_occurrence = docker::container_label_on(
                                     &record.host,
                                     &successor_id,
@@ -2672,17 +2690,24 @@ fn execute(
                                     && docker::container_label_on(
                                         &record.host,
                                         &successor_id,
+                                        "gitrun.permanent",
+                                    )?
+                                    .as_deref()
+                                        == Some("false")
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
                                         "gitrun.workflow_run",
                                     )?
                                     .as_deref()
-                                        == Some(run_id.to_string().as_str())
+                                        == Some(expected_run_id.as_str())
                                     && docker::container_label_on(
                                         &record.host,
                                         &successor_id,
                                         "gitrun.workflow_job_id",
                                     )?
                                     .as_deref()
-                                        == Some(job_id.to_string().as_str());
+                                        == Some(expected_job_id.as_str());
                                 if !same_occurrence {
                                     return Err(std::io::Error::other(
                                         "completed dynamic recovery successor has a different managed identity",
@@ -2693,7 +2718,7 @@ fn execute(
                                     .list_runners(repo)?
                                     .into_iter()
                                     .find(|runner| runner.name == successor_name);
-                                if successor_runner.is_some_and(|runner| runner.busy) {
+                                if successor_runner.as_ref().is_some_and(|runner| runner.busy) {
                                     return Ok(None);
                                 }
                                 if client

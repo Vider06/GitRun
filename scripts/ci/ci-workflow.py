@@ -4120,13 +4120,21 @@ def cleanup_native_service_runtime_e2e_containers(registry: Path) -> None:
                 file=sys.stderr,
             )
             continue
-        result = subprocess.run(
-            ["docker", "rm", "--force", name],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                ["docker", "rm", "--force", name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(
+                f"WARNING: could not remove native E2E container {name}: {error}",
+                file=sys.stderr,
+            )
+            continue
         if result.returncode and "no such container" not in result.stderr.lower():
             print(
                 f"WARNING: could not remove native E2E container {name}: {result.stderr.strip()}",

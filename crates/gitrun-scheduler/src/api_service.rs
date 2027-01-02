@@ -3893,11 +3893,52 @@ fn execute_mount_namespace(
                             let same_mount = existing_fd >= 0
                                 && mount_id_from_fd(existing_fd).is_some()
                                 && mount_id_from_fd(existing_fd) == mount_id_from_fd(run_fd);
+                            let directory_empty = if target_is_dir && existing_fd >= 0 {
+                                let directory_fd = libc::openat(
+                                    run_fd,
+                                    staging_name.as_ptr(),
+                                    libc::O_RDONLY
+                                        | libc::O_DIRECTORY
+                                        | libc::O_CLOEXEC
+                                        | libc::O_NOFOLLOW,
+                                );
+                                if directory_fd < 0 {
+                                    false
+                                } else {
+                                    let directory = libc::fdopendir(directory_fd);
+                                    if directory.is_null() {
+                                        let _ = libc::close(directory_fd);
+                                        false
+                                    } else {
+                                        let mut empty = true;
+                                        loop {
+                                            *libc::__errno_location() = 0;
+                                            let entry = libc::readdir(directory);
+                                            if entry.is_null() {
+                                                empty &= *libc::__errno_location() == 0;
+                                                break;
+                                            }
+                                            let entry_name = std::ffi::CStr::from_ptr(
+                                                (*entry).d_name.as_ptr(),
+                                            )
+                                            .to_bytes();
+                                            if entry_name != b"." && entry_name != b".." {
+                                                empty = false;
+                                                break;
+                                            }
+                                        }
+                                        empty && libc::closedir(directory) == 0
+                                    }
+                                }
+                            } else {
+                                !target_is_dir
+                            };
                             let valid_placeholder = existing_stat.is_some_and(|metadata| {
                                 metadata.st_uid == 0
                                     && (metadata.st_mode & libc::S_IFMT) == expected_type
                                     && (metadata.st_mode & 0o022) == 0
-                                    && (target_is_dir || metadata.st_size == 0)
+                                    && (target_is_dir && directory_empty
+                                        || !target_is_dir && metadata.st_size == 0)
                             });
                             if existing_fd < 0 || !same_mount || !valid_placeholder {
                                 if existing_fd >= 0 {

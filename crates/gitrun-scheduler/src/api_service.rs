@@ -3927,7 +3927,8 @@ fn execute_mount_namespace(
                                                 break;
                                             }
                                         }
-                                        empty && libc::closedir(directory) == 0
+                                        let close_status = libc::closedir(directory);
+                                        empty && close_status == 0
                                     }
                                 }
                             } else {

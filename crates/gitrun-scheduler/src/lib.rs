@@ -2292,6 +2292,14 @@ fn execute(
     } = *context;
     match action {
         Action::RemoveExited { name } => {
+            #[cfg(target_os = "linux")]
+            let _dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                .map_err(std::io::Error::other)?;
+            // GTUU owns this runner's durable replacement intent. Do not create
+            // a competing orphan-recovery record for the same predecessor.
+            if gtuu::has_pending_conversion_for_runner(state_dir, repo, name)? {
+                return Ok(None);
+            }
             ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
             let container = expected_container(inventory, name)?;
             let expected_id = container.id.as_str();
@@ -2303,9 +2311,27 @@ fn execute(
             // the next reconciliation resumes this exact replacement instead
             // of losing the specialized labels, image, or workflow binding.
             let registered_runners = client.list_runners(repo)?;
-            let registered_labels = registered_runners
-                .iter()
-                .find(|runner| runner.name == *name)
+            let registered_runner = registered_runners.iter().find(|runner| runner.name == *name);
+
+            // A completed single-use job is not an orphan that needs another
+            // runner for the same finished occurrence. Release its slot after
+            // confirming GitHub no longer reports an active job.
+            if config.ephemeral
+                && !container.permanent
+                && container.workflow_job_id.is_some()
+                && !registered_runner.is_some_and(|runner| runner.busy)
+                && client
+                    .find_active_workflow_job_for_runner(repo, name)?
+                    .is_none()
+            {
+                deregister_and_remove(backend, client, repo, name, expected_id)?;
+                eprintln!(
+                    "gitrun-autoscaler: removed completed ephemeral runner {name} for {repo} without scheduling a replacement"
+                );
+                return Ok(None);
+            }
+
+            let registered_labels = registered_runner
                 .map(|runner| {
                     runner
                         .labels
@@ -2352,12 +2378,18 @@ fn execute(
                     .into());
                 }
                 recovered
+            } else if let Some(labels) = prior_runner_labels {
+                labels
             } else {
-                prior_runner_labels.ok_or_else(|| {
-                    std::io::Error::other(format!(
-                        "cannot recover selection labels for exited runner {name}; refusing to replace its specialized backend/image with a generic runner"
-                    ))
-                })?
+                // Older GitRun containers predate the immutable runner-label
+                // identity. Once GitHub confirms the runner is not busy and no
+                // active job owns it, clean up the stale container rather than
+                // inventing generic labels and an unsafe replacement.
+                eprintln!(
+                    "gitrun-autoscaler: cleaning up legacy exited runner {name} for {repo} without a replacement; no persisted or registered selection labels exist"
+                );
+                deregister_and_remove(backend, client, repo, name, expected_id)?;
+                return Ok(None);
             };
             let image = docker::container_image_on(backend, expected_id)?;
             let is_windows = if let Some(vm_name) = container.backend_id.strip_prefix("vm:") {
@@ -2414,9 +2446,6 @@ fn execute(
             if let Err(error) = gitrun_gsr::events::emit(&events_path, &event) {
                 eprintln!("gitrun-autoscaler: failed to emit runner quarantine event: {error}");
             }
-            #[cfg(target_os = "linux")]
-            let _dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
-                .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
             ensure_current_container_identity(backend, name, expected_id)?;
             deregister_and_remove(backend, client, repo, name, expected_id)?;
@@ -2512,6 +2541,17 @@ fn execute(
                 }
             }
 
+            // A pending GTUU intent is the sole durable owner of this
+            // predecessor. Retire a stale scheduler record left by older
+            // versions instead of replaying a conflicting successor identity.
+            if gtuu::has_pending_conversion_for_runner(state_dir, repo, name)? {
+                if existing_record.is_some() {
+                    state.clear_orphan_recovery_record(name)?;
+                    state.clear_recovery(name);
+                }
+                return Ok(None);
+            }
+
             // Apply the same fail-closed GSR ban policy before any destructive
             // retirement work. A banned repository keeps its recovery record.
             let ban_store = gsr_poll::BanStore::load(state_dir).map_err(|error| {
@@ -2597,11 +2637,25 @@ fn execute(
                     }
                     recovered
                 } else {
-                    prior_runner_labels.ok_or_else(|| {
-                        std::io::Error::other(format!(
-                            "cannot recover selection labels for orphaned runner {name}; refusing to replace its specialized backend/image with a generic runner"
-                        ))
-                    })?
+                    if let Some(labels) = prior_runner_labels {
+                        labels
+                    } else {
+                        // This path is reached only after the active-job and
+                        // busy-runner checks above. Legacy containers without
+                        // immutable selection labels are cleanup-only.
+                        eprintln!(
+                            "gitrun-autoscaler: cleaning up legacy orphaned runner {name} for {repo} without a replacement; no persisted or registered selection labels exist"
+                        );
+                        deregister_and_remove(
+                            &prior_container.host,
+                            client,
+                            repo,
+                            name,
+                            &prior_container.id,
+                        )?;
+                        state.clear_recovery(name);
+                        return Ok(None);
+                    }
                 };
                 let image = docker::container_image_on(&prior_container.host, &prior_container.id)?;
                 let is_windows = if let Some(vm_name) =
@@ -2720,14 +2774,32 @@ fn execute(
                     ))
                     .into());
                 }
-                let Some(successor_runner) =
-                    runners.iter().find(|runner| runner.name == successor_name)
-                else {
-                    // Docker creation completed but registration may still be
-                    // in flight. Keep the durable recovery record and retry
-                    // this exact identity on the next reconciliation.
-                    return Ok(None);
-                };
+                let successor_status =
+                    docker::container_status_on(&record.host, &successor_id)?
+                        .ok_or_else(|| std::io::Error::other(
+                            "recovery successor disappeared while its identity was being checked",
+                        ))?;
+                if matches!(
+                    successor_status.to_ascii_lowercase().as_str(),
+                    "created" | "exited" | "dead"
+                ) {
+                    // A terminal/never-started successor cannot register. Remove
+                    // only the exact container whose immutable labels were
+                    // validated above, then retry creation under the same name.
+                    ensure_current_container_identity(
+                        &record.host,
+                        successor_name,
+                        &successor_id,
+                    )?;
+                    docker::remove_container_on(&record.host, &successor_id)?;
+                } else {
+                    let Some(successor_runner) =
+                        runners.iter().find(|runner| runner.name == successor_name)
+                    else {
+                        // A live successor may still be registering. Keep the
+                        // durable record and retry this exact identity.
+                        return Ok(None);
+                    };
                 let expected_labels = docker::container_label_on(
                     &record.host,
                     &successor_id,
@@ -2754,12 +2826,14 @@ fn execute(
                     ))
                     .into());
                 }
-                state.clear_orphan_recovery_record(name)?;
-                state.clear_recovery(name);
-                return Ok(None);
+                    state.clear_orphan_recovery_record(name)?;
+                    state.clear_recovery(name);
+                    return Ok(None);
+                }
             }
 
-            // A missing container is already retired; otherwise this action
+            // A missing container or a verified terminal successor is already
+            // retired; otherwise this action
             // must still fit within the global repository runner limit.
             let docker_occupied = inventory
                 .iter()

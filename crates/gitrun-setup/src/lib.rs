@@ -1365,7 +1365,11 @@ fn trusted_desktop_uid_from_config(contents: &str) -> Result<Option<u32>, SetupE
         .collect::<Vec<_>>();
     matching_uids.sort_unstable();
     matching_uids.dedup();
-    Ok((matching_uids.len() == 1).then_some(matching_uids[0]))
+    Ok(if matching_uids.len() == 1 {
+        Some(matching_uids[0])
+    } else {
+        None
+    })
 }
 
 #[cfg(not(any(kani, verus)))]

@@ -39,9 +39,10 @@ class PackagePreUpgradeSnapshotTests(unittest.TestCase):
             if old not in source:
                 raise AssertionError(f"{hook_name} hook contract changed: {old}")
             source = source.replace(old, new)
-        # The real hooks require a root-owned state directory. The test uses a
-        # private temporary directory and preserves the ownership check's result.
+        # The real hooks require root-owned state and marker files. The test
+        # uses a private temporary directory and preserves those checks.
         source = source.replace('stat -c %u "$state_dir"', "printf 0")
+        source = source.replace('stat -c %u "$marker"', "printf 0")
         test_hook = self.root / hook_name
         test_hook.write_text(source, encoding="utf-8")
         return subprocess.run(
@@ -61,6 +62,11 @@ class PackagePreUpgradeSnapshotTests(unittest.TestCase):
     ) -> None:
         marker = self.state_dir / "control-manager-pre-upgrade-v1"
         marker.write_text("legacy\n", encoding="utf-8")
+        marker.chmod(0o600)
+        # This test models a completed migration: a subsequent administrator
+        # disable must supersede the old legacy snapshot.
+        activation_marker = self.state_dir / "control-manager-activation-v1"
+        activation_marker.write_text("completed\n", encoding="utf-8")
 
         first = self.run_rewritten_hook(hook_path, hook_name, replacements, args)
         self.assertEqual(first.returncode, 0, first.stderr)
@@ -71,6 +77,33 @@ class PackagePreUpgradeSnapshotTests(unittest.TestCase):
             second = self.run_rewritten_hook(hook_path, hook_name, replacements, args)
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual(marker.read_text(encoding="utf-8"), "enabled\n")
+
+    def assert_pending_legacy_snapshot_is_preserved(
+        self,
+        hook_path: Path,
+        hook_name: str,
+        replacements: tuple[tuple[str, str], ...],
+        args: tuple[str, ...] = (),
+    ) -> None:
+        marker = self.state_dir / "control-manager-pre-upgrade-v1"
+        marker.write_text("legacy\n", encoding="utf-8")
+        marker.chmod(0o600)
+
+        result = self.run_rewritten_hook(hook_path, hook_name, replacements, args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "legacy\n")
+
+    def test_xbps_preserves_pending_legacy_migration(self) -> None:
+        self.assert_pending_legacy_snapshot_is_preserved(
+            ROOT / "packaging/xbps/INSTALL",
+            "xbps-pending-legacy",
+            (
+                ("state_dir=/var/lib/gitrun", f'state_dir="{self.state_dir}"'),
+                ("/etc/sv/gitrun-control/run", f"{self.service_definition}/run"),
+                ("/var/service/gitrun-control", f"{self.service_root}/gitrun-control"),
+            ),
+            args=("pre", "", "", "yes"),
+        )
 
     def test_xbps_refreshes_stale_legacy_snapshot(self) -> None:
         self.assert_repeated_snapshot_refreshes_disabled_state(
@@ -83,6 +116,19 @@ class PackagePreUpgradeSnapshotTests(unittest.TestCase):
             ),
             args=("pre", "", "", "yes"),
             enabled_link=self.service_root / "gitrun-control",
+        )
+
+    def test_apk_preserves_pending_legacy_migration(self) -> None:
+        self.assert_pending_legacy_snapshot_is_preserved(
+            ROOT / "packaging/apk-pre-upgrade",
+            "apk-pending-legacy",
+            (
+                ("/var/lib/gitrun", str(self.state_dir)),
+                ("/etc/init.d/gitrun-control", str(self.init_script)),
+                ("/etc/sv/gitrun-control/run", f"{self.service_definition}/run"),
+                ("/etc/runlevels/default/gitrun-control", str(self.runlevel_root / "gitrun-control")),
+                ("/var/service/gitrun-control", str(self.service_root / "gitrun-control")),
+            ),
         )
 
     def test_apk_refreshes_stale_legacy_snapshot(self) -> None:

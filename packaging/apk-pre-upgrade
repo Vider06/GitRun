@@ -27,7 +27,7 @@ fi
 # legacy snapshot. Preserve only a trusted root-owned marker and only while
 # the migration-complete marker is absent.
 activation_marker="$state_dir/control-manager-activation-v1"
-if [ ! -e "$activation_marker" ] && [ -f "$marker" ] && [ ! -L "$marker" ] &&
+if [ ! -e "$activation_marker" ] && [ ! -L "$activation_marker" ] && [ -f "$marker" ] && [ ! -L "$marker" ] &&
   [ "$(stat -c %u "$marker")" = "0" ] &&
   [ "$(stat -c %h "$marker")" = "1" ] &&
   [ "$(stat -c %a "$marker")" = "600" ] &&

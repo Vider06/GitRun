@@ -1792,6 +1792,19 @@ mod linux {
         }
 
         #[test]
+        fn c_string_reader_accepts_execute_arguments_longer_than_4096_bytes() {
+            let argument = vec![b'a'; 5_000];
+            let mut input = argument.clone();
+            input.push(0);
+            let decoded = read_c_string_with(test_pid(), 0x10, |_, out| {
+                out[..input.len()].copy_from_slice(&input);
+                Ok(input.len())
+            })
+            .expect("a bounded 5,000-byte Execute argument must be inspectable");
+            assert_eq!(decoded.as_bytes(), argument.as_slice());
+        }
+
+        #[test]
         fn argv_reader_rejects_null_argument_vector_without_reading_memory() {
             let result = read_argv_with(test_pid(), 0, |_, _| {
                 panic!("NULL argv must be rejected before reading tracee memory")

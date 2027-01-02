@@ -406,7 +406,7 @@ fn poll_once_inner(
                         None
                     };
 
-                    let _lifecycle_lock = if let Some(state_dir) = lifecycle_state_dir {
+                    let _lifecycle_lock = if let Some(state_dir) = lifecycle_state_dir.filter(|_| action != ViolationAction::LogOnly) {
                         match crate::gtuu::GtuuLock::acquire(state_dir) {
                             Ok(lock) => Some(lock),
                             Err(error) => {

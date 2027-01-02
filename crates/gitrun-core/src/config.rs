@@ -169,6 +169,12 @@ pub struct Config {
     pub gsr_command_whitelist_enabled: bool,
     /// Comma-separated substrings for `gsr_command_whitelist_enabled`.
     pub gsr_command_whitelist: String,
+    /// Host-only allowlist for GitDockRun Execute. This is deliberately
+    /// separate from the runner-container whitelist so enabling host Execute
+    /// cannot prevent the runner supervisor from launching `run.sh`.
+    pub gsr_execute_command_whitelist_enabled: bool,
+    /// Comma-separated substrings for the host-only Execute allowlist.
+    pub gsr_execute_command_whitelist: String,
     /// What GSR does on a policy violation: `"log_only"`, `"kill"`
     /// (default), or `"kill_and_ban"`. See `command_policy::ViolationAction`.
     pub gsr_violation_action: String,
@@ -250,6 +256,8 @@ impl Default for Config {
             gsr_command_blacklist: String::new(),
             gsr_command_whitelist_enabled: false,
             gsr_command_whitelist: String::new(),
+            gsr_execute_command_whitelist_enabled: false,
+            gsr_execute_command_whitelist: String::new(),
             gsr_violation_action: "kill".into(),
             gsr_workflow_validation_enabled: true,
             gsr_zizmor_enabled: false,
@@ -579,6 +587,13 @@ impl Config {
         if let Some(v) = get("GITRUN_GSR_COMMAND_WHITELIST") {
             c.gsr_command_whitelist = v;
         }
+        if let Some(v) = get("GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED") {
+            c.gsr_execute_command_whitelist_enabled =
+                parse_bool("GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED", &v)?;
+        }
+        if let Some(v) = get("GITRUN_GSR_EXECUTE_COMMAND_WHITELIST") {
+            c.gsr_execute_command_whitelist = v;
+        }
         if let Some(v) = get("GITRUN_GSR_VIOLATION_ACTION") {
             c.gsr_violation_action = v.trim().to_ascii_lowercase();
         }
@@ -848,6 +863,17 @@ impl Config {
         }
         validate_single_line("GITRUN_GSR_COMMAND_BLACKLIST", &self.gsr_command_blacklist)?;
         validate_single_line("GITRUN_GSR_COMMAND_WHITELIST", &self.gsr_command_whitelist)?;
+        validate_single_line(
+            "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST",
+            &self.gsr_execute_command_whitelist,
+        )?;
+        if self.gsr_execute_command_whitelist_enabled
+            && split_csv(&self.gsr_execute_command_whitelist).is_empty()
+        {
+            return Err(ConfigError::Invalid(
+                "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED=true requires a non-empty GITRUN_GSR_EXECUTE_COMMAND_WHITELIST".into(),
+            ));
+        }
         validate_single_line("GITRUN_GSR_VIOLATION_ACTION", &self.gsr_violation_action)?;
 
         if self.gsr_zizmor_enabled && !self.gsr_zizmor_license_accepted {
@@ -889,6 +915,30 @@ impl Config {
             user_whitelist: crate::command_policy::PatternList::new(
                 self.gsr_command_whitelist_enabled,
                 split_csv(&self.gsr_command_whitelist),
+            ),
+        })
+    }
+
+    /// Builds the host-only command policy used by GitDockRun Execute.
+    /// Its whitelist is independent of the runtime whitelist propagated into
+    /// runner containers; the shared baseline and operator blacklist still
+    /// apply on the host.
+    pub fn execute_command_policy(&self) -> Option<crate::command_policy::CommandPolicy> {
+        if !self.gsr_command_policy_enabled {
+            return None;
+        }
+        Some(crate::command_policy::CommandPolicy {
+            baseline_blacklist: crate::command_policy::PatternList::new(
+                self.gsr_command_baseline_blacklist_enabled,
+                crate::command_policy::baseline_patterns(),
+            ),
+            user_blacklist: crate::command_policy::PatternList::new(
+                self.gsr_command_blacklist_enabled,
+                split_csv(&self.gsr_command_blacklist),
+            ),
+            user_whitelist: crate::command_policy::PatternList::new(
+                self.gsr_execute_command_whitelist_enabled,
+                split_csv(&self.gsr_execute_command_whitelist),
             ),
         })
     }
@@ -1703,6 +1753,35 @@ mod tests {
             policy.evaluate("cargo build"),
             crate::command_policy::Decision::Allowed
         );
+    }
+
+    #[test]
+    fn execute_command_whitelist_is_separate_from_runner_whitelist() {
+        let lookup = std::collections::HashMap::from([
+            (
+                "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED".to_owned(),
+                "true".to_owned(),
+            ),
+            (
+                "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST".to_owned(),
+                "git status,cargo build".to_owned(),
+            ),
+        ]);
+        let config = Config::from_lookup(&lookup).unwrap();
+
+        let runner_policy = config.command_policy().unwrap();
+        assert!(!runner_policy.user_whitelist.enabled);
+
+        let execute_policy = config.execute_command_policy().unwrap();
+        assert!(execute_policy.user_whitelist.enabled);
+        assert_eq!(
+            execute_policy.evaluate("git status"),
+            crate::command_policy::Decision::Allowed
+        );
+        assert!(matches!(
+            execute_policy.evaluate("curl https://example.invalid"),
+            crate::command_policy::Decision::Denied { .. }
+        ));
     }
 
     #[test]

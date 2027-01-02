@@ -4149,9 +4149,25 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
     let mut finish_block = |block: &[(usize, &str)], job_indent: usize| {
         let mut display_name = None;
         let mut matrix_indent = None;
+        let mut current_dimension: Option<(String, usize)> = None;
         let mut matrix_values = std::collections::HashMap::<String, Vec<String>>::new();
         for (indent, raw) in block {
             let line = raw.trim();
+            if let Some((dimension, dimension_indent)) = current_dimension.as_ref() {
+                if *indent > *dimension_indent && line.starts_with("- ") {
+                    let item = unquote(line[2..].trim());
+                    if !item.is_empty() {
+                        matrix_values
+                            .entry(dimension.clone())
+                            .or_default()
+                            .push(item);
+                    }
+                    continue;
+                }
+                if *indent <= *dimension_indent {
+                    current_dimension = None;
+                }
+            }
             let Some((key, value)) = line.split_once(':') else {
                 continue;
             };
@@ -4162,10 +4178,12 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
             }
             if value.is_empty() && key == "matrix" {
                 matrix_indent = Some(*indent);
+                current_dimension = None;
                 continue;
             }
             if let Some(base) = matrix_indent {
                 if *indent == base + 2 {
+                    current_dimension = None;
                     if let Some(list) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
                         let options: Vec<_> = list
                             .split(',')
@@ -4175,7 +4193,12 @@ fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<Str
                         if !options.is_empty() {
                             matrix_values.insert(key.to_owned(), options);
                         }
+                    } else if value.is_empty() {
+                        current_dimension = Some((key.to_owned(), *indent));
                     }
+                } else if *indent <= base {
+                    matrix_indent = None;
+                    current_dimension = None;
                 }
             }
         }
@@ -6098,6 +6121,27 @@ jobs:
         assert!(jobs.contains("cache-${{ matrix.os }}"));
         assert!(jobs.contains("cache-linux"));
         assert!(jobs.contains("cache-windows"));
+    }
+
+    #[test]
+    fn expands_block_style_matrix_dimensions() {
+        let workflow = r#"
+jobs:
+  cache:
+    name: cache-${{ matrix.os }}-${{ matrix.arch }}
+    strategy:
+      matrix:
+        os:
+          - linux
+          - windows
+        arch: [x86_64, arm64]
+"#;
+        let names = workflow_matrix_display_names(workflow);
+        assert!(names.contains("cache-linux-x86_64"));
+        assert!(names.contains("cache-linux-arm64"));
+        assert!(names.contains("cache-windows-x86_64"));
+        assert!(names.contains("cache-windows-arm64"));
+        assert_eq!(names.len(), 4);
     }
 
     #[test]

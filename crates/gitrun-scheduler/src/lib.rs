@@ -2541,6 +2541,12 @@ fn execute(
                 }
             }
 
+            // Serialize recovery ownership with GTUU's durable conversion
+            // marker creation and GitDockRun binding publication.
+            #[cfg(target_os = "linux")]
+            let dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                .map_err(std::io::Error::other)?;
+
             // A pending GTUU intent is the sole durable owner of this
             // predecessor. Retire a stale scheduler record left by older
             // versions instead of replaying a conflicting successor identity.
@@ -2719,9 +2725,6 @@ fn execute(
                 std::io::Error::other("orphan recovery record has no successor identity")
             })?;
 
-            #[cfg(target_os = "linux")]
-            let dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
-                .map_err(std::io::Error::other)?;
             ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
 
             let current_container = inventory.iter().find(|container| container.name == *name);

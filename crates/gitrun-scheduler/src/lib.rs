@@ -2707,7 +2707,16 @@ fn execute(
                                         "gitrun.workflow_job_id",
                                     )?
                                     .as_deref()
-                                        == Some(expected_job_id.as_str());
+                                        == Some(expected_job_id.as_str())
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.workflow_job",
+                                    )?
+                                    .as_deref()
+                                        == record.workflow_job.as_deref()
+                                    && docker::container_image_on(&record.host, &successor_id)?
+                                        == record.image;
                                 if !same_occurrence {
                                     return Err(std::io::Error::other(
                                         "completed dynamic recovery successor has a different managed identity",

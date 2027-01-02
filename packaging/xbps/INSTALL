@@ -30,11 +30,11 @@ pre)
       fi
       # Keep a trusted pending legacy migration across repeated upgrades.
       activation_marker="$state_dir/control-manager-activation-v1"
-      if [ ! -e "$activation_marker" ] && [ -f "$marker" ] && [ ! -L "$marker" ] \
-        && [ "$(stat -c %u "$marker")" = "0" ] \
-        && [ "$(stat -c %h "$marker")" = "1" ] \
-        && [ "$(stat -c %a "$marker")" = "600" ] \
-        && [ "$(cat "$marker")" = "legacy" ]; then
+      if [ ! -e "$activation_marker" ] && [ -f "$marker" ] && [ ! -L "$marker" ] &&
+        [ "$(stat -c %u "$marker")" = "0" ] &&
+        [ "$(stat -c %h "$marker")" = "1" ] &&
+        [ "$(stat -c %a "$marker")" = "600" ] &&
+        [ "$(cat "$marker")" = "legacy" ]; then
         state=legacy
       fi
       umask 077

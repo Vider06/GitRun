@@ -1174,7 +1174,11 @@ fn doctor_service_status_is_transitional(
     if manager.as_str() != "systemd" || !command_succeeded {
         return None;
     }
-    match String::from_utf8_lossy(stdout).trim().to_ascii_lowercase().as_str() {
+    match String::from_utf8_lossy(stdout)
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "activating" => Some(NativeServiceState::Starting),
         "reloading" => Some(NativeServiceState::Reloading),
         "deactivating" => Some(NativeServiceState::Stopping),
@@ -1241,11 +1245,8 @@ fn capture_native_service_state(
         let output = run_managed_service_action(service, gitrun_platform::ServiceAction::Status)?;
         let active =
             doctor_service_status_is_active(manager, output.status.success(), &output.stdout);
-        let transitional = doctor_service_status_is_transitional(
-            manager,
-            output.status.success(),
-            &output.stdout,
-        );
+        let transitional =
+            doctor_service_status_is_transitional(manager, output.status.success(), &output.stdout);
         if !active
             && !doctor_service_status_is_inactive(
                 manager,

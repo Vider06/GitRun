@@ -2336,7 +2336,10 @@ fn execute(
             // A completed single-use job is not an orphan that needs another
             // runner for the same finished occurrence. Release its slot after
             // confirming GitHub no longer reports an active job.
-            if docker::container_is_ephemeral(expected_id)? && !container.permanent && container.workflow_job_id.is_some() {
+            if docker::container_is_ephemeral(expected_id)?
+                && !container.permanent
+                && container.workflow_job_id.is_some()
+            {
                 deregister_and_remove(backend, client, repo, name, expected_id)?;
                 eprintln!(
                     "gitrun-autoscaler: removed completed ephemeral runner {name} for {repo} without scheduling a replacement"

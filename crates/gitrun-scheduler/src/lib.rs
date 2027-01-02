@@ -2721,9 +2721,6 @@ fn execute(
                                     .list_runners(repo)?
                                     .into_iter()
                                     .find(|runner| runner.name == successor_name);
-                                if successor_runner.as_ref().is_some_and(|runner| runner.busy) {
-                                    return Ok(None);
-                                }
                                 if client
                                     .find_active_workflow_job_for_runner(repo, successor_name)?
                                     .is_some()
@@ -2734,6 +2731,9 @@ fn execute(
                                     // completed predecessor's record.
                                     state.clear_orphan_recovery_record(name)?;
                                     state.clear_recovery(name);
+                                    return Ok(None);
+                                }
+                                if successor_runner.as_ref().is_some_and(|runner| runner.busy) {
                                     return Ok(None);
                                 }
                                 if let Some(successor_runner) = successor_runner {

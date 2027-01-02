@@ -2658,6 +2658,8 @@ fn execute(
                                 name,
                                 &record.container_id,
                             )?;
+                        } else if let Some(runner) = runner {
+                            client.delete_runner(repo, runner.id)?;
                         }
 
                         if let Some(successor_name) = record.successor_name.as_deref() {
@@ -2751,6 +2753,22 @@ fn execute(
                                     &successor_id,
                                 )?;
                                 docker::remove_container_on(&record.host, &successor_id)?;
+                            } else if let Some(successor_runner) = client
+                                .list_runners(repo)?
+                                .into_iter()
+                                .find(|runner| runner.name == successor_name)
+                            {
+                                if successor_runner.busy
+                                    || client
+                                        .find_active_workflow_job_for_runner(
+                                            repo,
+                                            successor_name,
+                                        )?
+                                        .is_some()
+                                {
+                                    return Ok(None);
+                                }
+                                client.delete_runner(repo, successor_runner.id)?;
                             }
                         }
                         state.clear_orphan_recovery_record(name)?;

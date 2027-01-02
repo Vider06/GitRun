@@ -3591,8 +3591,26 @@ fn command_output_with_timeout(
 
 #[cfg(not(any(kani, verus)))]
 fn command_success_with_timeout(program: &str, args: &[&str], timeout: Duration) -> bool {
-    command_output_with_timeout(program, args, timeout)
-        .is_some_and(|output| output.status.success())
+    let Ok(mut child) = std::process::Command::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

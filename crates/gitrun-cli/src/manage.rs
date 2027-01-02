@@ -107,7 +107,7 @@ const PAGES: &[Page] = &[
     Page {
         name: "Logs",
         short: "Logs",
-        subtitle: "Structured security events and the systemd service journal.",
+        subtitle: "Structured security events and native service-manager logs.",
         icon: "≋",
     },
     Page {
@@ -198,6 +198,15 @@ const RUNNER_ACTIONS: &[Action] = &[
         title: "Run diagnostics",
         hint: "Read a fresh health report without changing the host.",
     },
+    Action {
+        title: "Inspect runner-home quota storage",
+        hint: "Show configured backend, detected filesystem and quota tooling availability.",
+    },
+    Action {
+        title: "Configure runner-home storage",
+        hint:
+            "Edit runner_home_backend and runner_home_size in the validated runtime configuration.",
+    },
 ];
 const KITTY_ACTIONS: &[Action] = &[
     Action {
@@ -278,15 +287,15 @@ const LOG_ACTIONS: &[Action] = &[
         hint: "Read and format the most recent GSR event records.",
     },
     Action {
-        title: "Scheduler journal",
-        hint: "Read recent gitrun.service output from systemd journal.",
+        title: "Scheduler logs",
+        hint: "Read recent scheduler output from the active service manager.",
     },
     Action {
-        title: "GSR journal",
-        hint: "Read recent gitrun-gsr.service output from systemd journal.",
+        title: "GSR logs",
+        hint: "Read recent GSR watchdog output from the active service manager.",
     },
     Action {
-        title: "Combined service journal",
+        title: "Combined service logs",
         hint: "Read recent logs for both allowlisted GitRun services.",
     },
 ];
@@ -2170,6 +2179,10 @@ fn execute_action(terminal: &mut ManagementTerminal, state: &mut State) -> Resul
         (2, 0) => app_read("runners", json!({ "force_refresh": true })).map(|v| ("Live runner pool".into(),v)),
         (2, 1) => app_read("host_resources", json!({ "force_refresh": true })).map(|v| ("Host resource snapshot".into(),v)),
         (2, 2) => app_read("config", json!({})).map(|v| ("Runner configuration".into(),v)),
+        (2, 4) => app_read("runner_home_storage_status", json!({}))
+            .map(|value| ("Runner-home quota storage".into(), value)),
+        (2, 5) => edit_config(terminal)
+            .map(|value| ("Runner-home storage configuration".into(), value)),
         (3, 0) => app_read("kitty", json!({})).map(|v| ("Kitty runtime".into(),v)),
         (3, 1) => edit_kitty(terminal).map(|v| ("Kitty settings saved".into(),v)),
         (3, 2) => app_read("host_resources", json!({ "force_refresh": true })).map(|v| ("Host resources".into(),v)),
@@ -2917,7 +2930,9 @@ fn delete_vm(terminal: &mut ManagementTerminal) -> Result<Value, String> {
 fn service_action(terminal: &mut ManagementTerminal, action: &str) -> Result<Value, String> {
     let prompt_text = match action {
         "stop" => Some("Stop the GitRun service? Active workloads may be interrupted. [y/N]"),
-        "restart" => Some("Restart gitrun.service? Active workloads may be interrupted. [y/N]"),
+        "restart" => {
+            Some("Restart the GitRun scheduler? Active workloads may be interrupted. [y/N]")
+        }
         _ => None,
     };
     if let Some(prompt_text) = prompt_text {

@@ -154,13 +154,15 @@ impl Drop for MountRegistryLock {
 }
 
 #[cfg(target_os = "linux")]
-struct GitDockLifecycleGuard {
+pub(crate) struct GitDockLifecycleGuard {
     _local: std::sync::MutexGuard<'static, ()>,
     _cross_process: MountRegistryLock,
 }
 
 #[cfg(target_os = "linux")]
-fn acquire_gitdock_lifecycle_guard(state_dir: &Path) -> Result<GitDockLifecycleGuard, String> {
+pub(crate) fn acquire_gitdock_lifecycle_guard(
+    state_dir: &Path,
+) -> Result<GitDockLifecycleGuard, String> {
     // Use the same lock order for every GitDockRun lifecycle writer: first the
     // process-local mutex, then the cross-process flock. Atomic file replacement
     // protects readers from partial JSON, but does not prevent lost updates.
@@ -193,6 +195,10 @@ struct MountRecord {
     source_inode: Option<u64>,
     #[serde(default)]
     kernel_mount_id: Option<u32>,
+    // Stable container-namespace path used if the mount is relocated before
+    // unmount and the worker crashes before cleanup completes.
+    #[serde(default)]
+    staging_path: Option<String>,
     #[serde(default)]
     state: String,
     created_at: u64,
@@ -1013,7 +1019,7 @@ fn handle_stream_with_identity_provider(
     let settings_path = GitRunSettings::path_for_state_dir(&state_dir);
     let settings = GitRunSettings::load_or_default(&settings_path)
         .map_err(|error| format!("unable to load GitRun settings: {error}"))?;
-    let command_policy = config.command_policy();
+    let command_policy = config.execute_command_policy();
 
     let backend = ApiExecutionBackend {
         config,
@@ -1247,6 +1253,154 @@ fn validate_verified_caller_binding(
     Ok(())
 }
 
+const PACKAGE_MANAGER_SCRIPT: &str = r#"
+apt_package_name_is_literal() {
+  case "$1" in
+    ""|*:*:*) return 1 ;;
+    *:*)
+      package="${1%%:*}"
+      architecture="${1#*:}"
+      case "$package" in
+        ""|[!a-z0-9]*|*[!a-z0-9+.-]*|*.) return 1 ;;
+      esac
+      case "$architecture" in
+        ""|[!a-z0-9]*|*[!a-z0-9-]*|*-) return 1 ;;
+      esac
+      ;;
+    *)
+      case "$1" in
+        [!a-z0-9]*|*[!a-z0-9+.-]*|*.) return 1 ;;
+      esac
+      ;;
+  esac
+  return 0
+}
+apt_package_arch_is_enabled() {
+  case "$1" in
+    *:*) architecture="${1#*:}" ;;
+    *) return 0 ;;
+  esac
+  [ "$architecture" = "all" ] && return 0
+  native_arch="$(dpkg --print-architecture 2>/dev/null)" || return 1
+  [ "$architecture" = "$native_arch" ] && return 0
+  dpkg --print-foreign-architectures 2>/dev/null | grep -Fxq -- "$architecture"
+}
+apt_package_is_available() {
+  apt_package_name_is_literal "$1" || return 1
+  apt_package_arch_is_enabled "$1" || return 1
+  package="${1%%:*}"
+  apt-cache pkgnames | grep -Fxq -- "$package"
+}
+apt_package_is_installed() {
+  apt_package_name_is_literal "$1" || return 1
+  case "$1" in
+    *:*)
+      dpkg-query -W -f='${Package}:${Architecture}\n' -- "$1" 2>/dev/null | grep -Fxq -- "$1"
+      ;;
+    *)
+      dpkg-query -W -f='${Package}\n' -- "$1" 2>/dev/null | grep -Fxq -- "$1"
+      ;;
+  esac
+}
+case "$1" in
+  install)
+    if command -v apt-get >/dev/null 2>&1; then
+      package="${2%%=*}"
+      if ! apt_package_is_available "$package"; then
+        echo "package is not an exact available package name: $package" >&2
+        exit 1
+      fi
+      apt-get install -y --no-install-recommends "$2"
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y "$2"
+    elif command -v pacman >/dev/null 2>&1; then
+      pacman -S --noconfirm "$2"
+    else
+      echo 'no supported package manager' >&2; exit 127
+    fi
+    ;;
+  remove)
+    if command -v apt-get >/dev/null 2>&1; then
+      if ! apt_package_is_installed "$2"; then
+        echo "package is not installed under that exact name: $2" >&2
+        exit 1
+      fi
+      apt-get remove -y "$2"
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf remove -y "$2"
+    elif command -v pacman >/dev/null 2>&1; then
+      pacman -R --noconfirm "$2"
+    else
+      echo 'no supported package manager' >&2; exit 127
+    fi
+    ;;
+  update)
+    if command -v apt-get >/dev/null 2>&1; then
+      if ! apt_package_is_installed "$2"; then
+        echo "package is not installed under that exact name; refusing to install it during update: $2" >&2
+        exit 1
+      fi
+      apt-get install -y --only-upgrade "$2"
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf upgrade -y "$2"
+    elif command -v pacman >/dev/null 2>&1; then
+      if ! pacman -Q -- "$2" >/dev/null 2>&1; then
+        echo "package is not installed; refusing to install it during update: $2" >&2
+        exit 1
+      fi
+      pacman -S --noconfirm -- "$2"
+    else
+      echo 'no supported package manager' >&2; exit 127
+    fi
+    ;;
+  *)
+    echo 'unsupported package operation' >&2
+    exit 64
+    ;;
+esac
+"#;
+
+fn package_operation_arguments(
+    request: &AuthorizedOperation,
+) -> Result<(&'static str, String), ExecutionError> {
+    let action = match (request.api, request.operation) {
+        (GitRunApi::GitInstallRun, GitRunOperation::Install) => "install",
+        (GitRunApi::GitInstallRun, GitRunOperation::Remove) => "remove",
+        (GitRunApi::GitInstallRun, GitRunOperation::Update) => "update",
+        _ => return Err(failed("unsupported GitInstallRun package operation")),
+    };
+
+    let package = arg(request, "package")?;
+    ensure_safe_package_name(package)?;
+    if package.starts_with('-') {
+        return Err(failed("package name must not begin with '-'"));
+    }
+    let spec = match (request.operation, request.arguments.get("version")) {
+        (GitRunOperation::Install, Some(version)) => {
+            ensure_safe_package(version)?;
+            format!("{package}={version}")
+        }
+        (GitRunOperation::Install, None)
+        | (GitRunOperation::Remove, None)
+        | (GitRunOperation::Update, None) => package.to_owned(),
+        (GitRunOperation::Remove | GitRunOperation::Update, Some(_)) => {
+            return Err(failed(
+                "version is only supported for GitInstallRun --install",
+            ));
+        }
+        _ => return Err(failed("unsupported GitInstallRun package operation")),
+    };
+    Ok((action, spec))
+}
+
+fn validate_mount_runner_single_use(ephemeral: bool) -> Result<(), &'static str> {
+    if ephemeral {
+        Ok(())
+    } else {
+        Err("GitDockRun host mounts require a single-use runner; recreate this runner with ephemeral registration")
+    }
+}
+
 struct ApiExecutionBackend {
     config: Config,
     state_dir: std::path::PathBuf,
@@ -1263,7 +1417,7 @@ impl ExecutionBackend for ApiExecutionBackend {
             GitRunApi::GitVaultRun => self.vault(request),
             GitRunApi::GitSaveRun => self.save(request),
             GitRunApi::GitRegisterRun => self.register(request),
-            GitRunApi::GitInstallRun => self.install(request),
+            GitRunApi::GitInstallRun => self.package_operation(request),
             GitRunApi::GitReadRun => self.read(request),
             GitRunApi::GitWriteRun => self.write(request),
             GitRunApi::GitVerifyRun => self.verify(request),
@@ -1282,8 +1436,10 @@ impl ExecutionBackend for ApiExecutionBackend {
             (GitRunApi::GitDockRun, GitRunOperation::Execute) => {
                 self.dock_execute_stream(request, sink)?
             }
-            (GitRunApi::GitInstallRun, GitRunOperation::Install) => {
-                self.install_stream(request, sink)?
+            (GitRunApi::GitInstallRun, GitRunOperation::Install)
+            | (GitRunApi::GitInstallRun, GitRunOperation::Remove)
+            | (GitRunApi::GitInstallRun, GitRunOperation::Update) => {
+                self.package_operation_stream(request, sink)?
             }
             _ => {
                 let result = self.execute(request)?;
@@ -1524,9 +1680,8 @@ impl ApiExecutionBackend {
                 let name = arg(request, "namefile")?;
                 ensure_safe_file_name(name)?;
 
-                let mut logs =
+                let raw_logs =
                     docker::container_logs(runner).map_err(|error| failed(error.to_string()))?;
-                logs = redact_vault_values(&self.config, &request.repository, &logs);
 
                 let policy = GitRunSettings::load_or_default(GitRunSettings::path_for_state_dir(
                     &self.state_dir,
@@ -1535,9 +1690,12 @@ impl ApiExecutionBackend {
                 .effective_for_repository(&request.repository)
                 .storage;
 
-                if logs.len() as u64 > policy.max_file_size_bytes {
-                    return Err(failed("GitSaveRun logs exceed repository storage limit"));
-                }
+                let logs = redact_vault_values(
+                    &self.config,
+                    &request.repository,
+                    &raw_logs,
+                    usize::try_from(policy.max_file_size_bytes).unwrap_or(usize::MAX),
+                )?;
 
                 let directory = docker_secure_file_operation_as_runner(
                     runner,
@@ -1594,29 +1752,21 @@ impl ApiExecutionBackend {
         )))
     }
 
-    fn install_stream(
+    fn package_operation_stream(
         &self,
         request: &AuthorizedOperation,
         sink: &mut dyn FnMut(ExecutionEvent),
     ) -> Result<i32, ExecutionError> {
-        let package = arg(request, "package")?;
-        ensure_safe_package(package)?;
-        let spec = match request.arguments.get("version") {
-            Some(version) => {
-                ensure_safe_package(version)?;
-                format!("{package}={version}")
-            }
-            None => package.to_owned(),
-        };
-
+        let (action, package) = package_operation_arguments(request)?;
         docker::exec_container_stream(
             &self.caller_container_id,
             &[
                 "sh",
                 "-c",
-                "if command -v apt-get >/dev/null 2>&1; then apt-get install -y --no-install-recommends \"$1\"; elif command -v dnf >/dev/null 2>&1; then dnf install -y \"$1\"; elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm \"$1\"; else echo 'no supported package manager' >&2; exit 127; fi",
-                "gitrun-install",
-                spec.as_str(),
+                PACKAGE_MANAGER_SCRIPT,
+                "gitrun-package",
+                action,
+                package.as_str(),
             ],
             |is_stderr, bytes| {
                 let value = String::from_utf8_lossy(bytes).into_owned();
@@ -1630,28 +1780,22 @@ impl ApiExecutionBackend {
         .map_err(|error| failed(error.to_string()))
     }
 
-    fn install(&self, request: &AuthorizedOperation) -> Result<ExecutionResult, ExecutionError> {
-        let package = arg(request, "package")?;
-        ensure_safe_package(package)?;
-
-        let spec = match request.arguments.get("version") {
-            Some(version) => {
-                ensure_safe_package(version)?;
-                format!("{package}={version}")
-            }
-            None => package.to_owned(),
-        };
-
+    fn package_operation(
+        &self,
+        request: &AuthorizedOperation,
+    ) -> Result<ExecutionResult, ExecutionError> {
+        let (action, package) = package_operation_arguments(request)?;
         let args = [
             "sh",
             "-c",
-            "if command -v apt-get >/dev/null 2>&1; then apt-get install -y --no-install-recommends \"$1\"; elif command -v dnf >/dev/null 2>&1; then dnf install -y \"$1\"; elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm \"$1\"; else echo 'no supported package manager' >&2; exit 127; fi",
-            "gitrun-install",
-            spec.as_str(),
+            PACKAGE_MANAGER_SCRIPT,
+            "gitrun-package",
+            action,
+            package.as_str(),
         ];
-        // Package installation is a separately authorized privileged
-        // operation: it intentionally uses the image's root user. All ordinary
-        // filesystem/execute helpers above and below this method use runner.
+        // Package management is a separately authorized capability and runs
+        // as container root. The operation-to-action mapping is checked before
+        // invoking Docker, including on this privileged execution path.
         docker_exec_checked_as_container_root(&self.caller_container_id, &args)
     }
 
@@ -1751,17 +1895,6 @@ impl ApiExecutionBackend {
         )
         .map_err(failed)?;
 
-        // Lifecycle metadata must be read through the same immutable identity
-        // captured above. Looking it up again by name permits a replacement
-        // container to influence this binding's dynamic/permanent classification.
-        let dynamic = resolve_dock_connect_dynamic(
-            &runner_name,
-            &container_id,
-            |id| docker::container_is_permanent(id).map_err(|error| error.to_string()),
-            |id| docker::container_status(id).map_err(|error| error.to_string()),
-        )
-        .map_err(failed)?;
-
         let completed = workflow_job_is_completed(&job_info.status, job_info.conclusion.as_deref());
 
         // Serialize load/modify/save against other connects, disconnects,
@@ -1769,6 +1902,30 @@ impl ApiExecutionBackend {
         // torn reads, not lost updates between concurrent writers.
         #[cfg(target_os = "linux")]
         let _lifecycle_guard = acquire_gitdock_lifecycle_guard(&self.state_dir).map_err(failed)?;
+
+        // A GTUU retirement may have completed while GitHub was resolving the
+        // job. Revalidate the immutable Docker identity after acquiring the
+        // shared lifecycle guard; GTUU holds this same guard through retirement.
+        let current_container_id = docker::container_id(&runner_name)
+            .map_err(|error| failed(error.to_string()))?
+            .ok_or_else(|| {
+                failed("runner container disappeared before GitDockRun binding publication")
+            })?;
+        if current_container_id != container_id {
+            return Err(failed(
+                "GitDockRun refuses to publish a binding after the runner container identity changed",
+            ));
+        }
+
+        // Lifecycle metadata is read under the retirement guard and pinned to
+        // the immutable identity that will be stored in the binding.
+        let dynamic = resolve_dock_connect_dynamic(
+            &runner_name,
+            &container_id,
+            |id| docker::container_is_permanent(id).map_err(|error| error.to_string()),
+            |id| docker::container_status(id).map_err(|error| error.to_string()),
+        )
+        .map_err(failed)?;
 
         // Load and prepare the registry before changing container lifecycle;
         // a registry read/decode failure must not leave a runner disabled with
@@ -1994,14 +2151,18 @@ impl ApiExecutionBackend {
         let argv = parse_simple_command(command).map_err(failed)?;
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
 
-        docker::exec_container_stream_as_runner(container.as_str(), &argv, |is_stderr, bytes| {
-            let value = String::from_utf8_lossy(bytes).into_owned();
-            if is_stderr {
-                sink(ExecutionEvent::Stderr(value));
-            } else {
-                sink(ExecutionEvent::Stdout(value));
-            }
-        })
+        docker::exec_container_stream_supervised_as_runner(
+            container.as_str(),
+            &argv,
+            |is_stderr, bytes| {
+                let value = String::from_utf8_lossy(bytes).into_owned();
+                if is_stderr {
+                    sink(ExecutionEvent::Stderr(value));
+                } else {
+                    sink(ExecutionEvent::Stdout(value));
+                }
+            },
+        )
         .map_err(|error| failed(error.to_string()))
     }
 
@@ -2013,7 +2174,7 @@ impl ApiExecutionBackend {
         let command = arg(request, "command")?;
         let argv = parse_simple_command(command).map_err(failed)?;
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let output = docker::exec_container_as_runner(container.as_str(), &argv)
+        let output = docker::exec_container_supervised_as_runner(container.as_str(), &argv)
             .map_err(|error| failed(error.to_string()))?;
         command_output(output)
     }
@@ -2082,6 +2243,9 @@ impl ApiExecutionBackend {
     fn dock_mount(&self, request: &AuthorizedOperation) -> Result<ExecutionResult, ExecutionError> {
         let _lifecycle_guard = acquire_gitdock_lifecycle_guard(&self.state_dir).map_err(failed)?;
         let binding = self.require_dock_binding_record(request)?;
+        let ephemeral = docker::container_is_ephemeral(&self.caller_container_id)
+            .map_err(|error| failed(format!("verify single-use mount runner: {error}")))?;
+        validate_mount_runner_single_use(ephemeral).map_err(failed)?;
         let source = arg(request, "source")?;
         let target = arg(request, "target")?;
         let read_only = match arg(request, "read_only")? {
@@ -2180,6 +2344,7 @@ impl ApiExecutionBackend {
             kernel_mount_id: None,
             state: "preparing".into(),
             created_at: now(),
+            staging_path: None,
         };
         registry.mounts.push(record.clone());
         // Persist intent before the privileged side effect. "preparing" means
@@ -2329,6 +2494,7 @@ impl ApiExecutionBackend {
         }
 
         record.kernel_mount_id = Some(mount_info.id);
+        record.staging_path = Some(format!("/run/gitrun/.gitrun-unmount-{}", mount_info.id));
         record.state = if read_only {
             "read-only-pending"
         } else {
@@ -2437,6 +2603,7 @@ impl ApiExecutionBackend {
             }
         };
         record.kernel_mount_id = Some(verified_mount.id);
+        record.staging_path = Some(format!("/run/gitrun/.gitrun-unmount-{}", verified_mount.id));
         record.state = "mounted".into();
         registry.mounts.retain(|item| item.id != mount_id);
         registry.mounts.push(record);
@@ -2479,7 +2646,7 @@ impl ApiExecutionBackend {
                 "mount ID is not registered to this workflow and container",
             ));
         };
-        let record = registry.mounts[index].clone();
+        let mut record = registry.mounts[index].clone();
 
         let current_id = docker::container_id(&binding.container)
             .map_err(|error| failed(error.to_string()))?
@@ -2488,6 +2655,12 @@ impl ApiExecutionBackend {
             return Err(failed(
                 "GitDockRun target container identity changed before unmount",
             ));
+        }
+        // Persist a recovered mount ID and its deterministic staging path
+        // before any relocation side effect can occur.
+        if prepare_mount_record_for_cleanup(&mut record).map_err(failed)? {
+            registry.mounts[index] = record.clone();
+            registry.save(&self.state_dir).map_err(failed)?;
         }
         cleanup_mount_record(&record).map_err(failed)?;
 
@@ -3176,7 +3349,11 @@ fn mountinfo_by_id(pid: i32, mount_id: u32) -> Result<Option<MountInfo>, String>
 }
 
 #[cfg(target_os = "linux")]
-fn mount_id_from_fd(fd: libc::c_int) -> Option<u32> {
+fn mount_id_from_at(
+    dirfd: libc::c_int,
+    path: *const libc::c_char,
+    flags: libc::c_int,
+) -> Option<u32> {
     // statx(2) exposes the same mount ID that appears in /proc/<pid>/mountinfo.
     // Use a fixed, correctly aligned kernel statx buffer so this helper remains
     // allocation-free when called in the post-fork namespace worker.
@@ -3186,9 +3363,9 @@ fn mount_id_from_fd(fd: libc::c_int) -> Option<u32> {
     let result = unsafe {
         libc::syscall(
             libc::SYS_statx,
-            fd,
-            c"".as_ptr(),
-            libc::AT_EMPTY_PATH,
+            dirfd,
+            path,
+            flags,
             STATX_MNT_ID_MASK,
             statx_buffer.as_mut_ptr(),
         )
@@ -3204,6 +3381,11 @@ fn mount_id_from_fd(fd: libc::c_int) -> Option<u32> {
     let mount_id =
         unsafe { std::ptr::read_unaligned(bytes.add(STATX_MNT_ID_OFFSET).cast::<u64>()) };
     u32::try_from(mount_id).ok()
+}
+
+#[cfg(target_os = "linux")]
+fn mount_id_from_fd(fd: libc::c_int) -> Option<u32> {
+    mount_id_from_at(fd, c"".as_ptr(), libc::AT_EMPTY_PATH)
 }
 
 #[cfg(target_os = "linux")]
@@ -3307,6 +3489,8 @@ fn execute_mount_namespace(
         if !is_dir && source_type != libc::S_IFREG {
             return Err("mount source descriptor is not a regular file or directory".into());
         }
+        // This bind staging point lives in the service's host mount namespace;
+        // the target container's read-only rootfs does not constrain it.
         let id = new_mount_id()?;
         let path = PathBuf::from(format!("/tmp/.gitrun-mount-stage-{id}"));
         if is_dir {
@@ -3573,19 +3757,419 @@ fn execute_mount_namespace(
                         libc::_exit(0);
                     }
                     MountAction::Unmount { expected_mount_id } => {
-                        // Check mount identity inside the pinned target
-                        // namespace, immediately before the unmount operation.
                         if mount_id_from_fd(target_fd) != Some(expected_mount_id) {
                             let _ = libc::close(target_fd);
                             libc::_exit(63);
                         }
-                        // umount2 requires a pathname. The target container is
-                        // rejected if CAP_SYS_ADMIN is in its effective or
-                        // bounding set, preventing a workflow process from
-                        // racing this identity check by replacing mounts.
+
+                        // Relocate the pinned mount before pathname-based
+                        // umount. The runner's writable runtime staging directory
+                        // is opened relative to its pinned root without symlinks.
+                        let run_fd = libc::syscall(
+                            libc::SYS_openat2,
+                            root_fd,
+                            c"run/gitrun".as_ptr(),
+                            &OpenHow {
+                                flags: (libc::O_PATH
+                                    | libc::O_DIRECTORY
+                                    | libc::O_CLOEXEC
+                                    | libc::O_NOFOLLOW)
+                                    as u64,
+                                mode: 0,
+                                resolve: 0x02 | 0x04 | 0x08,
+                            } as *const OpenHow,
+                            std::mem::size_of::<OpenHow>(),
+                        ) as libc::c_int;
+                        if run_fd < 0 {
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+                        let mut run_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+                        if libc::fstat(run_fd, run_stat.as_mut_ptr()) != 0 {
+                            let _ = libc::close(run_fd);
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+                        let run_stat = run_stat.assume_init();
+                        if run_stat.st_uid != 0 || (run_stat.st_mode & 0o022) != 0 {
+                            let _ = libc::close(run_fd);
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+
+                        let staging_name =
+                            match CString::new(format!(".gitrun-unmount-{}", expected_mount_id)) {
+                                Ok(name) => name,
+                                Err(_) => {
+                                    let _ = libc::close(run_fd);
+                                    let _ = libc::close(target_fd);
+                                    libc::_exit(66);
+                                }
+                            };
+                        let target_is_dir = target_type == libc::S_IFDIR;
+                        let expected_staging_relative =
+                            format!("run/gitrun/.gitrun-unmount-{expected_mount_id}");
+                        if target_relative == expected_staging_relative {
+                            // Recovery found this exact mount already relocated
+                            // by a previous worker. Do not try to move it onto
+                            // the same staging pathname again.
+                            let staging_path =
+                                match CString::new(format!("/{expected_staging_relative}")) {
+                                    Ok(path) => path,
+                                    Err(_) => {
+                                        let _ = libc::close(run_fd);
+                                        let _ = libc::close(target_fd);
+                                        libc::_exit(66);
+                                    }
+                                };
+                            // The descriptor refers to the mounted tree. Close
+                            // it before umount2 or it can keep the mount busy.
+                            let _ = libc::close(target_fd);
+                            if libc::umount2(staging_path.as_ptr(), 0) != 0 {
+                                let _ = libc::close(run_fd);
+                                libc::_exit(68);
+                            }
+                            let _ = libc::unlinkat(
+                                run_fd,
+                                staging_name.as_ptr(),
+                                if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                            );
+                            let _ = libc::close(run_fd);
+                            libc::_exit(0);
+                        }
+                        let created = if target_is_dir {
+                            libc::mkdirat(run_fd, staging_name.as_ptr(), 0o700)
+                        } else {
+                            libc::openat(
+                                run_fd,
+                                staging_name.as_ptr(),
+                                libc::O_CREAT
+                                    | libc::O_EXCL
+                                    | libc::O_RDONLY
+                                    | libc::O_CLOEXEC
+                                    | libc::O_NOFOLLOW,
+                                0o600,
+                            )
+                        };
+                        if created < 0 {
+                            let create_errno = *libc::__errno_location();
+                            if create_errno != libc::EEXIST {
+                                let _ = libc::close(run_fd);
+                                let _ = libc::close(target_fd);
+                                libc::_exit(66);
+                            }
+
+                            // A worker may have exited after creating the
+                            // deterministic staging entry but before moving
+                            // the mount. Reuse only the root-owned, correctly
+                            // typed placeholder on the same filesystem mount.
+                            let existing_fd = libc::syscall(
+                                libc::SYS_openat2,
+                                run_fd,
+                                staging_name.as_ptr(),
+                                &OpenHow {
+                                    flags: (libc::O_PATH
+                                        | libc::O_CLOEXEC
+                                        | libc::O_NOFOLLOW
+                                        | if target_is_dir { libc::O_DIRECTORY } else { 0 })
+                                        as u64,
+                                    mode: 0,
+                                    resolve: 0x02 | 0x04 | 0x08,
+                                } as *const OpenHow,
+                                std::mem::size_of::<OpenHow>(),
+                            ) as libc::c_int;
+                            let mut existing_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+                            let valid = existing_fd >= 0
+                                && libc::fstat(existing_fd, existing_stat.as_mut_ptr()) == 0;
+                            let existing_stat = if valid {
+                                Some(existing_stat.assume_init())
+                            } else {
+                                None
+                            };
+                            let expected_type = if target_is_dir {
+                                libc::S_IFDIR
+                            } else {
+                                libc::S_IFREG
+                            };
+                            let same_mount = existing_fd >= 0
+                                && mount_id_from_fd(existing_fd).is_some()
+                                && mount_id_from_fd(existing_fd) == mount_id_from_fd(run_fd);
+                            let directory_empty = if target_is_dir && existing_fd >= 0 {
+                                let directory_fd = libc::openat(
+                                    run_fd,
+                                    staging_name.as_ptr(),
+                                    libc::O_RDONLY
+                                        | libc::O_DIRECTORY
+                                        | libc::O_CLOEXEC
+                                        | libc::O_NOFOLLOW,
+                                );
+                                if directory_fd < 0 {
+                                    false
+                                } else {
+                                    let directory = libc::fdopendir(directory_fd);
+                                    if directory.is_null() {
+                                        let _ = libc::close(directory_fd);
+                                        false
+                                    } else {
+                                        let mut empty = true;
+                                        loop {
+                                            *libc::__errno_location() = 0;
+                                            let entry = libc::readdir(directory);
+                                            if entry.is_null() {
+                                                empty &= *libc::__errno_location() == 0;
+                                                break;
+                                            }
+                                            let entry_name =
+                                                std::ffi::CStr::from_ptr((*entry).d_name.as_ptr())
+                                                    .to_bytes();
+                                            if entry_name != b"." && entry_name != b".." {
+                                                empty = false;
+                                                break;
+                                            }
+                                        }
+                                        let close_status = libc::closedir(directory);
+                                        empty && close_status == 0
+                                    }
+                                }
+                            } else {
+                                !target_is_dir
+                            };
+                            let expected_mode = if target_is_dir { 0o700 } else { 0o600 };
+                            let valid_placeholder = existing_stat.is_some_and(|metadata| {
+                                metadata.st_uid == 0
+                                    && (metadata.st_mode & libc::S_IFMT) == expected_type
+                                    && (metadata.st_mode & 0o777) == expected_mode
+                                    && (target_is_dir && directory_empty
+                                        || !target_is_dir && metadata.st_size == 0)
+                            });
+                            if existing_fd < 0 || !same_mount || !valid_placeholder {
+                                if existing_fd >= 0 {
+                                    let _ = libc::close(existing_fd);
+                                }
+                                let _ = libc::close(run_fd);
+                                let _ = libc::close(target_fd);
+                                libc::_exit(66);
+                            }
+                            let _ = libc::close(existing_fd);
+                        } else if !target_is_dir {
+                            let _ = libc::close(created);
+                        }
+
+                        let staging_fd = libc::syscall(
+                            libc::SYS_openat2,
+                            run_fd,
+                            staging_name.as_ptr(),
+                            &OpenHow {
+                                flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+                                mode: 0,
+                                resolve: 0x02 | 0x04 | 0x08,
+                            } as *const OpenHow,
+                            std::mem::size_of::<OpenHow>(),
+                        ) as libc::c_int;
+                        if staging_fd < 0 {
+                            let _ = libc::unlinkat(
+                                run_fd,
+                                staging_name.as_ptr(),
+                                if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                            );
+                            let _ = libc::close(run_fd);
+                            let _ = libc::close(target_fd);
+                            libc::_exit(66);
+                        }
+
+                        let moved = libc::syscall(
+                            libc::SYS_move_mount,
+                            target_fd,
+                            c"".as_ptr(),
+                            staging_fd,
+                            c"".as_ptr(),
+                            0x04 | 0x40,
+                        );
                         let _ = libc::close(target_fd);
-                        if libc::umount2(target_relative_c.as_ptr(), 0) != 0 {
-                            libc::_exit(47);
+                        if moved != 0 {
+                            let _ = libc::close(staging_fd);
+                            let _ = libc::unlinkat(
+                                run_fd,
+                                staging_name.as_ptr(),
+                                if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                            );
+                            let _ = libc::close(run_fd);
+                            libc::_exit(66);
+                        }
+                        // Reopen after relocation: the pre-move descriptor can still
+                        // refer to the covered staging mountpoint rather than this mount.
+                        let _ = libc::close(staging_fd);
+                        let relocated_staging_fd = libc::syscall(
+                            libc::SYS_openat2,
+                            run_fd,
+                            staging_name.as_ptr(),
+                            &OpenHow {
+                                flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+                                mode: 0,
+                                resolve: 0x02 | 0x04 | 0x08,
+                            } as *const OpenHow,
+                            std::mem::size_of::<OpenHow>(),
+                        ) as libc::c_int;
+                        if relocated_staging_fd < 0
+                            || mount_id_from_fd(relocated_staging_fd) != Some(expected_mount_id)
+                        {
+                            if relocated_staging_fd >= 0 {
+                                let _ = libc::close(relocated_staging_fd);
+                            }
+                            let _ = libc::close(run_fd);
+                            libc::_exit(67);
+                        }
+
+                        let staging_path = match CString::new(format!(
+                            "/run/gitrun/{}",
+                            staging_name.to_string_lossy()
+                        )) {
+                            Ok(path) => path,
+                            Err(_) => {
+                                let _ = libc::close(relocated_staging_fd);
+                                let _ = libc::close(run_fd);
+                                libc::_exit(66);
+                            }
+                        };
+
+                        // Do not keep an O_PATH reference to the mounted tree
+                        // across umount2(): such a reference can itself make the
+                        // mount busy. If unmount fails, reopen and revalidate the
+                        // mount before attempting recovery.
+                        let _ = libc::close(relocated_staging_fd);
+                        if libc::umount2(staging_path.as_ptr(), 0) != 0 {
+                            let umount_errno = *libc::__errno_location();
+                            let restore_fd = libc::syscall(
+                                libc::SYS_openat2,
+                                root_fd,
+                                target_relative_c.as_ptr(),
+                                &OpenHow {
+                                    flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                                        as u64,
+                                    mode: 0,
+                                    resolve: 0x02 | 0x04 | 0x08,
+                                } as *const OpenHow,
+                                std::mem::size_of::<OpenHow>(),
+                            ) as libc::c_int;
+                            let restore_target_errno = if restore_fd < 0 {
+                                *libc::__errno_location()
+                            } else {
+                                0
+                            };
+
+                            let reopened_staging_fd = libc::syscall(
+                                libc::SYS_openat2,
+                                run_fd,
+                                staging_name.as_ptr(),
+                                &OpenHow {
+                                    flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                                        as u64,
+                                    mode: 0,
+                                    resolve: 0x02 | 0x04 | 0x08,
+                                } as *const OpenHow,
+                                std::mem::size_of::<OpenHow>(),
+                            ) as libc::c_int;
+                            let reopen_errno = if reopened_staging_fd < 0 {
+                                *libc::__errno_location()
+                            } else {
+                                0
+                            };
+                            let reopened_mount_id = if reopened_staging_fd >= 0 {
+                                mount_id_from_fd(reopened_staging_fd)
+                            } else {
+                                None
+                            };
+
+                            let mut restore_errno = 0;
+                            let mut restored = false;
+                            if restore_fd >= 0 {
+                                if reopened_mount_id == Some(expected_mount_id) {
+                                    let moved = libc::syscall(
+                                        libc::SYS_move_mount,
+                                        reopened_staging_fd,
+                                        c"".as_ptr(),
+                                        restore_fd,
+                                        c"".as_ptr(),
+                                        0x04 | 0x40,
+                                    );
+                                    if moved == 0 {
+                                        restored = true;
+                                    } else {
+                                        restore_errno = *libc::__errno_location();
+                                    }
+                                }
+
+                                // Descriptor recovery can fail under descriptor
+                                // pressure. Fall back to the pinned staging
+                                // directory only after statx confirms the exact
+                                // expected mount is still attached there.
+                                if !restored
+                                    && mount_id_from_at(
+                                        run_fd,
+                                        staging_name.as_ptr(),
+                                        libc::AT_SYMLINK_NOFOLLOW,
+                                    ) == Some(expected_mount_id)
+                                {
+                                    let moved = libc::syscall(
+                                        libc::SYS_move_mount,
+                                        run_fd,
+                                        staging_name.as_ptr(),
+                                        restore_fd,
+                                        c"".as_ptr(),
+                                        0x40,
+                                    );
+                                    if moved == 0 {
+                                        restored = true;
+                                    } else {
+                                        restore_errno = *libc::__errno_location();
+                                    }
+                                }
+                                let _ = libc::close(restore_fd);
+                            } else {
+                                restore_errno = restore_target_errno;
+                            }
+
+                            if reopened_staging_fd >= 0 {
+                                let _ = libc::close(reopened_staging_fd);
+                            }
+                            let mut diagnostic = [0 as libc::c_char; 512];
+                            let diagnostic_len = libc::snprintf(
+                                diagnostic.as_mut_ptr(),
+                                diagnostic.len(),
+                                c"[gitrun] unmount failed errno=%d (%s); expected_mount_id=%u; reopened_mount_id=%u; reopen_errno=%d; restore_errno=%d (%s); restored=%d\n".as_ptr(),
+                                umount_errno,
+                                libc::strerror(umount_errno),
+                                expected_mount_id,
+                                reopened_mount_id.unwrap_or(0),
+                                reopen_errno,
+                                restore_errno,
+                                libc::strerror(restore_errno),
+                                if restored { 1 } else { 0 },
+                            );
+                            if diagnostic_len > 0 {
+                                let diagnostic_bytes =
+                                    (diagnostic_len as usize).min(diagnostic.len() - 1);
+                                let _ =
+                                    libc::write(2, diagnostic.as_ptr().cast(), diagnostic_bytes);
+                            }
+                            if restored {
+                                let _ = libc::unlinkat(
+                                    run_fd,
+                                    staging_name.as_ptr(),
+                                    if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                                );
+                            }
+                            let _ = libc::close(run_fd);
+                            libc::_exit(if restored { 47 } else { 67 });
+                        }
+                        let removed = libc::unlinkat(
+                            run_fd,
+                            staging_name.as_ptr(),
+                            if target_is_dir { libc::AT_REMOVEDIR } else { 0 },
+                        );
+                        let _ = libc::close(run_fd);
+                        if removed != 0 {
+                            libc::_exit(66);
                         }
                         libc::_exit(0);
                     }
@@ -3645,6 +4229,8 @@ fn execute_mount_namespace(
             61 => "inspect staged source identity",
             62 => "reject source path replacement during mount staging",
             63 => "refuse operation because the target kernel mount ID changed or is unavailable",
+            66 => "relocate mount to helper-owned cleanup location before unmount",
+            67 => "restore busy mount to its recorded target",
             64 => "set read-only attributes on detached source mount before attachment (kernel mount_setattr support is required)",
             _ => "complete namespace operation",
         };
@@ -3768,7 +4354,12 @@ fn cleanup_mount_lease_in_namespace(pid: i32, record: &MountRecord) -> Result<()
     // itself. Validate the target and the mounted source identity before ever
     // unmounting an ID loaded from disk. This prevents a stale/corrupt record
     // from being used to unmount a different mount in the same container.
-    if mount.target != record.target || !mount_target_is_allowed(&mount.target) {
+    let expected_staging = format!("/run/gitrun/.gitrun-unmount-{expected_mount_id}");
+    let staging_matches = record.staging_path.as_deref() == Some(expected_staging.as_str())
+        && mount.target == expected_staging;
+    if (mount.target != record.target && !staging_matches)
+        || !mount_target_is_allowed(&record.target)
+    {
         return Err(format!(
             "mount lease {} kernel ID {expected_mount_id} resolves to unexpected target {}; preserving lease",
             record.id, mount.target
@@ -3781,9 +4372,9 @@ fn cleanup_mount_lease_in_namespace(pid: i32, record: &MountRecord) -> Result<()
             record.id
         ));
     };
-    let mounted_path = PathBuf::from(format!("/proc/{pid}/root{}", record.target));
+    let mounted_path = PathBuf::from(format!("/proc/{pid}/root{}", mount.target));
     let metadata = fs::metadata(&mounted_path)
-        .map_err(|error| format!("inspect recorded mount target {}: {error}", record.target))?;
+        .map_err(|error| format!("inspect recorded mount target {}: {error}", mount.target))?;
     if metadata.dev() != source_device || metadata.ino() != source_inode {
         return Err(format!(
             "mount lease {} source identity at {} does not match; preserving lease",
@@ -3862,7 +4453,22 @@ where
     // earlier now-stale lease is safe: the next reconciliation can confirm
     // that its exact kernel mount ID is absent.
     for mount in &owned_mounts {
-        cleanup(mount).map_err(|error| {
+        let Some(index) = registry
+            .mounts
+            .iter()
+            .position(|record| record.id == mount.id)
+        else {
+            return Err(format!(
+                "GitDockRun mount {} disappeared from its registry during cleanup",
+                mount.id
+            ));
+        };
+        let mut prepared = registry.mounts[index].clone();
+        if prepare_mount_record_for_cleanup(&mut prepared)? {
+            registry.mounts[index] = prepared.clone();
+            registry.save(state_dir)?;
+        }
+        cleanup(&prepared).map_err(|error| {
             format!(
                 "cannot disconnect while GitDockRun mount {} needs cleanup: {error}",
                 mount.id
@@ -3889,6 +4495,43 @@ fn mount_cleanup_status_is_terminal(status: &str) -> bool {
         status.to_ascii_lowercase().as_str(),
         "created" | "dead" | "exited"
     )
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_mount_record_for_cleanup(record: &mut MountRecord) -> Result<bool, String> {
+    if record.state == "preparing" {
+        return Ok(false);
+    }
+    let pid = match container_pid_for_mount(&record.container_id) {
+        Ok(pid) => pid,
+        // A terminal or inaccessible container is handled by the normal
+        // cleanup path, which refuses to infer mount identity without a PID.
+        Err(_) => return Ok(false),
+    };
+    let mut changed = false;
+    if record.kernel_mount_id.is_none() {
+        if let Some(mount_id) = recover_mount_id_by_source_identity(pid, record)? {
+            record.kernel_mount_id = Some(mount_id);
+            changed = true;
+        }
+    }
+    if let Some(mount_id) = record.kernel_mount_id {
+        let expected = format!("/run/gitrun/.gitrun-unmount-{mount_id}");
+        match record.staging_path.as_deref() {
+            None => {
+                record.staging_path = Some(expected);
+                changed = true;
+            }
+            Some(actual) if actual == expected => {}
+            Some(_) => {
+                return Err(format!(
+                    "mount lease {} has a staging path that does not match its kernel mount ID; preserving it for manual review",
+                    record.id
+                ));
+            }
+        }
+    }
+    Ok(changed)
 }
 
 #[cfg(target_os = "linux")]
@@ -3938,7 +4581,14 @@ fn reconcile_completed_mounts(
             record.state.as_str(),
             "preparing" | "attaching" | "read-only-pending" | "cleanup-required"
         ) {
-            match cleanup_mount_record(record) {
+            let mut prepared = record.clone();
+            if prepare_mount_record_for_cleanup(&mut prepared)? {
+                if let Some(index) = registry.mounts.iter().position(|item| item.id == record.id) {
+                    registry.mounts[index] = prepared.clone();
+                    registry.save(state_dir)?;
+                }
+            }
+            match cleanup_mount_record(&prepared) {
                 Ok(()) => remove_ids.push(record.id.clone()),
                 Err(error) => eprintln!(
                     "gitrun-api: preserving incomplete mount lease {} for safe recovery: {error}",
@@ -3965,7 +4615,14 @@ fn reconcile_completed_mounts(
             continue;
         }
 
-        match cleanup_mount_record(record) {
+        let mut prepared = record.clone();
+        if prepare_mount_record_for_cleanup(&mut prepared)? {
+            if let Some(index) = registry.mounts.iter().position(|item| item.id == record.id) {
+                registry.mounts[index] = prepared.clone();
+                registry.save(state_dir)?;
+            }
+        }
+        match cleanup_mount_record(&prepared) {
             Ok(()) => remove_ids.push(record.id.clone()),
             Err(error) => eprintln!(
                 "gitrun-api: preserving mount lease {} because cleanup could not be verified: {error}",
@@ -4073,6 +4730,15 @@ mod mount_runtime_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mount_rejects_reusable_runner_before_host_attach() {
+        assert!(validate_mount_runner_single_use(true).is_ok());
+        assert_eq!(
+            validate_mount_runner_single_use(false),
+            Err("GitDockRun host mounts require a single-use runner; recreate this runner with ephemeral registration")
+        );
     }
 
     #[test]
@@ -4258,6 +4924,7 @@ mod mount_runtime_tests {
             kernel_mount_id: Some(10),
             state: "mounted".into(),
             created_at: now(),
+            staging_path: None,
         };
 
         for (name, mounts, expected) in [
@@ -4306,6 +4973,7 @@ mod mount_runtime_tests {
             kernel_mount_id: Some(10),
             state: "mounted".into(),
             created_at: now(),
+            staging_path: None,
         };
 
         for (name, mounts, expected) in [
@@ -4352,6 +5020,7 @@ mod mount_runtime_tests {
             kernel_mount_id: Some(10),
             state: "mounted".into(),
             created_at: now(),
+            staging_path: None,
         };
         let owned_a = record("owned-a", "owner/repo", 42, "build", "runner-a");
         let owned_b = record("owned-b", "owner/repo", 42, "build", "runner-a");
@@ -4726,6 +5395,8 @@ mod mount_runtime_tests {
             .args([
                 "run",
                 "-d",
+                "--tmpfs",
+                "/run/gitrun:rw,nosuid,nodev,noexec,size=16m,mode=0755",
                 "--name",
                 name.as_str(),
                 image.as_str(),
@@ -4964,6 +5635,26 @@ mod mount_runtime_tests {
             .expect("verify target no longer mounted")
             .is_none());
 
+        let leftover_cleanup_mount = Command::new("docker")
+            .args([
+                "exec",
+                name.as_str(),
+                "sh",
+                "-c",
+                "find /run/gitrun -mindepth 1 -maxdepth 1 -name '.gitrun-unmount-*' -print -quit",
+            ])
+            .output()
+            .expect("inspect helper-owned unmount staging locations");
+        assert!(
+            leftover_cleanup_mount.status.success(),
+            "could not inspect helper-owned unmount staging locations"
+        );
+        assert!(
+            leftover_cleanup_mount.stdout.is_empty(),
+            "successful unmount left a helper-owned staging mountpoint behind: {}",
+            String::from_utf8_lossy(&leftover_cleanup_mount.stdout)
+        );
+
         // Exercise the same owned-lease cleanup helper called by
         // DISCONNECT against a real mount inside this disposable container
         // namespace. This is stronger than testing only registry selection:
@@ -5000,6 +5691,7 @@ mod mount_runtime_tests {
             kernel_mount_id: Some(disconnect_mount.id),
             state: "mounted".into(),
             created_at: now(),
+            staging_path: None,
         };
         let mut disconnect_registry = MountRegistry::default();
         disconnect_registry.mounts.push(disconnect_record);
@@ -5054,6 +5746,7 @@ mod mount_runtime_tests {
             kernel_mount_id: None,
             state: "preparing".into(),
             created_at: now(),
+            staging_path: None,
         };
         cleanup_mount_lease_in_namespace(pid, &interrupted_lease)
             .expect("clean intent-only lease without a mount");
@@ -5566,6 +6259,7 @@ mod dock_melt_mount_isolation_tests {
             kernel_mount_id: Some(3),
             state: "mounted".into(),
             created_at: 1,
+            staging_path: None,
         }
     }
 
@@ -6111,6 +6805,115 @@ fn ensure_safe_runner_path(path: &str) -> Result<(), ExecutionError> {
 
 #[cfg(target_os = "linux")]
 #[cfg(test)]
+mod package_operation_dispatch_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn request(api: GitRunApi, operation: GitRunOperation) -> AuthorizedOperation {
+        AuthorizedOperation {
+            request_id: "package-test".into(),
+            api,
+            operation,
+            repository: "owner/repo".into(),
+            workflow: "ci.yml".into(),
+            run_id: Some(1),
+            job: "test".into(),
+            resource: None,
+            arguments: BTreeMap::from([("package".into(), "curl".into())]),
+        }
+    }
+
+    #[test]
+    fn package_dispatch_matches_each_authorized_operation() {
+        for (operation, expected) in [
+            (GitRunOperation::Install, "install"),
+            (GitRunOperation::Remove, "remove"),
+            (GitRunOperation::Update, "update"),
+        ] {
+            let (action, package) =
+                package_operation_arguments(&request(GitRunApi::GitInstallRun, operation))
+                    .expect("supported operation should dispatch");
+            assert_eq!(action, expected);
+            assert_eq!(package, "curl");
+        }
+    }
+
+    #[test]
+    fn package_dispatch_rejects_mismatched_api_or_unsupported_operation() {
+        for (api, operation) in [
+            (GitRunApi::GitStatusRun, GitRunOperation::Install),
+            (GitRunApi::GitInstallRun, GitRunOperation::Read),
+            (GitRunApi::GitInstallRun, GitRunOperation::Delete),
+        ] {
+            assert!(package_operation_arguments(&request(api, operation)).is_err());
+        }
+    }
+
+    #[test]
+    fn package_dispatch_rejects_regex_like_or_non_literal_package_names() {
+        for package in ["curl.*", "libcurl4|curl", "curl?"] {
+            let mut request = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
+            request.arguments.insert("package".into(), package.into());
+            assert!(
+                package_operation_arguments(&request).is_err(),
+                "non-literal package identity must be rejected: {package}"
+            );
+        }
+
+        for package in ["ImageMagick", "NetworkManager", "SDL2-devel", "lm_sensors"] {
+            let mut valid = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
+            valid.arguments.insert("package".into(), package.into());
+            assert!(
+                package_operation_arguments(&valid).is_ok(),
+                "rejected RPM identifier {package}"
+            );
+        }
+        let mut valid = request(GitRunApi::GitInstallRun, GitRunOperation::Remove);
+        valid.arguments.insert("package".into(), "libcurl4".into());
+        assert!(package_operation_arguments(&valid).is_ok());
+    }
+
+    #[test]
+    fn package_dispatch_rejects_option_like_package_names() {
+        let mut request = request(GitRunApi::GitInstallRun, GitRunOperation::Update);
+        request.arguments.insert("package".into(), "-y".into());
+        assert!(package_operation_arguments(&request).is_err());
+    }
+
+    #[test]
+    fn package_dispatch_only_accepts_versions_for_install() {
+        let mut install = request(GitRunApi::GitInstallRun, GitRunOperation::Install);
+        install.arguments.insert("version".into(), "1.2.3".into());
+        assert_eq!(
+            package_operation_arguments(&install).unwrap(),
+            ("install", "curl=1.2.3".into())
+        );
+
+        for operation in [GitRunOperation::Remove, GitRunOperation::Update] {
+            let mut request = request(GitRunApi::GitInstallRun, operation);
+            request.arguments.insert("version".into(), "1.2.3".into());
+            assert!(package_operation_arguments(&request).is_err());
+        }
+    }
+
+    #[test]
+    fn package_manager_script_uses_distinct_install_remove_and_update_commands() {
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt_package_is_available"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt_package_is_installed"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt-cache pkgnames | grep -Fxq"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("dpkg-query -W"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt-get install -y"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("apt-get remove -y"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("--only-upgrade"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("dnf upgrade -y"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("pacman -R --noconfirm"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("pacman -Q -- \"$2\""));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("refusing to install it during update"));
+        assert!(PACKAGE_MANAGER_SCRIPT.contains("unsupported package operation"));
+    }
+}
+
+#[cfg(test)]
 mod secure_runner_file_helper_tests {
     use super::{ensure_safe_runner_path, GITRUN_SAFE_FILE_HELPER};
     use std::io::Write;
@@ -6247,6 +7050,45 @@ fn ensure_safe_logical_name(name: &str) -> Result<(), ExecutionError> {
     Ok(())
 }
 
+fn ensure_safe_package_name(value: &str) -> Result<(), ExecutionError> {
+    let (name, architecture) = match value.split_once(':') {
+        Some((name, architecture))
+            if !name.is_empty() && !architecture.is_empty() && !architecture.contains(':') =>
+        {
+            (name, Some(architecture))
+        }
+        Some(_) => {
+            return Err(failed("package name must be a literal package identifier"));
+        }
+        None => (value, None),
+    };
+    let bytes = name.as_bytes();
+    if value.is_empty()
+        || value.len() > 256
+        || bytes.is_empty()
+        || !bytes[0].is_ascii_alphanumeric()
+        || name.ends_with('.')
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".+_-".contains(byte))
+    {
+        return Err(failed("package name must be a literal package identifier"));
+    }
+    if let Some(architecture) = architecture {
+        let architecture_bytes = architecture.as_bytes();
+        if architecture_bytes.is_empty()
+            || !architecture_bytes[0].is_ascii_alphanumeric()
+            || architecture.ends_with('-')
+            || !architecture_bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        {
+            return Err(failed("package name must be a literal package identifier"));
+        }
+    }
+    Ok(())
+}
+
 fn ensure_safe_package(value: &str) -> Result<(), ExecutionError> {
     if value.is_empty()
         || value.len() > 256
@@ -6270,30 +7112,209 @@ fn escape_workflow_command_data(value: &str) -> String {
         .replace('\n', "%0A")
 }
 
-fn redact_vault_values(config: &Config, repository: &str, text: &str) -> String {
+fn redact_secret_values(
+    text: &str,
+    secret_values: impl IntoIterator<Item = String>,
+    max_output_bytes: usize,
+) -> Result<String, ExecutionError> {
+    use aho_corasick::{AhoCorasickBuilder, MatchKind};
+    use std::collections::HashSet;
+
+    // Bound pattern construction as well as output construction. Vault entries
+    // are configuration, but a damaged or unexpectedly large vault must not
+    // turn log persistence into an unbounded memory workload.
+    const MAX_SECRET_COUNT: usize = 16_384;
+    const MAX_SECRET_BYTES: usize = 4 * 1024 * 1024;
+
+    let mut seen = HashSet::new();
+    let mut secrets = Vec::new();
+    let mut total_secret_bytes = 0usize;
+    for secret in secret_values {
+        if secret.is_empty() {
+            continue;
+        }
+        if secret.len() > MAX_SECRET_BYTES {
+            return Err(failed("GitVault redaction pattern budget exceeded"));
+        }
+        if seen.contains(secret.as_str()) {
+            continue;
+        }
+        total_secret_bytes = total_secret_bytes
+            .checked_add(secret.len())
+            .ok_or_else(|| failed("GitVault redaction pattern budget exceeded"))?;
+        if secrets.len() >= MAX_SECRET_COUNT || total_secret_bytes > MAX_SECRET_BYTES {
+            return Err(failed("GitVault redaction pattern budget exceeded"));
+        }
+        seen.insert(secret.clone());
+        secrets.push(secret);
+    }
+
+    if secrets.is_empty() {
+        if text.len() > max_output_bytes {
+            return Err(failed("GitRun log exceeds the configured storage limit"));
+        }
+        return Ok(text.to_owned());
+    }
+
+    // Collect every occurrence, including overlaps that begin after an
+    // earlier match. A non-overlapping leftmost scan can expose a suffix of a
+    // second secret (for example ABCDEF + CDEFGH in ABCDEFGH).
+    const MAX_SECRET_MATCHES: usize = 262_144;
+    let matcher = AhoCorasickBuilder::new()
+        .match_kind(MatchKind::Standard)
+        .build(secrets.iter().map(|secret| secret.as_bytes()))
+        .map_err(|_| failed("unable to build bounded GitVault redaction matcher"))?;
+
+    let mut spans = Vec::new();
+    for matched in matcher.find_overlapping_iter(text) {
+        if spans.len() >= MAX_SECRET_MATCHES {
+            return Err(failed("GitVault redaction match budget exceeded"));
+        }
+        spans.push((matched.start(), matched.end()));
+    }
+    spans.sort_unstable_by_key(|(start, end)| (*start, *end));
+
+    let mut output = String::with_capacity(text.len().min(max_output_bytes));
+    let mut cursor = 0usize;
+    let mut index = 0usize;
+    while index < spans.len() {
+        let start = spans[index].0;
+        let mut end = spans[index].1;
+        index += 1;
+        while index < spans.len() && spans[index].0 < end {
+            end = end.max(spans[index].1);
+            index += 1;
+        }
+
+        let unchanged = &text[cursor..start];
+        let next_len = output
+            .len()
+            .checked_add(unchanged.len())
+            .and_then(|len| len.checked_add(3))
+            .ok_or_else(|| failed("GitRun log exceeds the configured storage limit"))?;
+        if next_len > max_output_bytes {
+            return Err(failed("GitRun log exceeds the configured storage limit"));
+        }
+        output.push_str(unchanged);
+        output.push_str("***");
+        cursor = end;
+    }
+
+    let tail = &text[cursor..];
+    if output
+        .len()
+        .checked_add(tail.len())
+        .filter(|len| *len <= max_output_bytes)
+        .is_none()
+    {
+        return Err(failed("GitRun log exceeds the configured storage limit"));
+    }
+    output.push_str(tail);
+    Ok(output)
+}
+
+fn redact_vault_values(
+    config: &Config,
+    repository: &str,
+    text: &str,
+    max_output_bytes: usize,
+) -> Result<String, ExecutionError> {
     if config.vault_dir.trim().is_empty() {
-        return text.to_owned();
+        return redact_secret_values(text, std::iter::empty(), max_output_bytes);
     }
 
     let groups = config.vault_groups_for_repo(repository);
     let bridge = crate::gsr_bridge::VaultToGsrBridge::new(&config.state_dir);
-    let vault = match Vault::open_with_sink(&config.vault_dir, Box::new(bridge)) {
-        Ok(vault) => vault,
-        // Do not emit raw output when secret redaction cannot be guaranteed.
-        Err(_) => return "[output withheld: GitVault unavailable]".to_owned(),
-    };
-    let secrets = match vault.resolve_for_repo(repository, &groups) {
-        Ok(secrets) => secrets,
-        Err(_) => return "[output withheld: GitVault secret resolution failed]".to_owned(),
-    };
-    let mut result = text.to_owned();
-    for (_, value) in secrets {
-        if value.is_empty() {
-            continue;
-        }
-        result = result.replace(&value, "***");
+    let vault = Vault::open_with_sink(&config.vault_dir, Box::new(bridge))
+        .map_err(|_| failed("[output withheld: GitVault unavailable]"))?;
+    let secrets = vault
+        .resolve_for_repo(repository, &groups)
+        .map_err(|_| failed("[output withheld: GitVault secret resolution failed]"))?;
+    redact_secret_values(
+        text,
+        secrets.into_iter().map(|(_, value)| value),
+        max_output_bytes,
+    )
+}
+
+#[cfg(test)]
+mod vault_log_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn redaction_scans_many_distinct_patterns_without_rescanning_output() {
+        let secrets = (0..4096).map(|index| format!("secret-{index:04}"));
+        let redacted =
+            redact_secret_values("prefix secret-0001 middle secret-4095 suffix", secrets, 64)
+                .unwrap();
+        assert_eq!(redacted, "prefix *** middle *** suffix");
     }
-    result
+
+    #[test]
+    fn redaction_rejects_pattern_budget_exhaustion_before_matching() {
+        let secrets = (0..16_385).map(|index| format!("secret-{index:05}"));
+        assert!(redact_secret_values("ordinary log", secrets, 1024).is_err());
+    }
+
+    #[test]
+    fn redaction_rejects_total_pattern_bytes_over_budget() {
+        let secrets = (0..1024).map(|index| format!("{}-{index}", "x".repeat(4096)));
+        assert!(redact_secret_values("ordinary log", secrets, 1024).is_err());
+    }
+
+    #[test]
+    fn redaction_deduplicates_values_and_matches_only_original_input() {
+        let redacted = redact_secret_values(
+            "ababa",
+            ["a", "a", "b", "ab"].into_iter().map(str::to_owned),
+            15,
+        )
+        .unwrap();
+        assert_eq!(redacted, "*********");
+    }
+
+    #[test]
+    fn redaction_enforces_output_budget_before_appending_masks_or_text() {
+        assert!(redact_secret_values("a", vec!["a".to_owned()], 2).is_err());
+        assert!(redact_secret_values("plain", Vec::<String>::new(), 4).is_err());
+        assert_eq!(
+            redact_secret_values("plain", Vec::<String>::new(), 5).unwrap(),
+            "plain"
+        );
+    }
+
+    #[test]
+    fn redaction_masks_the_union_of_secrets_with_different_start_offsets() {
+        let redacted = redact_secret_values(
+            "ABCDEFGH",
+            ["ABCDEF", "CDEFGH"].into_iter().map(str::to_owned),
+            3,
+        )
+        .unwrap();
+        assert_eq!(redacted, "***");
+    }
+
+    #[test]
+    fn redaction_fails_closed_when_overlapping_match_budget_is_exceeded() {
+        let text = "a".repeat(262_145);
+        assert!(redact_secret_values(
+            &text,
+            ["a", "aa"].into_iter().map(str::to_owned),
+            text.len(),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn redaction_handles_overlapping_secrets_by_matching_longest_at_same_offset() {
+        let redacted = redact_secret_values(
+            "secret-value",
+            ["secret", "secret-value"].into_iter().map(str::to_owned),
+            3,
+        )
+        .unwrap();
+        assert_eq!(redacted, "***");
+    }
 }
 
 fn docker_container_has_marker(container: &str) -> Result<bool, ExecutionError> {
@@ -6473,8 +7494,14 @@ impl RegisterRegistry {
                 && existing.run_id == entry.run_id)
         });
         if entry.permanent {
-            self.entries
-                .retain(|existing| existing.name != entry.name || !existing.permanent);
+            // A workflow may replace permanent registrations only inside its
+            // authenticated repository. Names are shared across repositories,
+            // so name + permanence alone is not an ownership boundary.
+            self.entries.retain(|existing| {
+                existing.name != entry.name
+                    || !existing.permanent
+                    || existing.repository != entry.repository
+            });
         }
         self.entries.push(entry);
         self.entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -6869,6 +7896,57 @@ mod gsr_execution_boundary_tests {
         assert!(!dock_binding_matches_current_id("sha256:old", "sha256:new"));
         assert!(!dock_binding_matches_current_id("", "sha256:new"));
         assert!(!dock_binding_matches_current_id("sha256:abc", ""));
+    }
+
+    #[test]
+    fn permanent_register_upsert_preserves_other_repository_ownership() {
+        let mut registry = RegisterRegistry {
+            entries: vec![
+                RegisteredPath {
+                    name: "shared-name".into(),
+                    entry: "/other/repository/path".into(),
+                    repository: "other/repo".into(),
+                    workflow: "CI".into(),
+                    run_id: 7,
+                    permanent: true,
+                    updated_at: 1,
+                },
+                RegisteredPath {
+                    name: "shared-name".into(),
+                    entry: "/owner/repo/old-path".into(),
+                    repository: "owner/repo".into(),
+                    workflow: "OldWorkflow".into(),
+                    run_id: 8,
+                    permanent: true,
+                    updated_at: 2,
+                },
+            ],
+        };
+
+        registry.upsert(RegisteredPath {
+            name: "shared-name".into(),
+            entry: "/owner/repo/new-path".into(),
+            repository: "owner/repo".into(),
+            workflow: "CI".into(),
+            run_id: 42,
+            permanent: true,
+            updated_at: 3,
+        });
+
+        assert_eq!(registry.entries.len(), 2);
+        assert!(registry.entries.iter().any(|entry| {
+            entry.repository == "other/repo"
+                && entry.entry == "/other/repository/path"
+                && entry.permanent
+        }));
+        assert!(registry.entries.iter().any(|entry| {
+            entry.repository == "owner/repo"
+                && entry.entry == "/owner/repo/new-path"
+                && entry.permanent
+        }));
+        assert!(!registry.entries.iter().any(|entry| {
+            entry.repository == "owner/repo" && entry.entry == "/owner/repo/old-path"
+        }));
     }
 
     #[cfg(unix)]
@@ -7598,5 +8676,36 @@ mod api_socket_path_tests {
         assert_eq!(fs::read(&target).unwrap(), b"keep");
         fs::remove_file(path).unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod package_name_validation_tests {
+    use super::ensure_safe_package_name;
+
+    #[test]
+    fn accepts_literal_compiler_package_names_with_plus_suffixes() {
+        assert!(ensure_safe_package_name("g++").is_ok());
+        assert!(ensure_safe_package_name("gcc-c++").is_ok());
+    }
+
+    #[test]
+    fn validates_apt_package_identifiers_and_architecture_qualifiers() {
+        assert!(ensure_safe_package_name("libc6:i386").is_ok());
+        assert!(ensure_safe_package_name("libc6:amd64").is_ok());
+        assert!(ensure_safe_package_name("gcc-c++").is_ok());
+
+        for name in [
+            "curl.",
+            "lib.*",
+            "-f",
+            "foo*",
+            "libc6:",
+            "libc6:i386:amd64",
+            "libc6:../etc",
+            "libc6:arm64-",
+        ] {
+            assert!(ensure_safe_package_name(name).is_err(), "accepted {name:?}");
+        }
     }
 }

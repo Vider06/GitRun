@@ -1,0 +1,5 @@
+[build.env]
+passthrough = ["RUSTUP_TOOLCHAIN"]
+
+[target.x86_64-unknown-linux-musl]
+dockerfile = "docker/cross/x86_64-unknown-linux-musl.Dockerfile"

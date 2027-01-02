@@ -90,6 +90,7 @@ pub enum ServiceManager {
 pub enum ManagedService {
     Scheduler,
     Gsr,
+    ControlManager,
 }
 
 impl ManagedService {
@@ -98,6 +99,7 @@ impl ManagedService {
         match self {
             Self::Scheduler => "gitrun.service",
             Self::Gsr => "gitrun-gsr.service",
+            Self::ControlManager => "gitrun-control.service",
         }
     }
 
@@ -106,6 +108,7 @@ impl ManagedService {
         match self {
             Self::Scheduler => "gitrun",
             Self::Gsr => "gitrun-gsr",
+            Self::ControlManager => "gitrun-control",
         }
     }
 
@@ -114,6 +117,7 @@ impl ManagedService {
         match self {
             Self::Scheduler => "/var/service/gitrun",
             Self::Gsr => "/var/service/gitrun-gsr",
+            Self::ControlManager => "/var/service/gitrun-control",
         }
     }
 
@@ -129,6 +133,11 @@ impl ManagedService {
                 "/usr/lib/systemd/system/gitrun-gsr.service",
                 "/lib/systemd/system/gitrun-gsr.service",
             ],
+            Self::ControlManager => &[
+                "/etc/systemd/system/gitrun-control.service",
+                "/usr/lib/systemd/system/gitrun-control.service",
+                "/lib/systemd/system/gitrun-control.service",
+            ],
         }
     }
 
@@ -136,6 +145,10 @@ impl ManagedService {
         match self {
             Self::Scheduler => &["/etc/init.d/gitrun", "/usr/local/etc/init.d/gitrun"],
             Self::Gsr => &["/etc/init.d/gitrun-gsr", "/usr/local/etc/init.d/gitrun-gsr"],
+            Self::ControlManager => &[
+                "/etc/init.d/gitrun-control",
+                "/usr/local/etc/init.d/gitrun-control",
+            ],
         }
     }
 
@@ -143,6 +156,10 @@ impl ManagedService {
         match self {
             Self::Scheduler => &["/etc/sv/gitrun/run", "/var/service/gitrun/run"],
             Self::Gsr => &["/etc/sv/gitrun-gsr/run", "/var/service/gitrun-gsr/run"],
+            Self::ControlManager => &[
+                "/etc/sv/gitrun-control/run",
+                "/var/service/gitrun-control/run",
+            ],
         }
     }
 }
@@ -217,23 +234,18 @@ pub fn service_command(
     service: ManagedService,
 ) -> ServiceCommand {
     let args = match manager {
-        ServiceManager::Systemd => {
-            let action = match action {
-                ServiceAction::Start => "start",
-                ServiceAction::Stop => "stop",
-                ServiceAction::Restart => "restart",
-                ServiceAction::Status => "is-active",
-            };
-            if action == "is-active" {
-                vec![
-                    action.to_owned(),
-                    "--quiet".to_owned(),
-                    service.systemd_unit().to_owned(),
-                ]
-            } else {
-                vec![action.to_owned(), service.systemd_unit().to_owned()]
-            }
-        }
+        ServiceManager::Systemd => match action {
+            ServiceAction::Start => vec!["start".into(), service.systemd_unit().into()],
+            ServiceAction::Stop => vec!["stop".into(), service.systemd_unit().into()],
+            ServiceAction::Restart => vec!["restart".into(), service.systemd_unit().into()],
+            // Return the explicit ActiveState even when the unit is inactive.
+            ServiceAction::Status => vec![
+                "show".into(),
+                "--property=ActiveState".into(),
+                "--value".into(),
+                service.systemd_unit().into(),
+            ],
+        },
         ServiceManager::OpenRc => {
             let action = match action {
                 ServiceAction::Start => "start",
@@ -302,15 +314,66 @@ fn trusted_service_definition(_path: &Path, _require_executable: bool) -> bool {
 
 #[cfg(not(any(kani, verus)))]
 pub fn service_is_installed(manager: ServiceManager, service: ManagedService) -> bool {
-    let paths = match manager {
-        ServiceManager::Systemd => service.systemd_unit_paths(),
-        ServiceManager::OpenRc => service.openrc_service_paths(),
-        ServiceManager::Runit => service.runit_service_paths(),
-    };
-    let require_executable = manager != ServiceManager::Systemd;
-    paths
-        .iter()
-        .any(|path| trusted_service_definition(Path::new(path), require_executable))
+    match manager {
+        ServiceManager::Systemd => service
+            .systemd_unit_paths()
+            .iter()
+            .any(|path| trusted_service_definition(Path::new(path), false)),
+        ServiceManager::OpenRc => service
+            .openrc_service_paths()
+            .iter()
+            .any(|path| trusted_service_definition(Path::new(path), true)),
+        ServiceManager::Runit => {
+            trusted_service_definition(Path::new(service.runit_service_paths()[0]), true)
+        }
+    }
+}
+
+/// Whether an installed service is actually attached to its native supervisor.
+/// A missing runit link is a valid unsupervised state; a malformed or redirected
+/// link is an error and must never be mistaken for an intentional disablement.
+#[cfg(not(any(kani, verus)))]
+pub fn service_is_supervised(
+    manager: ServiceManager,
+    service: ManagedService,
+) -> Result<bool, String> {
+    if !service_is_installed(manager, service) {
+        return Ok(false);
+    }
+    if manager != ServiceManager::Runit {
+        return Ok(true);
+    }
+    let definition = Path::new(service.runit_service_paths()[0]);
+    let link = Path::new(service.runit_service_path());
+    match fs::symlink_metadata(link) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!(
+            "inspect runit supervision link {}: {error}",
+            link.display()
+        )),
+        Ok(metadata) if !metadata.file_type().is_symlink() => Err(format!(
+            "runit supervision path {} is not a symlink",
+            link.display()
+        )),
+        Ok(_) => {
+            let actual = fs::canonicalize(link).map_err(|error| {
+                format!("resolve runit supervision link {}: {error}", link.display())
+            })?;
+            let expected = definition
+                .parent()
+                .ok_or_else(|| "runit service definition has no parent directory".to_owned())?;
+            let expected = fs::canonicalize(expected)
+                .map_err(|error| format!("resolve runit service definition: {error}"))?;
+            if actual == expected {
+                Ok(true)
+            } else {
+                Err(format!(
+                    "runit supervision link {} resolves to an unexpected service definition",
+                    link.display()
+                ))
+            }
+        }
+    }
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -824,6 +887,34 @@ mod tests {
             ManagedService::Scheduler,
         );
         assert_eq!(runit.args, ["down", "/var/service/gitrun"]);
+
+        assert_eq!(
+            service_command(
+                ServiceManager::Systemd,
+                ServiceAction::Restart,
+                ManagedService::ControlManager,
+            )
+            .args,
+            ["restart", "gitrun-control.service"]
+        );
+        assert_eq!(
+            service_command(
+                ServiceManager::OpenRc,
+                ServiceAction::Restart,
+                ManagedService::ControlManager,
+            )
+            .args,
+            ["gitrun-control", "restart"]
+        );
+        assert_eq!(
+            service_command(
+                ServiceManager::Runit,
+                ServiceAction::Restart,
+                ManagedService::ControlManager,
+            )
+            .args,
+            ["restart", "/var/service/gitrun-control"]
+        );
     }
 
     #[test]
@@ -835,7 +926,12 @@ mod tests {
                 ManagedService::Gsr
             )
             .args,
-            ["is-active", "--quiet", "gitrun-gsr.service"]
+            [
+                "show",
+                "--property=ActiveState",
+                "--value",
+                "gitrun-gsr.service"
+            ]
         );
         assert_eq!(
             service_command(
@@ -870,8 +966,16 @@ mod tests {
     fn managed_service_definitions_match_each_init_system() {
         assert_eq!(ManagedService::Scheduler.systemd_unit(), "gitrun.service");
         assert_eq!(ManagedService::Gsr.systemd_unit(), "gitrun-gsr.service");
+        assert_eq!(
+            ManagedService::ControlManager.systemd_unit(),
+            "gitrun-control.service"
+        );
         assert_eq!(ManagedService::Scheduler.openrc_service(), "gitrun");
         assert_eq!(ManagedService::Gsr.openrc_service(), "gitrun-gsr");
+        assert_eq!(
+            ManagedService::ControlManager.openrc_service(),
+            "gitrun-control"
+        );
         assert_eq!(
             ManagedService::Scheduler.runit_service_path(),
             "/var/service/gitrun"
@@ -880,6 +984,22 @@ mod tests {
             ManagedService::Gsr.runit_service_path(),
             "/var/service/gitrun-gsr"
         );
+        assert_eq!(
+            ManagedService::ControlManager.runit_service_path(),
+            "/var/service/gitrun-control"
+        );
+        assert!(ManagedService::ControlManager
+            .systemd_unit_paths()
+            .iter()
+            .any(|path| path.ends_with("gitrun-control.service")));
+        assert!(ManagedService::ControlManager
+            .openrc_service_paths()
+            .iter()
+            .any(|path| path.ends_with("gitrun-control")));
+        assert!(ManagedService::ControlManager
+            .runit_service_paths()
+            .iter()
+            .any(|path| path.ends_with("gitrun-control/run")));
 
         assert!(ManagedService::Scheduler
             .systemd_unit_paths()

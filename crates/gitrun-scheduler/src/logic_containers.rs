@@ -1,20 +1,8 @@
-//! Logic Containers: rules that decide which Docker backend and image a
-//! *dynamic* runner should use, based on the queued job's labels.
-//!
-//! Scope as designed with the operator: permanent runners are configured
-//! individually by hand (their own "gear icon" settings in the dashboard —
-//! not modeled here, that's dashboard-side state). This module governs only
-//! dynamic (autoscaled) runners: a small ordered list of rules, each saying
-//! "if the job's labels match this, use this backend + image". First match
-//! wins; no match falls back to the existing default (local Docker host,
-//! `config.runner_image` — today's only behavior, unchanged for anyone who
-//! never touches Logic Containers).
-//!
-//! Windows support: a `Backend::Vm` target names a persistent VM whose
-//! Docker daemon is addressed through the VM resolution layer (rather than
-//! a raw address), allowing the VM's IP to change across restarts.
-//! Containers are still the unit of scaling: many Windows *containers* run
-//! inside that VM, exactly like Linux containers run on the bare host.
+//! Logic Containers routes GitHub job labels to runner images on supported
+//! Linux hosts. The local Linux Docker daemon is the only supported runner
+//! backend. The legacy VM backend is retained for deserialization but rejected
+//! because remote Linux runner daemons cannot receive the mandatory GitRun API
+//! socket. Windows is not a supported GitRun platform.
 
 #[cfg(verus)]
 use vstd::prelude::{int, verus_spec, verus_verify, SpecAdd, SpecOrd};
@@ -33,9 +21,8 @@ static RULES_TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub enum Backend {
     /// The host GitRun itself runs on (today's only behavior).
     LocalLinux,
-    /// A Docker daemon inside a specific VM, addressed by the VM's name (see
-    /// `vm.rs::VmConfig::name`) rather than a raw address, so the rule
-    /// survives the VM's IP changing across restarts.
+    /// Legacy configuration variant. Remote VM runner routing is rejected
+    /// because the mandatory GitRun API socket is not forwarded to guests.
     Vm { vm_name: String },
 }
 
@@ -45,7 +32,7 @@ pub struct LogicRule {
     /// Human-readable name shown in the dashboard, purely descriptive.
     pub name: String,
     /// Labels that must ALL be present on the job (case-insensitive) for
-    /// this rule to match — e.g. `["windows"]` or `["gpu", "cuda"]`. An
+    /// this rule to match — e.g. `["linux"]` or `["gpu", "cuda"]`. An
     /// empty list never matches (an operator meaning "always" should instead
     /// just set the default backend/image in `Config`, not a Logic Containers
     /// rule with no conditions, so an empty-label rule is treated as
@@ -96,7 +83,8 @@ pub fn resolve<'a>(
     rules
         .iter()
         .find(|rule| {
-            !rule.match_labels.is_empty()
+            matches!(&rule.backend, Backend::LocalLinux)
+                && !rule.match_labels.is_empty()
                 && rule.match_labels.iter().all(|required| {
                     job_labels
                         .iter()
@@ -144,18 +132,10 @@ pub fn validate_rules(rules: &[LogicRule]) -> Result<(), LogicRulesError> {
         match &rule.backend {
             Backend::LocalLinux => {}
             Backend::Vm { vm_name } => {
-                if vm_name.trim().is_empty() {
-                    return Err(LogicRulesError::Invalid(format!(
-                        "rule '{}' targets a VM with an empty name",
-                        rule.name
-                    )));
-                }
-                if vm_name.chars().any(char::is_control) {
-                    return Err(LogicRulesError::Invalid(format!(
-                        "rule '{}' targets a VM with control characters in its name",
-                        rule.name
-                    )));
-                }
+                return Err(LogicRulesError::Invalid(format!(
+                    "rule '{}' targets VM '{}', but remote VM runner routing is unsupported until secure GitRun API socket forwarding is implemented",
+                    rule.name, vm_name
+                )));
             }
         }
 
@@ -290,23 +270,30 @@ mod tests {
     #[test]
     fn matches_when_all_required_labels_present() {
         let rules = vec![rule(
-            "windows-jobs",
-            &["windows"],
-            Backend::Vm {
-                vm_name: "win-host".into(),
-            },
-            "gitrun-runner:windows",
+            "linux-jobs",
+            &["linux"],
+            Backend::LocalLinux,
+            "gitrun-runner:linux",
         )];
-        let result = resolve(&rules, &["self-hosted".into(), "windows".into()]);
-        assert_eq!(
-            result,
-            Some((
-                &Backend::Vm {
-                    vm_name: "win-host".into()
-                },
-                "gitrun-runner:windows"
-            ))
-        );
+        let result = resolve(&rules, &["self-hosted".into(), "linux".into()]);
+        assert_eq!(result, Some((&Backend::LocalLinux, "gitrun-runner:linux")));
+    }
+
+    #[test]
+    fn vm_backend_is_rejected_and_never_resolved_for_runner_routing() {
+        let rules = vec![rule(
+            "legacy-vm-jobs",
+            &["gpu"],
+            Backend::Vm {
+                vm_name: "legacy-vm".into(),
+            },
+            "gitrun-runner:legacy",
+        )];
+        let error = validate_rules(&rules).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("remote VM runner routing is unsupported"));
+        assert_eq!(resolve(&rules, &["gpu".into()]), None);
     }
 
     #[test]
@@ -324,14 +311,12 @@ mod tests {
     #[test]
     fn matching_is_case_insensitive() {
         let rules = vec![rule(
-            "windows-jobs",
-            &["Windows"],
-            Backend::Vm {
-                vm_name: "win-host".into(),
-            },
-            "gitrun-runner:windows",
+            "linux-jobs",
+            &["Linux"],
+            Backend::LocalLinux,
+            "gitrun-runner:linux",
         )];
-        let result = resolve(&rules, &["self-hosted".into(), "WINDOWS".into()]);
+        let result = resolve(&rules, &["self-hosted".into(), "LINUX".into()]);
         assert!(result.is_some());
     }
 
@@ -345,17 +330,15 @@ mod tests {
                 "gitrun-runner:default",
             ),
             rule(
-                "windows-jobs",
-                &["windows"],
-                Backend::Vm {
-                    vm_name: "win-host".into(),
-                },
-                "gitrun-runner:windows",
+                "linux-jobs",
+                &["linux"],
+                Backend::LocalLinux,
+                "gitrun-runner:linux",
             ),
         ];
         // Both rules could match; the first one in the list wins even though
         // a later, more specific rule also applies.
-        let result = resolve(&rules, &["self-hosted".into(), "windows".into()]);
+        let result = resolve(&rules, &["self-hosted".into(), "linux".into()]);
         assert_eq!(
             result,
             Some((&Backend::LocalLinux, "gitrun-runner:default"))
@@ -364,12 +347,7 @@ mod tests {
 
     #[test]
     fn invalid_rules_are_rejected() {
-        let rules = vec![rule(
-            "",
-            &["windows"],
-            Backend::Vm { vm_name: "".into() },
-            "",
-        )];
+        let rules = vec![rule("", &["linux"], Backend::Vm { vm_name: "".into() }, "")];
         assert!(matches!(
             validate_rules(&rules),
             Err(LogicRulesError::Invalid(_))
@@ -379,7 +357,7 @@ mod tests {
     #[test]
     fn duplicate_rule_names_are_rejected() {
         let rules = vec![
-            rule("same", &["windows"], Backend::LocalLinux, "image:one"),
+            rule("same", &["linux"], Backend::LocalLinux, "image:one"),
             rule("same", &["linux"], Backend::LocalLinux, "image:two"),
         ];
         assert!(matches!(
@@ -394,7 +372,7 @@ mod tests {
             std::env::temp_dir().join(format!("gitrun-logic-rules-invalid-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("logic-containers.json");
-        let rules = vec![rule("", &["windows"], Backend::LocalLinux, "image:latest")];
+        let rules = vec![rule("", &["linux"], Backend::LocalLinux, "image:latest")];
         assert!(matches!(
             save_rules(&path, &rules),
             Err(LogicRulesError::Invalid(_))
@@ -424,17 +402,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("logic-containers.json");
         let rules = vec![rule(
-            "windows-jobs",
-            &["windows"],
-            Backend::Vm {
-                vm_name: "win-host".into(),
-            },
-            "gitrun-runner:windows",
+            "linux-jobs",
+            &["linux"],
+            Backend::LocalLinux,
+            "gitrun-runner:linux",
         )];
         save_rules(&path, &rules).unwrap();
         let loaded = load_rules(&path).unwrap();
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].name, "windows-jobs");
+        assert_eq!(loaded[0].name, "linux-jobs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -448,10 +424,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("logic-containers.json");
         let rules = vec![rule(
-            "windows-jobs",
-            &["windows"],
+            "linux-jobs",
+            &["linux"],
             Backend::LocalLinux,
-            "gitrun-runner:windows",
+            "gitrun-runner:linux",
         )];
 
         save_rules(&path, &rules).unwrap();
@@ -491,10 +467,10 @@ mod kani_verification {
 
     #[kani::proof]
     fn workload_label_comparison_is_ascii_case_insensitive() {
-        assert!(ascii_case_insensitive_equal("Windows", "windows"));
+        assert!(ascii_case_insensitive_equal("Linux", "linux"));
         assert!(ascii_case_insensitive_equal("GPU-CUDA", "gpu-cuda"));
         assert!(ascii_case_insensitive_equal("self-hosted", "SELF-HOSTED"));
-        assert!(!ascii_case_insensitive_equal("windows", "linux"));
+        assert!(ascii_case_insensitive_equal("linux", "linux"));
         assert!(!ascii_case_insensitive_equal("gpu", "gpu-cuda"));
         assert!(!ascii_case_insensitive_equal("", " "));
     }

@@ -8,11 +8,11 @@
 
 _Born from developer's problems, built to solve them._
 
-GitRun is a Rust-native control plane for self-hosted GitHub Actions runners. It provisions and scales Docker runners, can route selected workloads to virtual machines, and brings secrets, security policy, recovery and day-to-day operations into one desktop dashboard and CLI.
+GitRun is a Rust-native control plane for self-hosted GitHub Actions runners on Linux. It provisions and scales local Docker runners, includes conditional VM provisioning primitives for operator-managed hosts, and brings secrets, security policy, recovery and day-to-day operations into one desktop dashboard and CLI.
 
 It is designed for developers and teams who want to use their own runner infrastructure without turning every workflow into an unrestricted host administrator. **No Kubernetes cluster is required.**
 
-> **Source version:** this branch targets <!-- gitrun-version:start -->1.9.1<!-- gitrun-version:end -->. A source version or passing CI does not mean a signed release artifact is available. For installable releases, use [GitHub Releases](https://github.com/Vider06/GitRun/releases).
+> **Source version:** this branch targets <!-- gitrun-version:start -->1.9.1<!-- gitrun-version:end -->. GitRun supports Linux only; Windows is unsupported in every role. A source version or passing CI does not mean a signed release artifact is available. For installable releases, use [GitHub Releases](https://github.com/Vider06/GitRun/releases).
 
 ## What can GitRun do?
 
@@ -31,13 +31,13 @@ It is designed for developers and teams who want to use their own runner infrast
 <details>
 <summary><strong>Route workloads to the right environment</strong></summary>
 
-- Use **Logic Containers** to match GitHub job labels to a local Linux Docker host or a named VM.
-- Use KVM/libvirt when available, with VirtualBox as a supported fallback.
-- Route Windows workloads only to configured VM-backed Docker endpoints; GitRun does not silently run them on the local Linux daemon.
-- Validate guest Docker endpoints before they become routable. Every VM endpoint requires mutually authenticated Docker TLS and a protected credential directory.
-- Only `Standard` and `AlwaysOnExperimental` VM activation modes are accepted today. Snapshot rollback and per-workload VM recreation remain reserved, rejected modes until their scheduler lifecycle integration is implemented.
+- Use **Logic Containers** to match GitHub job labels to the local Linux Docker host.
+- KVM/libvirt and VirtualBox remain conditional VM-provisioning capabilities, not runner backends.
+- VM-backed Logic Containers rules are rejected. Remote Docker daemons are not supported for runner creation because the mandatory GitRun API socket is not forwarded into guests.
+- VM definitions and managed-disk identity remain operator-managed; legacy disk identities without resolved base-image binding require explicit manual migration.
+- Only `Standard` and `AlwaysOnExperimental` VM activation modes are accepted. Snapshot rollback and per-workload VM recreation remain reserved, rejected modes until their scheduler lifecycle integration is implemented.
 
-GitRun does not ship guest operating-system images or silently install hypervisors. The operator supplies and secures the VM images, guest Docker daemon and credentials. Full VM recreation remains deployment-dependent.
+GitRun does not ship guest operating-system images or silently install hypervisors. The operator supplies and secures any VM images and credentials. See [VM provisioning boundaries](docs/VM.md) and [Platform Support](docs/PLATFORM_SUPPORT.md).
 
 </details>
 
@@ -92,7 +92,7 @@ Requests are checked against the current runner/container identity, authoritativ
 - Optionally enable **Future Mapping**, a private rolling one-hour projection with twelve five-minute demand/resource buckets and typed, short-lived revision patches.
 - Optionally enable **Think**, which compares independent history windows and withholds predictive growth when coverage is incomplete or the estimates disagree. Both capabilities are experimental, disabled by default and remain subordinate to the deterministic scheduler, operator limits and exact-revision GSR authorization.
 
-Kitty is disabled by default; resource adaptation and automatic cancellation are opt-in. Forecast scores are heuristics, not calibrated probabilities. Adaptive resource management does not resize existing containers, and VM-backed workloads are deferred while per-VM capacity probing is unavailable. Fast Stop requests cancellation of an entire GitHub workflow run; an accepted request does not prove every process has exited.
+Kitty is disabled by default; resource adaptation and automatic cancellation are opt-in. Forecast scores are heuristics, not calibrated probabilities. Adaptive resource management does not resize existing containers, and runner scheduling remains local-Linux Docker only; VM-backed runner routes are rejected. Fast Stop requests cancellation of an entire GitHub workflow run; an accepted request does not prove every process has exited.
 
 See [Kitty, Adaptive Resources and Fast Stop](docs/SMART_SCHEDULER.md).
 
@@ -105,14 +105,14 @@ The native **Tauri 2 dashboard** brings together:
 
 - Repository and runner-pool configuration.
 - Runner, service and host-health visibility.
-- Logic Containers and VM definitions.
+- Logic Containers rules and operator-managed VM definitions.
 - GitVault secret metadata and scopes.
 - GSR security controls and event visibility.
 - Setup diagnostics, path-specific JSON integrity checks, guarded repair, local-backup restoration and signed Main Library restoration.
 - A host CPU utilization trend from real Linux samples (latest 60 samples) in the dashboard, with a TUI sparkline when history is available.
 - Configuration, update and lifecycle controls.
 
-The CLI supports setup, repository connection, diagnostics, update checks, dashboard launch, rollback and terminal utilities. `gitrun manage` opens a keyboard-driven terminal management console for headless servers; it uses the shared `gitrun-management` backend directly, so the CLI and Dashboard share validation and persistence without the CLI depending on the Tauri application. The console uses restrained dark panel surfaces, clear selected-row highlighting and a Settings glyph chosen to avoid emoji-dependent rendering. On wide, tall terminals, a compact cat panel sits below the sections and reflects the active area and recent operation outcome; on smaller SSH terminals, the panel is omitted so navigation keeps its space. In the **Logs** section, `c` tries the native clipboard path with a bounded timeout and reports its result. Run `gitrun manage --target user@host` from Linux or `powershell.exe -ExecutionPolicy Bypass -File .\scripts\gitrun-manage.ps1 -Target user@host` from Windows to enable an acknowledged local clipboard copy and a Save As fallback that opens the saved file. In a plain SSH session, OSC 52 remains best effort and GitRun prepares a private `.txt` fallback with commands for both platforms. The CLI mascot is shown by default for normal commands and can be suppressed explicitly with `--no-cat`; internal child-process launches suppress it to keep terminal output clean. The scheduler continues to run when the dashboard is closed. The dashboard does not treat inaccessible protected files as proof of corruption and does not relax file permissions as a workaround.
+The CLI supports setup, repository connection, diagnostics, update checks, dashboard launch, rollback and terminal utilities. `gitrun manage` opens a keyboard-driven terminal management console for headless Linux servers; it uses the shared `gitrun-management` backend directly, so the CLI and Dashboard share validation and persistence without the CLI depending on the Tauri application. The console uses restrained dark panel surfaces, clear selected-row highlighting and a Settings glyph chosen to avoid emoji-dependent rendering. On wide, tall terminals, a compact cat panel sits below the sections and reflects the active area and recent operation outcome; on smaller SSH terminals, the panel is omitted so navigation keeps its space. In the **Logs** section, `c` tries the native clipboard path with a bounded timeout and reports its result. Run `gitrun manage --target user@host` from Linux to enable an acknowledged local clipboard copy and a Save As fallback that opens the saved file. In a plain SSH session, OSC 52 remains best effort and GitRun prepares a private `.txt` fallback with Linux shell instructions. The CLI mascot is shown by default for normal commands and can be suppressed explicitly with `--no-cat`; internal child-process launches suppress it to keep terminal output clean. The scheduler continues to run when the dashboard is closed. The dashboard does not treat inaccessible protected files as proof of corruption and does not relax file permissions as a workaround.
 
 </details>
 
@@ -137,7 +137,7 @@ The installed `gitrun` CLI provides these operator commands:
 
 ### Requirements
 
-For the standard Linux host deployment, prepare a dedicated Linux machine with Docker and a GitHub credential authorized for the repositories and runner operations you intend to manage. Keep the host and Docker API private. VM-backed workflows additionally require a supported hypervisor, operator-provided guest images and a configured guest Docker endpoint.
+For the standard deployment, prepare a supported Linux machine with a local Docker daemon and a GitHub credential authorized for the repositories and runner operations you intend to manage. Keep the host and Docker API private. KVM/libvirt or VirtualBox may be used for separate operator-managed VM provisioning, but GitRun does not route runner workloads to remote VM Docker daemons.
 
 ### Install a published Linux release
 
@@ -211,7 +211,7 @@ gitrun cat
 
 The `gtuu` command inspects or reconciles GitRun-managed permanent runners. Use `gitrun gtuu --check --all` for a read-only inventory, `gitrun gtuu --rebuild --repo OWNER/REPOSITORY` to force a validated local runner-image rebuild for one configured repository, or `gitrun gtuu --all --force` to replace eligible permanent runners even when image IDs match. For system installations, launch GTUU without a `sudo` prefix: GitRun requests administrator authorization when needed, while an already elevated shell does not need another prompt. Busy runners remain untouched, and an old runner is kept until its replacement is online. Registry-qualified images stay on the signed-manifest path.
 
-The `fix-update` command repairs the installed GitRun systemd integration (scheduler, GSR and Control Manager units), the `gitrun-control` group and service startup, then applies the latest official signed release only if it is newer. It never downgrades the installed binary. System updates verify the artifact against the signed manifest checksum, reject unsafe archive entries and symlinked destinations, and write a durable rollback journal before replacing installed files. The updater checks the executable independently before repairing services, then runs the full `doctor` check after systemd reconciliation; a failed health check normally triggers rollback and an attempt to restart the previous scheduler. `gitrun update --force` is an explicit escape hatch that skips only this post-update doctor gate. Signed-manifest verification, artifact SHA-256 validation, executable validation, systemd reconciliation and scheduler restart checks remain enabled, and failures in those stages can still fail or roll back the update. Use it only when a known doctor false negative blocks an otherwise validated update. It does not force a downgrade. The generic updater also writes its recovery journal before moving the previous installation. `gitrun doctor` reports configuration, dependency, installation metadata, systemd-unit, service and Control Manager socket health; it also checks discovered JSON files individually and distinguishes malformed content from inaccessible paths and safety-limit failures. Recovery offers a conservative repair, an explicitly confirmed restore from local `.json.Back` copies, and a signed-manifest-verified Main Library restore. Routine setup/update only creates missing backups and fills missing reference-library files rather than overwriting existing ones. System repair requires sudo. Use `--no-cat` to suppress the mascot.
+The `fix-update` command repairs the installed GitRun service integration (scheduler, GSR and Control Manager definitions for systemd, OpenRC or runit), the `gitrun-control` group and service startup, then applies the latest official signed release only if it is newer. It never downgrades the installed binary. System updates verify the artifact against the signed manifest checksum, reject unsafe archive entries and symlinked destinations, and write a durable rollback journal before replacing installed files. The updater checks the executable independently before repairing services, then runs the full `doctor` check after native service-manager reconciliation; a failed health check normally triggers rollback and an attempt to restore the previous services. `gitrun update --force` is an explicit escape hatch that skips only this post-update doctor gate. Signed-manifest verification, artifact SHA-256 validation, executable validation, native service-manager reconciliation and service restart checks remain enabled, and failures in those stages can still fail or roll back the update. Use it only when a known doctor false negative blocks an otherwise validated update. It does not force a downgrade. The generic updater also writes its recovery journal before moving the previous installation. `gitrun doctor` reports configuration, dependency, installation metadata, native service-definition, service and Control Manager socket health; it also checks discovered JSON files individually and distinguishes malformed content from inaccessible paths and safety-limit failures. Recovery offers a conservative repair, an explicitly confirmed restore from local `.json.Back` copies, and a signed-manifest-verified Main Library restore. Routine setup/update only creates missing backups and fills missing reference-library files rather than overwriting existing ones. System repair requires sudo. Use `--no-cat` to suppress the mascot.
 
 The `fast-stop` command requires confirmation and requests force-cancellation of the **whole workflow run**, not a single job. It does not directly kill containers.
 
@@ -219,25 +219,24 @@ The `fast-stop` command requires confirmation and requests force-cancellation of
 
 The example environment file is [config/config.example.env](config/config.example.env). GitRun supports GitHub App and PAT authentication.
 
-| Setting                                  | Purpose                                                             |
-| ---------------------------------------- | ------------------------------------------------------------------- |
-| `GITRUN_STATE_DIR`                       | Persistent scheduler and dashboard state                            |
-| `GITRUN_LOG_DIR`                         | Runtime logs                                                        |
-| `GITRUN_VAULT_DIR`                       | GitVault storage                                                    |
-| `GITRUN_RUNNER_IMAGE`                    | Default runner image                                                |
-| `GITRUN_RUNNER_HOME_BACKEND`             | Runner home storage; volume is the hardened default                 |
-| `GITRUN_RUNNER_ROOTFS_READ_ONLY`         | Read-only Linux runner root filesystem; enabled by default          |
-| `GITRUN_RUNNER_WINDOWS_HYPERV_ISOLATION` | Hyper-V isolation for Windows runner containers; enabled by default |
-| `GITRUN_RUNNER_NETWORK`                  | Dedicated network for managed Linux runners                         |
-| `GITRUN_RESOURCE_PRESSURE_PATHS`         | Critical filesystem paths used for resource-pressure backpressure   |
-| `GITRUN_GSR_*`                           | GSR policy, hardening and workflow validation                       |
-| `GITRUN_API_SOCKET`                      | Workflow API socket path; defaults to `/run/gitrun/api.sock`        |
+| Setting                          | Purpose                                                           |
+| -------------------------------- | ----------------------------------------------------------------- |
+| `GITRUN_STATE_DIR`               | Persistent scheduler and dashboard state                          |
+| `GITRUN_LOG_DIR`                 | Runtime logs                                                      |
+| `GITRUN_VAULT_DIR`               | GitVault storage                                                  |
+| `GITRUN_RUNNER_IMAGE`            | Default runner image                                              |
+| `GITRUN_RUNNER_HOME_BACKEND`     | `tmpfs` only (XFS and Btrfs are currently disabled)               |
+| `GITRUN_RUNNER_ROOTFS_READ_ONLY` | Read-only Linux runner root filesystem; enabled by default        |
+| `GITRUN_RUNNER_NETWORK`          | Dedicated network for managed Linux runners                       |
+| `GITRUN_RESOURCE_PRESSURE_PATHS` | Critical filesystem paths used for resource-pressure backpressure |
+| `GITRUN_GSR_*`                   | GSR policy, hardening and workflow validation                     |
+| `GITRUN_API_SOCKET`              | Workflow API socket path; defaults to `/run/gitrun/api.sock`      |
 
-VM definitions are stored in `{GITRUN_STATE_DIR}/vm-configs.json`; Logic Containers rules are shared between the scheduler and dashboard.
+VM definitions are stored in `{GITRUN_STATE_DIR}/vm-configs.json`; Logic Containers rules are shared between the scheduler and dashboard and currently target only the local Linux Docker host.
 
 ## Security first
 
-GitRun manages trusted infrastructure. Before connecting a repository, review who can change its workflows and trigger jobs. A workflow can use everything available inside its runner; direct Docker-socket access expands that to Docker-host authority. A VM is a useful additional boundary, but it still needs protected guest credentials, network rules and a trusted base image.
+GitRun manages trusted infrastructure. Before connecting a repository, review who can change its workflows and trigger jobs. A workflow can use everything available inside its runner; direct Docker-socket access expands that to Docker-host authority. VM provisioning is a separate operator-managed capability; it does not make remote Docker runner routing supported. Protect any guest credentials, network rules and base images independently.
 
 Read [Security](SECURITY.md) and the detailed [security model](docs/SECURITY_MODEL.md) before production use. GitRun's controls reduce risk; they do not make arbitrary untrusted workflows safe to run on a sensitive host.
 
@@ -247,7 +246,7 @@ Read [Security](SECURITY.md) and the detailed [security model](docs/SECURITY_MOD
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Understand the system and its trust boundaries                  | [Architecture](docs/ARCHITECTURE.md)                                                                                                     |
 | Learn the workflow APIs and their exact argument/security rules | [Git\*Run API reference](docs/GITRUN_API.md)                                                                                             |
-| Configure VM-backed runners                                     | [VM-backed runners](docs/VM.md)                                                                                                          |
+| Understand VM provisioning boundaries                           | [VM provisioning boundaries](docs/VM.md)                                                                                                 |
 | Understand sockets and executor authentication                  | [IPC and socket architecture](docs/IPC.md)                                                                                               |
 | Configure Kitty, adaptive resources and Fast Stop               | [Smart Scheduler guide](docs/SMART_SCHEDULER.md)                                                                                         |
 | Understand security assumptions and residual risks              | [Security model](docs/SECURITY_MODEL.md) and [Security policy](SECURITY.md)                                                              |
@@ -269,7 +268,7 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-Changes affecting Docker, GitHub Actions, shell/PowerShell, packaging or Tauri should also run the corresponding repository checks. CI status applies only to the commit it checks; it is not a substitute for live validation of privileged desktop flows, VM lifecycle operations or a target installation.
+Changes affecting Docker, GitHub Actions, shell, packaging or Tauri should also run the corresponding repository checks. CI status applies only to the commit it checks; it is not a substitute for live validation of privileged desktop flows, VM lifecycle operations or a target installation.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [SUPPORT.md](SUPPORT.md).
 

@@ -60,10 +60,10 @@ pub struct JsonRecoveryReport {
 #[cfg(not(any(kani, verus)))]
 pub fn run_json_recovery_action(action: JsonRecoveryAction) -> Result<JsonRecoveryReport, String> {
     if super::is_root() {
-        // The Control Manager runs inside a hardened systemd mount namespace.
-        // A normal child inherits that namespace and can still see the library
-        // as read-only. Run the fixed-purpose restore in its own transient unit
-        // with only the official library destination writable.
+        // On systemd hosts the Control Manager runs inside a hardened mount
+        // namespace, so a normal child still sees the library as read-only.
+        // Use a transient unit with only the official library destination
+        // writable. OpenRC/runit hosts use the validated direct-root path.
         if action == JsonRecoveryAction::RestoreMainLibrary {
             return match main_library_restore_mode(gitrun_platform::detect_service_manager())? {
                 MainLibraryRestoreMode::SystemdTransientUnit => {
@@ -79,9 +79,10 @@ pub fn run_json_recovery_action(action: JsonRecoveryAction) -> Result<JsonRecove
 
     let executable = super::find_trusted_installed_gitrun_binary()
         .ok_or("trusted installed GitRun executable was not found for JSON recovery")?;
-    let pkexec =
-        super::find_trusted_pkexec().ok_or("trusted /usr/bin/pkexec executable was not found")?;
-    let output = Command::new(pkexec)
+    let privilege_helper = super::find_trusted_pkexec()
+        .or_else(gitrun_platform::trusted_privilege_escalation_binary)
+        .ok_or("no trusted pkexec, sudo or doas privilege helper was found")?;
+    let output = Command::new(privilege_helper)
         .arg(executable)
         .arg("--no-cat")
         .arg("--json-recovery-root")

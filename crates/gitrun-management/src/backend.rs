@@ -176,6 +176,8 @@ fn persist_config_as_root(config: &Config) -> Result<(), String> {
     // which correctly requires a PKEXEC_UID/SUDO_UID for interactive callers.
     if control_manager_enabled() && current_process_is_root() {
         let path = config_path_for_write()?;
+        let _config_lock =
+            gitrun_setup::lock_system_config_updates(&path).map_err(|error| error.to_string())?;
         gitrun_setup::update_env_file(&path, config).map_err(|error| error.to_string())?;
         gitrun_setup::secure_system_config_file(&path, None).map_err(|error| error.to_string())?;
         if let Some(parent) = path.parent() {
@@ -590,9 +592,22 @@ fn persist_gitrun_settings(
 fn persist_dashboard_config_unlocked(config: &Config) -> Result<(), String> {
     config.validate().map_err(|error| error.to_string())?;
     let path = config_path_for_write()?;
-
     match std::fs::OpenOptions::new().write(true).open(&path) {
         Ok(file) => {
+            // Serialize the normal writable Control Manager path with
+            // permission repair and every other privileged config publisher.
+            // Acquire only after confirming this process can write directly:
+            // the PermissionDenied branch delegates to a helper that takes
+            // the same lock itself.
+            #[cfg(target_os = "linux")]
+            let _config_lock = if path == Path::new("/etc/gitrun/gitrun.env") {
+                Some(
+                    gitrun_setup::lock_system_config_updates(&path)
+                        .map_err(|error| error.to_string())?,
+                )
+            } else {
+                None
+            };
             drop(file);
             gitrun_setup::update_env_file(&path, config).map_err(|error| error.to_string())?;
             if path == Path::new("/etc/gitrun/gitrun.env") {
@@ -856,8 +871,15 @@ fn validate_private_key_path(value: &str) -> Result<String, String> {
             path_buf.display()
         )
     })?;
+    let canonical_text = canonical.to_string_lossy();
+    if canonical_text
+        .chars()
+        .any(|character| character == 10 as char || character == 13 as char)
+    {
+        return Err("canonical GitHub App private key path must not contain newlines".into());
+    }
     secure_private_key_file(&canonical)?;
-    Ok(canonical.to_string_lossy().into_owned())
+    Ok(canonical_text.into_owned())
 }
 
 /// Harden a user-supplied GitHub App private key before the privileged setup
@@ -1544,6 +1566,13 @@ fn run_privileged_cli_helper(command_name: &str, arguments: &[String]) -> Result
             }
             "--read-gitrun-settings-root" if arguments.is_empty() => {
                 control_manager_request("read", "gitrun_settings", serde_json::json!({}))?
+            }
+            "--read-dock-requirements-root" if arguments.len() == 1 => {
+                control_manager_request(
+                    "read",
+                    "dock_requirements",
+                    serde_json::json!({ "repo": arguments[0] }),
+                )?
             }
             "--read-vm-configs-root" if arguments.is_empty() => {
                 control_manager_request("read", "vm_configs", serde_json::json!({}))?
@@ -3117,7 +3146,7 @@ pub struct ApiPolicySummary {
     pub operations: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[cfg(not(any(kani, verus)))]
 pub struct DockRequirementSummary {
     pub file: String,
@@ -3326,19 +3355,33 @@ fn load_dock_requirements_for_repo(
     }
 
     #[cfg(target_os = "linux")]
-    let requests: Vec<gitrun_core::DockRequest> =
-        if trusted_system_cli_path().is_some() && Path::new("/etc/gitrun/gitrun.env").is_file() {
-            let output =
-                run_privileged_cli_helper("--read-dock-requirements-root", &[repo.to_owned()])?;
-            serde_json::from_str(output.trim())
-                .map_err(|error| format!("decode authorized GitDockRun requirements: {error}"))?
-        } else {
-            read_dock_requirements_local(config, repo)?
-        };
+    if trusted_system_cli_path().is_some() && Path::new("/etc/gitrun/gitrun.env").is_file() {
+        let output =
+            run_privileged_cli_helper("--read-dock-requirements-root", &[repo.to_owned()])?;
 
-    #[cfg(not(target_os = "linux"))]
+        // The unprivileged Control Manager action deliberately exposes the
+        // dashboard summary contract (operation is a lowercase display string),
+        // while the root CLI fallback returns the raw DockRequest enum. Decode
+        // each transport using the payload it actually publishes.
+        if control_manager_enabled() && !current_process_is_root() {
+            return serde_json::from_str::<Vec<DockRequirementSummary>>(output.trim())
+                .map_err(|error| format!("decode Control Manager Dock requirements: {error}"));
+        }
+        let requests: Vec<gitrun_core::DockRequest> = serde_json::from_str(output.trim())
+            .map_err(|error| format!("decode authorized GitDockRun requirements: {error}"))?;
+        return Ok(requests
+            .into_iter()
+            .map(|request| DockRequirementSummary {
+                file: request.file,
+                line: request.line,
+                calling_job: request.calling_job,
+                target_job: request.target_job,
+                operation: request.operation.as_str().into(),
+            })
+            .collect());
+    }
+
     let requests = read_dock_requirements_local(config, repo)?;
-
     Ok(requests
         .into_iter()
         .map(|request| DockRequirementSummary {
@@ -3476,6 +3519,76 @@ fn get_config() -> Result<Config, String> {
     load_config()
 }
 
+#[cfg_attr(feature = "desktop", tauri::command)]
+#[cfg(not(any(kani, verus)))]
+fn get_runner_home_storage_status() -> Result<serde_json::Value, String> {
+    if control_manager_enabled() && !current_process_is_root() {
+        return control_manager_request(
+            "read",
+            "runner_home_storage_status",
+            serde_json::json!({}),
+        );
+    }
+    let config = load_config()?;
+    let root = Path::new("/var/lib/gitrun/runner-homes");
+    let status = gitrun_scheduler::runner_home_storage::inspect(root);
+    let filesystem = status.filesystem.clone();
+    let configured_backend = config.runner_home_backend.clone();
+    let supported = match configured_backend.as_str() {
+        "tmpfs" => true,
+        "xfs" => false,
+        "btrfs" => false,
+        _ => false,
+    };
+    let detail = if configured_backend == "tmpfs" {
+        "tmpfs runner homes are bounded by the container memory limit; disk quota support is not required".to_owned()
+    } else if configured_backend == "xfs" {
+        "XFS project-quota runner homes are disabled until Docker runtime enforcement blocks project-ID and inheritance changes independently of the image entrypoint; use tmpfs".to_owned()
+    } else if configured_backend == "btrfs" {
+        "Btrfs runner homes are temporarily unsupported until runner seccomp blocks subvolume-create ioctls; use tmpfs".to_owned()
+    } else {
+        status.detail.clone()
+    };
+    Ok(serde_json::json!({
+        "configured_backend": configured_backend,
+        "configured_size": config.runner_home_size,
+        "storage_root": root.display().to_string(),
+        "filesystem": filesystem,
+        "supported": supported,
+        "quota_enabled": status.quota_enabled,
+        "xfs_quota_tool": status.xfs_quota_tool,
+        "btrfs_tool": status.btrfs_tool,
+        "detail": detail,
+        "local_docker_only": true
+    }))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn command_output_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().ok(),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 #[cfg(not(any(kani, verus)))]
 fn command_success_with_timeout(program: &str, args: &[&str], timeout: Duration) -> bool {
     let Ok(mut child) = std::process::Command::new(program)
@@ -3582,11 +3695,19 @@ fn service_status(
         gitrun_platform::service_command(manager, gitrun_platform::ServiceAction::Status, service);
     let active = gitrun_platform::trusted_service_manager_binary(manager).is_some_and(|program| {
         let args = spec.args.iter().map(String::as_str).collect::<Vec<_>>();
-        command_success_with_timeout(
+        command_output_with_timeout(
             program.to_string_lossy().as_ref(),
             &args,
             Duration::from_secs(3),
         )
+        .is_some_and(|output| {
+            output.status.success()
+                && if manager.as_str().eq_ignore_ascii_case("systemd") {
+                    String::from_utf8_lossy(&output.stdout).trim() == "active"
+                } else {
+                    true
+                }
+        })
     });
     (installed, active, Some(manager))
 }
@@ -4355,8 +4476,9 @@ fn run_updater_payload_as_root(command_name: &str, payload: &[u8]) -> Result<(),
 }
 
 /// Read the shared updater policy through the updater-owned state API.
-/// Protected non-systemd installations use the fixed-purpose CLI helper only
-/// as a privilege transport; policy parsing and persistence remain in updater.
+/// Protected installations that have not enabled the persistent Control Manager
+/// use the fixed-purpose CLI helper only as a privilege transport; policy parsing
+/// and persistence remain in updater.
 #[cfg_attr(feature = "desktop", tauri::command)]
 #[cfg(not(any(kani, verus)))]
 pub fn get_updater_settings() -> Result<UpdaterSettings, String> {
@@ -4488,6 +4610,7 @@ pub fn management_read(action: &str, args: serde_json::Value) -> Result<serde_js
             &args, "repo",
         )?)?),
         "config" => management_value(get_config()?),
+        "runner_home_storage_status" => get_runner_home_storage_status(),
         "gitrun_settings" => management_value(get_gitrun_settings()?),
         "security_summary" => management_value(get_security_runtime_summary()?),
         "vault_secrets" => management_value(list_vault_secrets()?),
@@ -4698,6 +4821,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         list_pending_hypervisor_decisions,
         respond_hypervisor_decision,
         get_config,
+        get_runner_home_storage_status,
         get_security_runtime_summary,
         get_dashboard_health,
         get_kitty_dashboard_data,

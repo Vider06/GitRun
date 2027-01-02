@@ -14,6 +14,8 @@ use vstd::prelude::{verus_spec, verus_verify};
 use vstd::string::View;
 
 #[cfg(not(any(kani, verus)))]
+use serde::{Deserialize, Serialize};
+#[cfg(not(any(kani, verus)))]
 use serde_json::Value;
 #[cfg(not(any(kani, verus)))]
 use std::collections::{HashMap, HashSet};
@@ -52,6 +54,14 @@ const DOCKER_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_DOCKER_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(not(any(kani, verus)))]
 const DOCKER_OUTPUT_TRUNCATION_MARKER: &[u8] = b"\n[Docker output truncated at 8 MiB]";
+// Runner containers retain bootstrap credentials in their configured environment.
+// A restart must always create a fresh container and obtain a fresh registration token.
+const RUNNER_RESTART_POLICY: &str = "no";
+
+#[cfg(not(any(kani, verus)))]
+fn append_runner_restart_policy(args: &mut Vec<String>) {
+    args.extend(["--restart".into(), RUNNER_RESTART_POLICY.into()]);
+}
 
 // Docker export archive members are normally root-relative (for example
 // `proc/mounts`), but tar implementations and archive producers can also
@@ -131,7 +141,7 @@ const GITRUN_API_SOCKET_GID: &str = "10000";
 /// needs for a Windows-container host running inside a VirtualBox VM: same
 /// `docker run`/`docker ps`/etc. commands, just pointed at a different
 /// daemon via `DOCKER_HOST`, rather than a different code path per OS.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg(not(any(kani, verus)))]
 pub enum DockerHost {
     #[default]
@@ -205,13 +215,7 @@ fn run_on(host: &DockerHost, args: &[&str]) -> Result<Output> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn run_on_with_env(
-    host: &DockerHost,
-    args: &[&str],
-    env_overrides: &[(String, String)],
-) -> Result<Output> {
-    let mut command = Command::new("/usr/bin/docker");
-
+fn apply_docker_host_environment(command: &mut Command, host: &DockerHost) {
     // A Docker context inherited from the scheduler environment must never
     // override the host selected explicitly by GitRun.
     command.env_remove("DOCKER_CONTEXT");
@@ -221,6 +225,7 @@ fn run_on_with_env(
             // Local means the host Docker socket, not whichever context the
             // service environment happened to inherit.
             command
+                .env_remove("DOCKER_TLS")
                 .env_remove("DOCKER_TLS_VERIFY")
                 .env_remove("DOCKER_CERT_PATH")
                 .env("DOCKER_HOST", "unix:///var/run/docker.sock");
@@ -230,6 +235,7 @@ fn run_on_with_env(
             // scheduler's environment. TLS is enabled only by RemoteTls,
             // whose endpoint and certificate directory are explicit.
             command
+                .env_remove("DOCKER_TLS")
                 .env_remove("DOCKER_TLS_VERIFY")
                 .env_remove("DOCKER_CERT_PATH")
                 .env("DOCKER_HOST", addr);
@@ -237,10 +243,20 @@ fn run_on_with_env(
         DockerHost::RemoteTls { endpoint, cert_dir } => {
             command
                 .env("DOCKER_HOST", endpoint)
+                .env("DOCKER_TLS", "1")
                 .env("DOCKER_TLS_VERIFY", "1")
                 .env("DOCKER_CERT_PATH", cert_dir);
         }
     }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn run_on_with_env(
+    host: &DockerHost,
+    args: &[&str],
+    env_overrides: &[(String, String)],
+) -> Result<Output> {
+    let mut command = Command::new("/usr/bin/docker");
 
     // Secret values travel in the Docker CLI process environment, not its
     // argv. Linux exposes argv through /proc/<pid>/cmdline to local observers
@@ -248,6 +264,10 @@ fn run_on_with_env(
     for (name, value) in env_overrides {
         command.env(name, value);
     }
+
+    // Apply trusted endpoint and TLS configuration last. GitVault values must
+    // never be able to redirect or reconfigure the privileged Docker client.
+    apply_docker_host_environment(&mut command, host);
 
     let command_name = args.first().copied().unwrap_or("command");
     #[cfg(unix)]
@@ -325,6 +345,13 @@ fn run_on_with_env(
 #[cfg(not(any(kani, verus)))]
 fn run_checked_on(host: &DockerHost, args: &[&str]) -> Result<String> {
     run_checked_on_with_env(host, args, &[])
+}
+
+#[cfg(not(any(kani, verus)))]
+fn runner_container_is_absent(host: &DockerHost, name: &str) -> Result<bool> {
+    let filter = format!("name=^/{name}$");
+    let containers = run_checked_on(host, &["ps", "--all", "--quiet", "--filter", &filter])?;
+    Ok(containers.lines().all(|line| line.trim().is_empty()))
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -1011,6 +1038,10 @@ pub fn running_managed_container_resource_reservations(
 #[cfg(not(any(kani, verus)))]
 pub struct ManagedContainer {
     pub name: String,
+    /// Stable scheduler identity of the Docker backend (`local` or `vm:<name>`).
+    pub backend_id: String,
+    /// Exact Docker daemon used for every lifecycle operation on this runner.
+    pub host: DockerHost,
     /// Full immutable Docker identity captured with the inventory snapshot.
     /// Destructive reconciliation actions must use this ID, never re-resolve
     /// a mutable name after the plan has been computed.
@@ -1129,11 +1160,27 @@ pub fn all_managed_container_names_on(host: &DockerHost) -> Result<Vec<String>> 
 /// docker `Status` string and whether they carry the "permanent" label.
 #[cfg(not(any(kani, verus)))]
 pub fn managed_containers(repo: &str) -> Result<Vec<ManagedContainer>> {
-    managed_containers_on(&DockerHost::Local, repo)
+    managed_containers_on_backend(&DockerHost::Local, "local", repo)
 }
 
 #[cfg(not(any(kani, verus)))]
 pub fn managed_containers_on(host: &DockerHost, repo: &str) -> Result<Vec<ManagedContainer>> {
+    managed_containers_on_backend(host, "remote", repo)
+}
+
+/// Inventory managed runners on one named backend. The backend ID is stable
+/// across VM address changes and is retained with the immutable container ID.
+#[cfg(not(any(kani, verus)))]
+pub fn managed_containers_on_backend(
+    host: &DockerHost,
+    backend_id: &str,
+    repo: &str,
+) -> Result<Vec<ManagedContainer>> {
+    if backend_id.trim().is_empty() || backend_id.chars().any(char::is_control) {
+        return Err(DockerError::Command(
+            "invalid managed Docker backend identity".into(),
+        ));
+    }
     let output = run_checked_on(
         host,
         &[
@@ -1251,6 +1298,8 @@ pub fn managed_containers_on(host: &DockerHost, repo: &str) -> Result<Vec<Manage
         }
         containers.push(ManagedContainer {
             name: name.to_owned(),
+            backend_id: backend_id.to_owned(),
+            host: host.clone(),
             id,
             status,
             permanent,
@@ -1308,7 +1357,24 @@ fn container_label_format(label: &str) -> String {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn container_label_on(host: &DockerHost, name: &str, label: &str) -> Result<Option<String>> {
+pub fn container_image_on(host: &DockerHost, container_id: &str) -> Result<String> {
+    // Use the immutable local image ID, not Config.Image's potentially mutable
+    // tag, so recovery cannot silently pull a different image under the same tag.
+    let image = run_checked_on(host, &["inspect", "-f", "{{.Image}}", container_id])?;
+    let image = image.trim();
+    if !image.starts_with("sha256:")
+        || image.len() != 71
+        || !image[7..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(DockerError::Command(
+            "managed runner has an invalid immutable image ID".into(),
+        ));
+    }
+    Ok(image.to_owned())
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn container_label_on(host: &DockerHost, name: &str, label: &str) -> Result<Option<String>> {
     let format = container_label_format(label);
     let output = run_on(host, &["inspect", "-f", &format, name])?;
     if !output.status.success() {
@@ -1324,6 +1390,17 @@ fn container_label_on(host: &DockerHost, name: &str, label: &str) -> Result<Opti
     }
     let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok((!value.is_empty()).then_some(value))
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn container_is_ephemeral(name: &str) -> Result<bool> {
+    container_is_ephemeral_on(&DockerHost::Local, name)
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn container_is_ephemeral_on(host: &DockerHost, name: &str) -> Result<bool> {
+    Ok(container_label_on(host, name, "gitrun.ephemeral")?
+        .is_some_and(|value| value.eq_ignore_ascii_case("true")))
 }
 #[cfg(not(any(kani, verus)))]
 fn container_status_string(host: &DockerHost, name: &str) -> Result<Option<String>> {
@@ -1382,17 +1459,6 @@ pub fn container_is_permanent_on(host: &DockerHost, name: &str) -> Result<bool> 
     Ok(dynamic != "true")
 }
 
-#[cfg(not(any(kani, verus)))]
-pub fn restart_container(name: &str) -> Result<()> {
-    restart_container_on(&DockerHost::Local, name)
-}
-
-#[cfg(not(any(kani, verus)))]
-pub fn restart_container_on(host: &DockerHost, name: &str) -> Result<()> {
-    run_checked_on(host, &["restart", name])?;
-    Ok(())
-}
-
 /// Produces a collision-free path component from a repository name.
 /// Hex-encoding the original bytes is injective, unlike `sanitize`, which
 /// intentionally replaces different punctuation with the same character.
@@ -1432,7 +1498,7 @@ fn control_volume_mount_argument(container_name: &str) -> String {
 /// Create and secure the dedicated control volume before the runner is started.
 /// Docker's default empty-volume mode is not the private mode required by the
 /// runner entrypoint, so relying on Docker's implicit volume creation causes
-/// the container to fail closed and enter a restart loop.
+/// the container to fail closed during bootstrap.
 #[cfg(target_os = "linux")]
 #[cfg(not(any(kani, verus)))]
 fn prepare_control_volume(host: &DockerHost, container_name: &str) -> Result<()> {
@@ -1757,6 +1823,16 @@ pub fn pull_image(image: &str) -> Result<()> {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn is_immutable_image_id(reference: &str) -> bool {
+    reference.strip_prefix("sha256:").unwrap_or(reference).len() == 64
+        && reference
+            .strip_prefix("sha256:")
+            .unwrap_or(reference)
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(not(any(kani, verus)))]
 pub fn image_id(image_or_container: &str) -> Result<String> {
     let output = run_checked(&["inspect", "-f", "{{.Id}}", image_or_container])?;
     let id = output.trim();
@@ -1802,6 +1878,65 @@ pub fn rename_container(from: &str, to: &str) -> Result<()> {
 
 #[cfg(not(any(kani, verus)))]
 pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
+    let resolved_runner_name = match run_on(host, &["inspect", "-f", "{{.Name}}", name_or_id]) {
+        Ok(output) if output.status.success() => Some(
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .trim_start_matches('/')
+                .to_owned(),
+        ),
+        _ => Some(name_or_id.trim_start_matches('/').to_owned()),
+    };
+    // A GTUU replacement can keep a home provisioned under its temporary
+    // name after Docker renames the container to the canonical runner name.
+    // Resolve the bind source before removing the container so normal removal
+    // cleans the storage identity actually mounted by that container.
+    let runner_home_storage_name = if matches!(host, DockerHost::Local) {
+        match run_on(
+            host,
+            &[
+                "inspect",
+                "--format",
+                "{{range .Mounts}}{{if and (eq .Type \"bind\") (eq .Destination \"/home/runner/actions-runner\")}}{{println .Source}}{{end}}{{end}}",
+                name_or_id,
+            ],
+        ) {
+            Ok(output) if output.status.success() => {
+                let source = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                if source.is_empty() {
+                    None
+                } else {
+                    let source_path = Path::new(&source);
+                    let expected_root = Path::new("/var/lib/gitrun/runner-homes");
+                    if source_path.parent() != Some(expected_root) {
+                        return Err(DockerError::Command(format!(
+                            "runner home bind source is outside the managed storage root: {source}"
+                        )));
+                    }
+                    source_path.file_name().and_then(|value| value.to_str()).map(str::to_owned)
+                }
+            }
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                if is_missing_container_error(&stderr) {
+                    None
+                } else {
+                    return Err(DockerError::Command(if stderr.is_empty() {
+                        format!("unable to resolve runner-home bind source for {name_or_id}")
+                    } else {
+                        format!("unable to resolve runner-home bind source for {name_or_id}: {stderr}")
+                    }));
+                }
+            }
+            Err(error) => {
+                return Err(DockerError::Command(format!(
+                    "unable to resolve runner-home bind source for {name_or_id}: {error}"
+                )));
+            }
+        }
+    } else {
+        None
+    };
     // Resolve deterministic home/control volume names before removing the container.
     // Callers may pass an immutable container ID, so deriving volume names
     // from that ID would leak per-runner state.
@@ -1870,7 +2005,24 @@ pub fn remove_container_on(host: &DockerHost, name_or_id: &str) -> Result<()> {
         }
     }
 
-    // Best-effort for disk-backed runner-home volumes. Harmless for tmpfs homes.
+    if matches!(host, DockerHost::Local) {
+        if let Some(name) = resolved_runner_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        {
+            crate::runner_home_storage::cleanup_registered(
+                Path::new("/var/lib/gitrun/runner-homes"),
+                runner_home_storage_name.as_deref().unwrap_or(name),
+            )
+            .map_err(|error| {
+                DockerError::Command(format!(
+                    "container removed but quota-backed runner-home cleanup failed: {error}"
+                ))
+            })?;
+        }
+    }
+
+    // Remove legacy named home volumes left by older runner configurations.
     if let Some(volume) = home_volume {
         let output = run_on(host, &["volume", "rm", "-f", &volume])?;
         if !output.status.success() {
@@ -1941,15 +2093,13 @@ pub struct RunnerSpec<'a> {
     pub seccomp_profile: &'a str,
     pub apparmor_profile: &'a str,
     pub docker_socket_gid: &'a str,
-    /// Size string (e.g. "8g") for the runner's home directory, whether
-    /// backed by tmpfs or a disk volume (see `home_backend`).
+    /// Size string (e.g. "8g") enforced by the runner-home tmpfs mount.
     pub runner_home_size: &'a str,
-    /// Where the runner's home directory (`.runner`/`.credentials`,
-    /// `_diag/`, `_work/`) lives. `Tmpfs` (default, matches the original
-    /// behavior) trades host RAM for speed; `Volume` uses a per-container
-    /// Docker-managed named volume on disk instead, removed alongside the
-    /// container in `remove_container_on`. Configured via
-    /// `Config::runner_home_backend` ("tmpfs" | "volume").
+    /// Runner-home storage backend. `Tmpfs` is currently the only accepted
+    /// backend and is bounded by the container memory limit. XFS and Btrfs
+    /// remain disabled until their runtime enforcement is independently
+    /// protected against changes from inside the runner container.
+    /// Unbounded Docker named volumes are rejected.
     pub home_backend: RunnerHomeBackend,
     /// Whether the Linux container root filesystem is mounted read-only.
     /// Writable state must come through the explicit runner-home/cache/runtime
@@ -1980,15 +2130,8 @@ pub struct RunnerSpec<'a> {
     /// Whether this container is a GitDockRun target that must survive the
     /// normal Dynamic-runner cleanup until the dock binding is released.
     pub dock_target: bool,
-    /// True for a Windows container runner (Logic Containers). Changes which
-    /// flags are valid: Windows containers don't support Linux `--read-only`,
-    /// `--tmpfs`, `--pids-limit`, capability or Unix-style socket/group-add
-    /// semantics. Windows isolation is enforced with its own container model.
-    /// The Docker socket bind-mount is also
-    /// skipped for Windows today: Docker-in-Docker via a mounted
-    /// `//./pipe/docker_engine` named pipe is possible but not yet
-    /// implemented here, so a Windows runner cannot itself run Docker builds
-    /// until that's added.
+    /// Legacy flag retained for configuration compatibility. GitRun does not
+    /// support Windows runner workloads; `create_runner_on` rejects true.
     pub is_windows: bool,
     /// Whether this runner is explicitly allowed to expose the host Docker
     /// socket to workflow code. This is a repository policy decision and is
@@ -2007,34 +2150,56 @@ pub struct RunnerSpec<'a> {
     /// this is false — this struct trusts its caller to have gone through
     /// that gate rather than re-checking it here.
     pub docker_socket_hardening: bool,
-    /// Require Hyper-V isolation for Windows containers. Windows runners are
-    /// only routed to configured VM-backed Docker daemons, so this adds a
-    /// second isolation boundary inside the guest when supported.
+    /// Legacy configuration flag retained for deserialization compatibility.
+    /// Windows runner workloads are unsupported by GitRun.
     pub windows_hyperv_isolation: bool,
 }
 
 /// Where a runner container's home directory is backed. See
-/// `RunnerSpec::home_backend`.
+/// `RunnerSpec::home_backend`; only bounded tmpfs is currently accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(not(any(kani, verus)))]
 pub enum RunnerHomeBackend {
     Tmpfs,
+    Xfs,
+    Btrfs,
     Volume,
 }
 
 #[cfg(not(any(kani, verus)))]
 impl RunnerHomeBackend {
-    /// Parses `Config::runner_home_backend`. Falls back to `Tmpfs` (the
-    /// pre-existing behavior) for anything unrecognized rather than
-    /// failing the whole runner creation — `Config::validate` is the place
-    /// that rejects a bad value up front, this is just a safe default if
-    /// validation was ever skipped.
+    /// Parses `Config::runner_home_backend`. Falls back to `Tmpfs` for
+    /// unknown values; `create_runner_on` rejects unsupported or unconfined
+    /// storage backends before creating any runner resources.
     pub fn from_config_str(value: &str) -> Self {
         match value {
+            "xfs" => Self::Xfs,
+            "btrfs" => Self::Btrfs,
             "volume" => Self::Volume,
             _ => Self::Tmpfs,
         }
     }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn ensure_runner_home_backend_supported(backend: RunnerHomeBackend) -> Result<()> {
+    match backend {
+        RunnerHomeBackend::Tmpfs => Ok(()),
+        RunnerHomeBackend::Xfs => Err(DockerError::Command(
+            "XFS project-quota runner homes are disabled until Docker runtime enforcement blocks project-ID and inheritance changes independently of the image entrypoint; use tmpfs".into(),
+        )),
+        RunnerHomeBackend::Btrfs => Err(DockerError::Command(
+            "Btrfs quota-backed runner homes are temporarily disabled: runner containers need a seccomp rule blocking Btrfs subvolume-create ioctls before qgroup limits can be trusted; use tmpfs".into(),
+        )),
+        RunnerHomeBackend::Volume => Err(DockerError::Command(
+            "disk-backed runner-home volumes are disabled: Docker local volumes do not enforce GITRUN_RUNNER_HOME_SIZE per runner; use bounded tmpfs".into(),
+        )),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn runner_home_tmpfs_mount_argument(size: &str) -> String {
+    format!("/home/runner/actions-runner:rw,nosuid,nodev,exec,size={size}")
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2116,6 +2281,10 @@ fn validate_secret_env(secret_env: &[(String, String)]) -> Result<()> {
             || name.starts_with("ACTIONS_")
             || name.starts_with("GIT_CONFIG_")
             || name.starts_with("GITRUN_GSR_")
+            // These names configure the host-side Docker client itself, not
+            // the runner workload. Never accept them from repository Vault.
+            || name.starts_with("DOCKER_")
+            || name.starts_with("BUILDKIT_")
             // GitVault values are passed to Docker before the entrypoint starts.
             // The dynamic loader processes LD_* variables before the root
             // entrypoint can unset them; LD_AUDIT can load a shared object into
@@ -2257,8 +2426,19 @@ fn ensure_runner_network(
 }
 
 #[cfg(not(any(kani, verus)))]
-fn remote_linux_runner_api_unsupported(host: &DockerHost, is_windows: bool) -> bool {
-    !is_windows && !matches!(host, DockerHost::Local)
+fn validate_runner_platform(host: &DockerHost, is_windows: bool) -> Result<()> {
+    if is_windows {
+        return Err(DockerError::Command(
+            "Windows runner workloads are unsupported by GitRun".into(),
+        ));
+    }
+    if !matches!(host, DockerHost::Local) {
+        return Err(DockerError::Command(
+            "runner containers on remote Docker hosts are unsupported until the GitRun API socket is securely forwarded"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Append a custom seccomp profile only when one is explicitly selected.
@@ -2273,17 +2453,192 @@ fn append_seccomp_profile_args(args: &mut Vec<String>, profile: &str) {
     args.extend(["--security-opt".to_owned(), format!("seccomp={profile}")]);
 }
 
+#[cfg(target_os = "linux")]
 #[cfg(not(any(kani, verus)))]
-pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
-    // A Docker bind mount is resolved by the daemon, not by this scheduler.
-    // Linux runner containers require the host GitRun API socket; until the
-    // socket is securely forwarded into remote guests, refuse to create a
-    // runner that would silently lack the mandatory API channel.
-    if remote_linux_runner_api_unsupported(host, spec.is_windows) {
+fn validate_seeded_runner_home(root: &Path, current: &Path) -> Result<()> {
+    let metadata = std::fs::symlink_metadata(current).map_err(|error| {
+        DockerError::Command(format!(
+            "inspect seeded runner-home entry {}: {error}",
+            current.display()
+        ))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode();
+        if metadata.is_dir() && (mode & 0o700 != 0o700 || mode & 0o022 != 0) {
+            return Err(DockerError::Command(format!(
+                "seeded runner-home directory is not owner-accessible and private: {}",
+                current.display()
+            )));
+        }
+        if metadata.is_file() && (mode & 0o600 != 0o600 || mode & 0o022 != 0) {
+            return Err(DockerError::Command(format!(
+                "seeded runner-home file is not owner-readable/writable and private: {}",
+                current.display()
+            )));
+        }
+    }
+    if metadata.file_type().is_symlink() {
+        let target = current.canonicalize().map_err(|error| {
+            DockerError::Command(format!(
+                "resolve seeded runner-home symlink {}: {error}",
+                current.display()
+            ))
+        })?;
+        if !target.starts_with(root) {
+            return Err(DockerError::Command(
+                "runner image contains a symlink escaping its seeded home".into(),
+            ));
+        }
+    } else if metadata.is_dir() {
+        for entry in std::fs::read_dir(current).map_err(|error| {
+            DockerError::Command(format!(
+                "read seeded runner-home directory {}: {error}",
+                current.display()
+            ))
+        })? {
+            let entry = entry.map_err(|error| DockerError::Command(error.to_string()))?;
+            validate_seeded_runner_home(root, &entry.path())?;
+        }
+    } else if !metadata.is_file() {
+        return Err(DockerError::Command(format!(
+            "runner image contains an unsupported filesystem entry in its home: {}",
+            current.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(not(any(kani, verus)))]
+fn restore_runner_home_owner_write(destination: &Path) -> Result<()> {
+    let output = std::process::Command::new("chmod")
+        .args(["-R", "u+rwX"])
+        .arg(destination)
+        .output()
+        .map_err(|error| {
+            DockerError::Command(format!(
+                "restore runner-home owner write permission: {error}"
+            ))
+        })?;
+    if !output.status.success() {
+        return Err(DockerError::Command(format!(
+            "restore runner-home owner write permission failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(not(any(kani, verus)))]
+fn seed_quota_runner_home(host: &DockerHost, image_id: &str, destination: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = std::fs::symlink_metadata(destination).map_err(|error| {
+        DockerError::Command(format!("inspect new quota-backed runner home: {error}"))
+    })?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != 1000
+        || metadata.mode() & 0o077 != 0
+    {
         return Err(DockerError::Command(
-            "Linux runners on remote Docker hosts are unsupported until the GitRun API socket is securely forwarded".into(),
+            "new quota-backed runner home is not a private runner-owned directory".into(),
         ));
     }
+    if std::fs::read_dir(destination)
+        .map_err(|error| DockerError::Command(error.to_string()))?
+        .next()
+        .is_some()
+    {
+        return Err(DockerError::Command(
+            "refusing to seed a non-empty quota-backed runner home".into(),
+        ));
+    }
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seed_container = format!("gitrun-home-seed-{}-{nonce:x}", std::process::id());
+    run_checked_on(
+        host,
+        &[
+            "create",
+            "--name",
+            &seed_container,
+            "--entrypoint",
+            "/bin/true",
+            image_id,
+        ],
+    )?;
+
+    let destination_text = destination
+        .to_str()
+        .ok_or_else(|| DockerError::Command("runner-home path is not valid UTF-8".into()))?;
+    let source = format!("{seed_container}:/home/runner/actions-runner/.");
+    let copy_result = run_checked_on(host, &["cp", "-a", &source, destination_text]);
+    let remove_result = run_checked_on(host, &["rm", &seed_container]);
+    if let Err(copy_error) = copy_result {
+        return match remove_result {
+            Ok(_) => Err(copy_error),
+            Err(cleanup_error) => Err(DockerError::Command(format!(
+                "seed runner home from image failed: {copy_error}; remove temporary seed container failed: {cleanup_error}"
+            ))),
+        };
+    }
+    remove_result?;
+
+    // docker cp must not be trusted to preserve the source runner UID/GID
+    // across daemon/filesystem combinations. The quota-backed home is a
+    // private directory created for UID 1000, so restore that ownership
+    // throughout the copied tree without following symlinks.
+    let ownership = std::process::Command::new("chown")
+        .args(["-R", "--no-dereference", "1000:1000", "--"])
+        .arg(destination)
+        .status()
+        .map_err(|error| DockerError::Command(format!("restore runner-home ownership: {error}")))?;
+    if !ownership.success() {
+        return Err(DockerError::Command(format!(
+            "restore runner-home ownership failed with status {ownership}"
+        )));
+    }
+    // chown may clear owner-write on files copied from a read-only seed image.
+    // Restore owner write access before validating or starting the runner.
+    restore_runner_home_owner_write(destination)?;
+
+    let canonical_root = destination.canonicalize().map_err(|error| {
+        DockerError::Command(format!("canonicalize seeded runner home: {error}"))
+    })?;
+    validate_seeded_runner_home(&canonical_root, &canonical_root)?;
+
+    for required in ["config.sh", "run.sh", "bin/Runner.Listener"] {
+        let entry = canonical_root.join(required);
+        let metadata = std::fs::symlink_metadata(&entry).map_err(|error| {
+            DockerError::Command(format!(
+                "runner image is missing required runner-home entry {required}: {error}"
+            ))
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(DockerError::Command(format!(
+                "runner image has an invalid required runner-home entry: {required}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
+    // Do this before network/volume preparation so an unsupported backend
+    // cannot leave partially-created Docker resources behind.
+    ensure_runner_home_backend_supported(spec.home_backend)?;
+
+    // Runner workloads are Linux-only and require the local host API socket.
+    // Reject unsupported platforms/backends before creating networks or volumes.
+    validate_runner_platform(host, spec.is_windows)?;
 
     match (
         spec.prewarm_workload_id,
@@ -2346,6 +2701,77 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         ensure_label(spec.labels, "gitrun-ci")
     };
 
+    let mut runner_home_path: Option<PathBuf> = None;
+    let mut runner_image_reference = spec.image.to_owned();
+    if !spec.is_windows
+        && matches!(
+            spec.home_backend,
+            RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs
+        )
+    {
+        if !matches!(host, DockerHost::Local) {
+            return Err(DockerError::Command(
+                "XFS/Btrfs quotas require the Docker daemon and quota filesystem on the same local host"
+                    .into(),
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let backend = match spec.home_backend {
+                RunnerHomeBackend::Xfs => crate::runner_home_storage::Backend::Xfs,
+                RunnerHomeBackend::Btrfs => crate::runner_home_storage::Backend::Btrfs,
+                _ => unreachable!("quota provisioning is guarded by the backend match"),
+            };
+            let home = crate::runner_home_storage::provision(
+                backend,
+                Path::new("/var/lib/gitrun/runner-homes"),
+                spec.name,
+                spec.runner_home_size,
+            )
+            .map_err(DockerError::Command)?;
+            let seed_result = (|| {
+                // Resolve local images first. GTUU may pass an immutable
+                // image ID, and setup builds gitrun-runner:latest locally; neither
+                // is a pullable registry reference. Pull only a missing mutable
+                // reference, then pin the exact ID for both seeding and creation.
+                let immutable_image = match image_id(spec.image) {
+                    Ok(id) => id,
+                    Err(local_error)
+                        if !is_immutable_image_id(spec.image)
+                            && spec.image != "gitrun-runner:latest" =>
+                    {
+                        pull_image(spec.image).map_err(|pull_error| {
+                            DockerError::Command(format!(
+                                "image {:?} is not available locally ({local_error}); pull failed: {pull_error}",
+                                spec.image
+                            ))
+                        })?;
+                        image_id(spec.image)?
+                    }
+                    Err(error) => return Err(error),
+                };
+                seed_quota_runner_home(host, &immutable_image, &home)?;
+                Ok::<String, DockerError>(immutable_image)
+            })();
+            match seed_result {
+                Ok(immutable_image) => runner_image_reference = immutable_image,
+                Err(error) => {
+                    let rollback = crate::runner_home_storage::cleanup(backend, &home);
+                    return Err(match rollback {
+                        Ok(()) => error,
+                        Err(cleanup_error) => DockerError::Command(format!(
+                            "prepare quota-backed runner home: {error}; rollback failed: {cleanup_error}"
+                        )),
+                    });
+                }
+            }
+            runner_home_path = Some(home);
+        }
+        #[cfg(not(target_os = "linux"))]
+        return Err(DockerError::Command(
+            "XFS/Btrfs runner-home quotas require Linux".into(),
+        ));
+    }
     let mut args: Vec<String> = vec!["run".into(), "-d".into(), "--name".into(), spec.name.into()];
     args.extend(["--network".into(), spec.network.into()]);
     args.extend([
@@ -2354,7 +2780,21 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         "--label".into(),
         format!("gitrun.repo={}", spec.repo),
         "--label".into(),
+        format!("gitrun.runner_labels={labels}"),
+        "--label".into(),
         "gitrun.managed=true".into(),
+        "--label".into(),
+        format!("gitrun.ephemeral={}", spec.ephemeral),
+        "--label".into(),
+        format!(
+            "gitrun.runner_home_backend={}",
+            match spec.home_backend {
+                RunnerHomeBackend::Tmpfs => "tmpfs",
+                RunnerHomeBackend::Xfs => "xfs",
+                RunnerHomeBackend::Btrfs => "btrfs",
+                RunnerHomeBackend::Volume => "volume",
+            }
+        ),
         "--label".into(),
         format!("gitrun.permanent={}", spec.permanent),
         "--label".into(),
@@ -2365,13 +2805,10 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
         spec.cpus.into(),
         "--memory".into(),
         spec.memory.into(),
-        "--restart".into(),
-        if spec.ephemeral {
-            "no".into()
-        } else {
-            "unless-stopped".into()
-        },
     ]);
+    // Runner home contains workload-writable registration scripts and state.
+    // Never let Docker replay PID 1 with the original bootstrap credential.
+    append_runner_restart_policy(&mut args);
 
     if let Some(job_name) = spec.workflow_job_name {
         args.extend(["--label".into(), format!("gitrun.workflow_job={job_name}")]);
@@ -2426,29 +2863,26 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
             RunnerHomeBackend::Tmpfs => {
                 args.extend([
                     "--tmpfs".into(),
+                    runner_home_tmpfs_mount_argument(spec.runner_home_size),
+                ]);
+            }
+            RunnerHomeBackend::Xfs | RunnerHomeBackend::Btrfs => {
+                let path = runner_home_path
+                    .as_ref()
+                    .expect("quota storage provisioned above");
+                args.extend([
+                    "--mount".into(),
                     format!(
-                        "/home/runner/actions-runner:rw,nosuid,nodev,size={}",
-                        spec.runner_home_size
+                        "type=bind,source={},target=/home/runner/actions-runner",
+                        path.display()
                     ),
                 ]);
             }
             RunnerHomeBackend::Volume => {
-                // Docker creates this named volume automatically on `run`
-                // if it doesn't exist yet — no separate `volume create`
-                // step needed. One volume per runner container, named
-                // after it, so cleanup in `remove_container_on` can find
-                // it deterministically. `size=` isn't meaningful for a
-                // disk-backed local-driver volume the way it is for
-                // tmpfs, so `runner_home_size` is intentionally not
-                // applied here — disk space is bounded by the host
-                // filesystem, not this setting.
-                args.extend([
-                    "--mount".into(),
-                    format!(
-                        "type=volume,source={},target=/home/runner/actions-runner",
-                        home_volume_name(spec.name)
-                    ),
-                ]);
+                return Err(DockerError::Command(
+                    "unbounded Docker named-volume runner homes are disabled; choose tmpfs, xfs or btrfs"
+                        .into(),
+                ));
             }
         }
         args.extend([
@@ -2513,6 +2947,7 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
             // This does not claim the rest of Docker hardening is enabled.
             args.extend(gsr_supervisor_capability_args());
         }
+        append_runner_home_capability_args(&mut args, spec.home_backend);
     }
 
     if !spec.is_windows {
@@ -2564,24 +2999,112 @@ pub fn create_runner_on(host: &DockerHost, spec: &RunnerSpec) -> Result<()> {
 
     // Docker requires the image to be the final option boundary; arguments
     // after it become the container command, not Docker environment flags.
-    args.push(spec.image.to_owned());
+    args.push(runner_image_reference);
     // Docker accepts "-e NAME" and reads NAME from the CLI process
     // environment. Keep registration tokens and Vault plaintext out of argv;
     // only variable names are visible in the process listing.
     append_env_passthrough_args(&mut args, spec.secret_env, &mut forwarded_env);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    match run_checked_on_with_env(host, &arg_refs, &forwarded_env) {
-        Ok(_) => {}
+    let docker_result = match run_checked_on_with_env(host, &arg_refs, &forwarded_env) {
+        Ok(_) => Ok(()),
         Err(DockerError::Command(detail)) if missing_network_error(&detail, spec.network) => {
-            // The bridge may be removed between the initial validation and
-            // Docker's container create. Recreate/validate it once, then retry
-            // only this request; repeated failure is returned to reconciliation.
-            ensure_runner_network(host, spec.network, !spec.is_windows)?;
-            run_checked_on_with_env(host, &arg_refs, &forwarded_env)?;
+            match ensure_runner_network(host, spec.network, !spec.is_windows) {
+                Ok(()) => run_checked_on_with_env(host, &arg_refs, &forwarded_env).map(|_| ()),
+                Err(error) => Err(error),
+            }
         }
-        Err(error) => return Err(error),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = docker_result {
+        if let Some(path) = runner_home_path.as_ref() {
+            match runner_container_is_absent(host, spec.name) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(DockerError::Command(format!(
+                        "{error}; a container with the requested runner name exists, so its quota-backed home was retained for reconciliation"
+                    )));
+                }
+                Err(absence_error) => {
+                    return Err(DockerError::Command(format!(
+                        "{error}; could not prove the runner container is absent ({absence_error}); runner-home storage was retained"
+                    )));
+                }
+            }
+            let backend = match spec.home_backend {
+                RunnerHomeBackend::Xfs => crate::runner_home_storage::Backend::Xfs,
+                RunnerHomeBackend::Btrfs => crate::runner_home_storage::Backend::Btrfs,
+                _ => unreachable!("runner-home path exists only for quota backends"),
+            };
+            if let Err(cleanup_error) = crate::runner_home_storage::cleanup(backend, path) {
+                return Err(DockerError::Command(format!(
+                    "{error}; runner-home rollback failed: {cleanup_error}"
+                )));
+            }
+        }
+        return Err(error);
     }
     Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
+fn add_mounted_runner_home_names(
+    root: &Path,
+    mount_sources: &str,
+    live_names: &mut HashSet<String>,
+) {
+    for source in mount_sources
+        .lines()
+        .map(str::trim)
+        .filter(|source| !source.is_empty())
+    {
+        let path = Path::new(source);
+        if path.parent() == Some(root) {
+            if let Some(home_name) = path.file_name().and_then(|value| value.to_str()) {
+                live_names.insert(home_name.to_owned());
+            }
+        }
+    }
+}
+
+/// Remove quota-backed runner-home directories whose managed containers no longer exist.
+/// This runs once at scheduler startup, before reconciliation can create new runners.
+#[cfg(not(any(kani, verus)))]
+pub fn cleanup_orphaned_runner_homes_on(host: &DockerHost) -> Result<usize> {
+    if !matches!(host, DockerHost::Local) {
+        return Ok(0);
+    }
+    const RUNNER_HOME_ROOT: &str = "/var/lib/gitrun/runner-homes";
+    // Inventory all containers, not only those still carrying the runner
+    // label. A label change or partial backend-aware inventory must never make
+    // a live bind-mounted runner home look orphaned.
+    let names = run_checked_on(host, &["ps", "-a", "--format", "{{.Names}}"])?;
+    let mut live_names: HashSet<String> = names
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+
+    // GTUU may rename a replacement container after provisioning its quota
+    // home. The home directory keeps the original name, so container names
+    // alone are not a stable storage identity. Preserve every managed home
+    // referenced by a live container's actual bind mounts.
+    let ids = run_checked_on(host, &["ps", "-a", "--format", "{{.ID}}"])?;
+    let root = Path::new(RUNNER_HOME_ROOT);
+    for id in ids.lines().map(str::trim).filter(|id| !id.is_empty()) {
+        let sources = run_checked_on(
+            host,
+            &[
+                "inspect",
+                "--format",
+                "{{range .Mounts}}{{println .Source}}{{end}}",
+                id,
+            ],
+        )?;
+        add_mounted_runner_home_names(root, &sources, &mut live_names);
+    }
+
+    crate::runner_home_storage::cleanup_orphans(root, &live_names).map_err(DockerError::Command)
 }
 
 /// Verifies that a Docker daemon is reachable and reports a minimal
@@ -2608,6 +3131,11 @@ pub fn verify_docker_endpoint_health(host: &DockerHost) -> Result<String> {
 #[cfg(not(any(kani, verus)))]
 pub fn container_status(name: &str) -> Result<Option<String>> {
     container_status_string(&DockerHost::Local, name)
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn container_status_on(host: &DockerHost, name: &str) -> Result<Option<String>> {
+    container_status_string(host, name)
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -3132,6 +3660,41 @@ pub fn exec_container_as_runner(container: &str, args: &[&str]) -> Result<Output
     exec_container_as(container, Some("runner"), args)
 }
 
+/// Executes a GitDockRun command through the root-owned GSR agent.
+#[cfg(not(any(kani, verus)))]
+fn supervisor_protocol_label_supported(value: &str) -> bool {
+    value.trim() == "1"
+}
+
+#[cfg(not(any(kani, verus)))]
+fn require_supervisor_protocol(container: &str) -> Result<()> {
+    let image_id = container_image_on(&DockerHost::Local, container)?;
+    let label = run_checked_on(
+        &DockerHost::Local,
+        &[
+            "image",
+            "inspect",
+            "--format",
+            "{{ index .Config.Labels \"org.gitrun.gsr-supervisor-protocol\" }}",
+            &image_id,
+        ],
+    )?;
+    if !supervisor_protocol_label_supported(&label) {
+        return Err(DockerError::Command(format!(
+            "container {container} uses an image without GitRun GSR one-shot supervisor protocol v1; update/recreate the Logic Container before using GitDockRun Execute"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn exec_container_supervised_as_runner(container: &str, args: &[&str]) -> Result<Output> {
+    require_supervisor_protocol(container)?;
+    let mut supervised = vec!["/usr/local/bin/gitrun-gsr-agent", "--supervise-exec", "--"];
+    supervised.extend_from_slice(args);
+    exec_container_as(container, Some("0:0"), &supervised)
+}
+
 #[cfg(not(any(kani, verus)))]
 fn exec_container_as(container: &str, user: Option<&str>, args: &[&str]) -> Result<Output> {
     // Reuse the bounded-output/timeout runner instead of Command::output(),
@@ -3316,6 +3879,22 @@ where
     exec_container_stream_as(container, Some("runner"), args, on_output)
 }
 
+/// Streaming counterpart of exec_container_supervised_as_runner.
+#[cfg(not(any(kani, verus)))]
+pub fn exec_container_stream_supervised_as_runner<F>(
+    container: &str,
+    args: &[&str],
+    on_output: F,
+) -> Result<i32>
+where
+    F: FnMut(bool, &[u8]),
+{
+    require_supervisor_protocol(container)?;
+    let mut supervised = vec!["/usr/local/bin/gitrun-gsr-agent", "--supervise-exec", "--"];
+    supervised.extend_from_slice(args);
+    exec_container_stream_as(container, Some("0:0"), &supervised, on_output)
+}
+
 #[cfg(not(any(kani, verus)))]
 fn exec_container_stream_as<F>(
     container: &str,
@@ -3465,6 +4044,15 @@ fn gsr_supervisor_capability_args() -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(any(kani, verus)))]
+fn append_runner_home_capability_args(args: &mut Vec<String>, backend: RunnerHomeBackend) {
+    if backend == RunnerHomeBackend::Btrfs {
+        // Defense in depth only. This capability drop is not a substitute
+        // for ioctl filtering; Btrfs runner homes are rejected before launch.
+        args.extend(["--cap-drop".into(), "SYS_ADMIN".into()]);
+    }
+}
+
 /// Appends `extra` to a comma-separated label list if not already present.
 #[cfg(not(any(kani, verus)))]
 fn ensure_label(labels: &str, extra: &str) -> String {
@@ -3478,6 +4066,149 @@ fn ensure_label(labels: &str, extra: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_runner_home_tmpfs_mount_is_executable_and_bounded() {
+        let config = gitrun_core::Config::default();
+        assert_eq!(config.runner_home_backend, "tmpfs");
+        assert_eq!(
+            runner_home_tmpfs_mount_argument(&config.runner_home_size),
+            "/home/runner/actions-runner:rw,nosuid,nodev,exec,size=8g"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn quota_seed_restores_owner_write_without_following_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-quota-home-mode-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file = nested.join("config.sh");
+        std::fs::write(&file, b"runner config").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let outside = root.with_extension("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o444)).unwrap();
+        symlink(&outside, root.join("outside-link")).unwrap();
+
+        restore_runner_home_owner_write(&root).unwrap();
+        assert_ne!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o200,
+            0
+        );
+        assert_eq!(
+            std::fs::metadata(&nested).unwrap().permissions().mode() & 0o700,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&outside).unwrap().permissions().mode() & 0o200,
+            0,
+            "chmod -R must not follow symlinks out of the runner home"
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_file(outside);
+    }
+
+    #[test]
+    fn runner_entrypoint_restores_seed_write_permissions_before_chown() {
+        let script = include_str!("../../../docker/runner/entrypoint.sh");
+        let copy = script
+            .find("cp -a /opt/gitrun/runner-home-seed/. .")
+            .expect("seed copy");
+        let chmod = script.find("chmod -R u+rwX .").expect("owner chmod");
+        let chown = script
+            .find("chown -R runner:runner .")
+            .expect("runner chown");
+        assert!(copy < chmod && chmod < chown);
+    }
+
+    #[test]
+    fn orphan_cleanup_inventory_is_not_limited_to_runner_labels() {
+        let source = include_str!("docker.rs");
+        let cleanup = source
+            .split("pub fn cleanup_orphaned_runner_homes_on")
+            .nth(1)
+            .expect("orphan cleanup function");
+        assert!(!cleanup.contains("label=gitrun.runner=true"));
+        assert!(cleanup.contains("{{.Names}}"));
+        assert!(cleanup.contains("{{.ID}}"));
+    }
+
+    #[test]
+    fn renamed_runner_keeps_its_original_quota_home_live() {
+        let root = Path::new("/var/lib/gitrun/runner-homes");
+        let mut live_names = HashSet::from(["old".to_owned()]);
+        add_mounted_runner_home_names(
+            root,
+            "/var/lib/gitrun/runner-homes/old-gtuu-123\n/var/lib/gitrun/runner-homes/nested/home\n/var/lib/gitrun/runner-homes-backup/other\n",
+            &mut live_names,
+        );
+
+        assert!(live_names.contains("old"));
+        assert!(live_names.contains("old-gtuu-123"));
+        assert!(!live_names.contains("home"));
+        assert!(!live_names.contains("other"));
+    }
+
+    #[test]
+    fn immutable_image_ids_are_never_treated_as_pullable_references() {
+        assert!(is_immutable_image_id(&format!("sha256:{}", "a".repeat(64))));
+        assert!(is_immutable_image_id(&"b".repeat(64)));
+        assert!(!is_immutable_image_id("gitrun-runner:latest"));
+        assert!(!is_immutable_image_id("ghcr.io/example/runner:latest"));
+    }
+
+    #[test]
+    fn supervisor_protocol_requires_the_exact_supported_image_label() {
+        assert!(supervisor_protocol_label_supported("1\n"));
+        assert!(!supervisor_protocol_label_supported(""));
+        assert!(!supervisor_protocol_label_supported("2"));
+        assert!(!supervisor_protocol_label_supported("1-extra"));
+    }
+
+    #[test]
+    fn quota_backends_fail_closed_until_runtime_confinement_exists() {
+        assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Tmpfs).is_ok());
+        let xfs_error = ensure_runner_home_backend_supported(RunnerHomeBackend::Xfs).expect_err(
+            "XFS must remain disabled without entrypoint-independent ioctl confinement",
+        );
+        assert!(xfs_error
+            .to_string()
+            .contains("independently of the image entrypoint"));
+        let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Btrfs)
+            .expect_err("Btrfs qgroup cannot be trusted without subvolume ioctl confinement");
+        assert!(error
+            .to_string()
+            .contains("seccomp rule blocking Btrfs subvolume-create ioctls"));
+
+        let mut args = Vec::new();
+        append_runner_home_capability_args(&mut args, RunnerHomeBackend::Btrfs);
+        assert_eq!(args, ["--cap-drop", "SYS_ADMIN"]);
+
+        let mut tmpfs_args = Vec::new();
+        append_runner_home_capability_args(&mut tmpfs_args, RunnerHomeBackend::Tmpfs);
+        assert!(tmpfs_args.is_empty());
+    }
+
+    #[test]
+    fn runner_restart_policy_is_always_disabled_for_persistent_and_ephemeral_runners() {
+        // Assert the exact arguments consumed by create_runner_on.
+        let mut args = Vec::new();
+        append_runner_restart_policy(&mut args);
+        assert_eq!(args, ["--restart", "no"]);
+    }
 
     #[test]
     fn workload_family_runner_must_have_one_exclusive_matching_label() {
@@ -3771,6 +4502,112 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a Docker fixture started by scripts/ci/ci-workflow.py"]
+    fn supervised_docker_execute_wrappers_enforce_descendant_policy() {
+        let container = std::env::var("GITRUN_DOCKER_EXEC_E2E_CONTAINER")
+            .expect("CI must provide the Docker E2E container name");
+        let seccomp_probe = [
+            "/usr/bin/python3",
+            "-c",
+            concat!(
+                "import ctypes, errno, sys\n",
+                "libc = ctypes.CDLL(None, use_errno=True)\n",
+                "ctypes.set_errno(0); p = libc.prctl(22, 2, 0, 0, 0); pe = ctypes.get_errno()\n",
+                "ctypes.set_errno(0); s = libc.syscall(317, 1, 0, 0); se = ctypes.get_errno()\n",
+                "sys.exit(0 if (p, pe, s, se) == (-1, errno.EPERM, -1, errno.EPERM) else 1)\n",
+            ),
+        ];
+        let seccomp_output = exec_container_supervised_as_runner(&container, &seccomp_probe)
+            .expect("non-streaming seccomp installation probe must run");
+        assert!(
+            seccomp_output.status.success(),
+            "non-streaming Execute allowed seccomp filter installation: {}",
+            String::from_utf8_lossy(&seccomp_output.stderr)
+        );
+        let mut seccomp_stream = Vec::new();
+        let seccomp_stream_status = exec_container_stream_supervised_as_runner(
+            &container,
+            &seccomp_probe,
+            |is_stderr, bytes| {
+                if is_stderr {
+                    seccomp_stream.extend_from_slice(bytes);
+                }
+            },
+        )
+        .expect("streaming seccomp installation probe must run");
+        assert_eq!(
+            seccomp_stream_status,
+            0,
+            "streaming Execute allowed seccomp filter installation: {}",
+            String::from_utf8_lossy(&seccomp_stream)
+        );
+
+        let allowed = ["/bin/echo", "gitrun-docker-supervised-ok"];
+        let output = exec_container_supervised_as_runner(&container, &allowed)
+            .expect("non-streaming supervised Docker Execute must start");
+        assert!(
+            output.status.success(),
+            "non-streaming supervised Execute failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("gitrun-docker-supervised-ok"));
+
+        let mut streamed = Vec::new();
+        let stream_status =
+            exec_container_stream_supervised_as_runner(&container, &allowed, |is_stderr, bytes| {
+                if !is_stderr {
+                    streamed.extend_from_slice(bytes);
+                }
+            })
+            .expect("streaming supervised Docker Execute must start");
+        assert_eq!(stream_status, 0, "streaming allowed command must succeed");
+        assert!(String::from_utf8_lossy(&streamed).contains("gitrun-docker-supervised-ok"));
+
+        let blocked = [
+            "/bin/sh",
+            "-c",
+            "child=/tmp/gitrun-; child=${child}blocked-child; \"$child\"",
+        ];
+        let blocked_output = exec_container_supervised_as_runner(&container, &blocked)
+            .expect("non-streaming blocked Docker Execute must return an exit status");
+        assert!(
+            !blocked_output.status.success(),
+            "non-streaming Execute allowed a blacklisted descendant"
+        );
+        let marker_check = exec_container_as_runner(
+            &container,
+            &["/usr/bin/test", "!", "-e", "/tmp/gitrun-blocked-child-ran"],
+        )
+        .expect("marker check must execute");
+        assert!(
+            marker_check.status.success(),
+            "blacklisted descendant ran during non-streaming Execute"
+        );
+
+        let mut blocked_stream = Vec::new();
+        let blocked_stream_status =
+            exec_container_stream_supervised_as_runner(&container, &blocked, |is_stderr, bytes| {
+                if is_stderr {
+                    blocked_stream.extend_from_slice(bytes);
+                }
+            })
+            .expect("streaming blocked Docker Execute must return an exit status");
+        assert_ne!(
+            blocked_stream_status, 0,
+            "streaming Execute allowed a blacklisted descendant"
+        );
+        let marker_check = exec_container_as_runner(
+            &container,
+            &["/usr/bin/test", "!", "-e", "/tmp/gitrun-blocked-child-ran"],
+        )
+        .expect("streaming marker check must execute");
+        assert!(
+            marker_check.status.success(),
+            "blacklisted descendant ran during streaming Execute"
+        );
+    }
+
+    #[test]
     fn workflow_exec_user_is_explicitly_unprivileged() {
         assert_eq!(exec_user_arguments(Some("runner")), ["--user", "runner"]);
         assert!(exec_user_arguments(None).is_empty());
@@ -3823,30 +4660,30 @@ mod tests {
     }
 
     #[test]
-    fn remote_linux_runners_fail_closed_without_api_socket_forwarding() {
-        assert!(!remote_linux_runner_api_unsupported(
-            &DockerHost::Local,
-            false
-        ));
-        assert!(remote_linux_runner_api_unsupported(
+    fn runner_platform_validation_rejects_windows_and_all_remote_docker_hosts() {
+        assert!(validate_runner_platform(&DockerHost::Local, false).is_ok());
+        assert!(validate_runner_platform(
             &DockerHost::Remote("tcp://192.168.56.10:2376".into()),
             false
-        ));
-        assert!(remote_linux_runner_api_unsupported(
+        )
+        .is_err());
+        assert!(validate_runner_platform(
             &DockerHost::RemoteTls {
                 endpoint: "tcp://192.168.56.10:2376".into(),
                 cert_dir: "/etc/gitrun/vm-certs".into(),
             },
             false
-        ));
-        // Windows runners do not consume the Linux Unix-socket mount.
-        assert!(!remote_linux_runner_api_unsupported(
+        )
+        .is_err());
+        assert!(validate_runner_platform(&DockerHost::Local, true).is_err());
+        assert!(validate_runner_platform(
             &DockerHost::RemoteTls {
                 endpoint: "tcp://192.168.56.10:2376".into(),
                 cert_dir: "/etc/gitrun/vm-certs".into(),
             },
             true
-        ));
+        )
+        .is_err());
     }
 
     #[test]
@@ -3865,6 +4702,19 @@ mod tests {
         // is at most 36 ASCII characters, so the prefix must fit in 28.
         assert!(runner_name_prefix(&maximum_repo).len() + 36 <= 64);
         assert!(format!("{}{}", runner_name_prefix(&maximum_repo), "a".repeat(36)).len() <= 64);
+    }
+
+    #[test]
+    fn disk_backed_runner_home_is_rejected_without_quota_support() {
+        assert!(ensure_runner_home_backend_supported(RunnerHomeBackend::Tmpfs).is_ok());
+        let error = ensure_runner_home_backend_supported(RunnerHomeBackend::Volume)
+            .expect_err("unbounded disk-backed home must fail closed");
+        assert!(
+            error
+                .to_string()
+                .contains("do not enforce GITRUN_RUNNER_HOME_SIZE"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3920,6 +4770,14 @@ mod tests {
             "GIT_CONFIG_COUNT",
             "GIT_CONFIG_KEY_0",
             "GIT_SSH_COMMAND",
+            "DOCKER_HOST",
+            "DOCKER_CONTEXT",
+            "DOCKER_TLS",
+            "DOCKER_TLS_VERIFY",
+            "DOCKER_CERT_PATH",
+            "DOCKER_API_VERSION",
+            "DOCKER_DEFAULT_PLATFORM",
+            "BUILDKIT_HOST",
             "PYTHONPATH",
             "PYTHONHOME",
             "NODE_OPTIONS",
@@ -3944,6 +4802,72 @@ mod tests {
         }
         assert!(validate_secret_env(&[("DEPLOY_KEY".into(), "secret".into())]).is_ok());
         assert!(validate_secret_env(&[("DEPLOY_KEY".into(), "bad\0value".into())]).is_err());
+    }
+
+    #[test]
+    fn trusted_docker_endpoint_overrides_untrusted_process_environment() {
+        let mut command = Command::new("/usr/bin/docker");
+        command
+            .env("DOCKER_HOST", "tcp://attacker.invalid:2375")
+            .env("DOCKER_CONTEXT", "attacker-context")
+            .env("DOCKER_TLS", "0")
+            .env("DOCKER_TLS_VERIFY", "0")
+            .env("DOCKER_CERT_PATH", "/tmp/attacker-certs");
+
+        apply_docker_host_environment(&mut command, &DockerHost::Local);
+        let env: HashMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            env.get("DOCKER_HOST").and_then(Option::as_deref),
+            Some("unix:///var/run/docker.sock")
+        );
+        for name in [
+            "DOCKER_CONTEXT",
+            "DOCKER_TLS",
+            "DOCKER_TLS_VERIFY",
+            "DOCKER_CERT_PATH",
+        ] {
+            assert_eq!(env.get(name), Some(&None), "{name} must be removed");
+        }
+
+        let mut remote_tls = Command::new("/usr/bin/docker");
+        remote_tls.env("DOCKER_HOST", "tcp://attacker.invalid:2375");
+        apply_docker_host_environment(
+            &mut remote_tls,
+            &DockerHost::RemoteTls {
+                endpoint: "tcp://trusted.example:2376".into(),
+                cert_dir: "/etc/gitrun/docker-certs".into(),
+            },
+        );
+        let env: HashMap<_, _> = remote_tls
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env.get("DOCKER_HOST").and_then(Option::as_deref),
+            Some("tcp://trusted.example:2376")
+        );
+        assert_eq!(
+            env.get("DOCKER_TLS_VERIFY").and_then(Option::as_deref),
+            Some("1")
+        );
+        assert_eq!(
+            env.get("DOCKER_CERT_PATH").and_then(Option::as_deref),
+            Some("/etc/gitrun/docker-certs")
+        );
     }
 
     #[test]

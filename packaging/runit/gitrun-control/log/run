@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+log_dir=/var/log/gitrun/gitrun-control
+mkdir -p "$log_dir"
+exec svlogd -tt "$log_dir"

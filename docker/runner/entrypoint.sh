@@ -1,7 +1,32 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# Privileged bootstrap must never resolve utilities through the runner's
+# inherited toolchain-first PATH. The toolchain path is restored only after
+# all root-owned validation and setup operations have completed.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 cd /home/runner/actions-runner
+
+# A tmpfs mount hides the runner installation baked into the image. Restore
+# its immutable seed before registration; quota-backed homes are seeded by the
+# host and already contain config.sh/bin, so they are left untouched.
+if [[ ! -x ./config.sh || ! -d ./bin ]]; then
+  if [[ -n "$(find . -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    echo "gitrun-runner: runner home is partially populated; refusing to overlay the image seed" >&2
+    exit 1
+  fi
+  if [[ ! -d /opt/gitrun/runner-home-seed || ! -x /opt/gitrun/runner-home-seed/config.sh ]]; then
+    echo "gitrun-runner: immutable runner-home seed is missing or incomplete" >&2
+    exit 1
+  fi
+  cp -a /opt/gitrun/runner-home-seed/. .
+  # The seed may be root-owned and read-only; restore owner write before
+  # dropping privileges because the runner container lacks CAP_FOWNER.
+  chmod -R u+rwX .
+  chown -R runner:runner .
+fi
 
 # This volume is mounted separately from the read-only rootfs and from the
 # runner-owned home/cache volumes. Only root may inspect or change lifecycle
@@ -225,6 +250,11 @@ unset GITRUN_GSR_COMMAND_BLACKLIST
 unset GITRUN_GSR_COMMAND_WHITELIST_ENABLED
 unset GITRUN_GSR_COMMAND_WHITELIST
 unset GITRUN_GSR_VIOLATION_ACTION
+
+# Restore the workflow toolchain path only after privileged bootstrap.
+# Both official Workbench Dockerfiles keep this tree root-owned and non-writable.
+PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 # GSR supervisor is intentionally the final PID 1 process. It keeps the
 # CAP_SYS_PTRACE retained by the container solely for the supervisor and

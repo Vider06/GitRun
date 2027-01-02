@@ -2,20 +2,35 @@
 set -eu
 
 while IFS='=' read -r key value; do
-    case "$key" in
-        GITHUB_TOKEN|GITRUN_*) export "$key=$value" ;;
-    esac
-done < /etc/gitrun/gitrun.env
+  case "$key" in
+  GITHUB_TOKEN | GITRUN_*) export "$key=$value" ;;
+  esac
+done </etc/gitrun/gitrun.env
 
-if [ -x /usr/bin/gitrun ]; then
+# Setup replaces "auto" with the caller-validated canonical binary path.
+GITRUN_SERVICE_BINARY=auto
+case "$GITRUN_SERVICE_BINARY" in
+/usr/bin/gitrun | /usr/local/bin/gitrun)
+  executable=$GITRUN_SERVICE_BINARY
+  ;;
+auto)
+  if [ -x /usr/bin/gitrun ]; then
     executable=/usr/bin/gitrun
-elif [ -x /usr/local/bin/gitrun ]; then
+  elif [ -x /usr/local/bin/gitrun ]; then
     executable=/usr/local/bin/gitrun
-else
+  else
     echo "gitrun service: canonical GitRun executable was not found" >&2
     exit 127
-fi
+  fi
+  ;;
+*)
+  echo "gitrun service: unsupported canonical GitRun executable" >&2
+  exit 126
+  ;;
+esac
 
 # Recovery is a separate diagnostic/startup application, not a drop-in CLI.
 # OpenRC and runit service commands must be dispatched to the canonical CLI.
+# VM disk provisioning runs as root and needs a deterministic service HOME.
+export HOME=/root
 exec "$executable" "$@"

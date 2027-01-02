@@ -6,8 +6,8 @@ set -eu
 # historical systemd units and commonly wins PATH lookup. Keep that entrypoint
 # pointed at the package-owned binary, but preserve the pre-existing file/link.
 case "${1:-}" in
-  configure) ;;
-  *) exit 0 ;;
+configure) ;;
+*) exit 0 ;;
 esac
 
 canonical=/usr/bin/gitrun

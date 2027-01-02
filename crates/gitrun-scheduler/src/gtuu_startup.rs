@@ -39,21 +39,19 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
 
     let repository = std::env::var("GITRUN_REPOSITORY").unwrap_or_else(|_| "Vider06/GitRun".into());
 
-    let manifest = match gitrun_updater::latest_manifest(&repository) {
-        Ok(manifest) => {
-            report.target_version = Some(manifest.version.clone());
-            Some(manifest)
+    let binary_manifest = match resolve_startup_update(&repository, &current_version) {
+        Ok(Some(resolved)) => {
+            report.target_version = Some(resolved.manifest.version.clone());
+            Some(resolved.manifest)
         }
+        Ok(None) => None,
         Err(error) => {
             report.gitrun_update_error = Some(error.to_string());
             None
         }
     };
 
-    let mut runner_image = config.runner_image.clone();
-    let mut runner_image_ready = true;
-
-    if let Some(manifest) = manifest.as_ref() {
+    if let Some(manifest) = binary_manifest.as_ref() {
         match update_gitrun_from_manifest(&config, manifest, &current_version) {
             Ok(updated) => {
                 report.gitrun_updated = updated;
@@ -63,22 +61,52 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
             }
             Err(error) => report.gitrun_update_error = Some(error.to_string()),
         }
+    }
 
-        if let Some(image) = &manifest.runner_image {
-            if image.reference.contains('/') {
-                // Registry-qualified images retain signed-manifest and digest verification.
-                match gitrun_updater::update_runner_image(image) {
+    // Image reconciliation is independent from binary upgrade selection. The
+    // policy resolver deliberately considers the newest signed release even
+    // when select_releases correctly finds no newer binary to install.
+    let image_policy = gitrun_updater::state::read_settings().map_err(|error| {
+        std::io::Error::other(format!("unable to read shared updater policy: {error}"))
+    })?;
+    let target = target_triple_for_gitrun()?;
+    let image_update = match gitrun_updater::resolve_policy_runner_image_for_target(
+        &repository,
+        &current_version,
+        update_policy_from_choice(image_policy.policy),
+        &target,
+    ) {
+        Ok(Some(image)) => Some(image),
+        Ok(None) => binary_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.runner_image.clone()),
+        Err(error) => {
+            report.runner_image_error = Some(error.to_string());
+            None
+        }
+    };
+
+    let mut runner_image = config.runner_image.clone();
+    let mut runner_image_ready = true;
+
+    if let Some(image) = image_update.as_ref() {
+        if image.reference.contains('/') {
+            // Registry-qualified images retain signed-manifest and digest verification.
+            match digest_qualified_runner_image(image) {
+                Ok(pinned_image) => match gitrun_updater::update_runner_image(&pinned_image) {
                     Ok(()) => match configured_config_file() {
-                        Some(path) => match gitrun_updater::pin_runner_image(path, image) {
-                            Ok(()) => runner_image = image.reference.clone(),
+                        Some(path) => match gitrun_updater::pin_runner_image(path, &pinned_image) {
+                            Ok(()) => runner_image = pinned_image.reference.clone(),
                             Err(error) => {
                                 report.runner_image_error = Some(error.to_string());
                                 runner_image_ready = false;
                             }
                         },
                         None => {
-                            report.runner_image_error =
-                                    Some("runner image updated but no GitRun config file is available to pin it".into());
+                            report.runner_image_error = Some(
+                                    "runner image updated but no GitRun config file is available to pin it"
+                                        .into(),
+                                );
                             runner_image_ready = false;
                         }
                     },
@@ -86,16 +114,20 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
                         report.runner_image_error = Some(error.to_string());
                         runner_image_ready = false;
                     }
+                },
+                Err(error) => {
+                    report.runner_image_error = Some(error.to_string());
+                    runner_image_ready = false;
                 }
-            } else {
-                // Local tags are built from the signed release's embedded Dockerfile,
-                // not pulled from Docker Hub as library/<name>.
-                match gitrun_setup::refresh_local_runner_image_if_stale(&image.reference) {
-                    Ok(_) => runner_image = image.reference.clone(),
-                    Err(error) => {
-                        report.runner_image_error = Some(error.to_string());
-                        runner_image_ready = false;
-                    }
+            }
+        } else {
+            // Local tags are built from the signed release's embedded Dockerfile,
+            // not pulled from Docker Hub as library/<name>.
+            match gitrun_setup::refresh_local_runner_image_if_stale(&image.reference) {
+                Ok(_) => runner_image = image.reference.clone(),
+                Err(error) => {
+                    report.runner_image_error = Some(error.to_string());
+                    runner_image_ready = false;
                 }
             }
         }
@@ -123,6 +155,15 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
             .docker
             .direct_socket_enabled
     };
+    let single_use_for_mounts_for_repo = |repo: &str| {
+        let docker = settings.effective_for_repository(repo).docker;
+        docker.allowed_mounts.enabled
+            && docker.allowed_mounts.rules.iter().any(|rule| rule.allow)
+            && docker
+                .logic_containers
+                .values()
+                .any(|container| container.mountable)
+    };
     let docker_socket_gid = if config
         .repositories
         .iter()
@@ -141,6 +182,8 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
 
     let gsr_policy_env = super::gsr_policy_env(&config);
     let gtuu_config = GtuuConfig {
+        state_dir: std::path::Path::new(&config.state_dir),
+        max_runners: config.max_runners,
         image: &runner_image,
         repositories: &config.repositories,
         runner_labels: &config.runner_labels,
@@ -168,6 +211,7 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
         docker_socket_hardening: config.gsr_docker_socket_hardening,
         gsr_policy_env: &gsr_policy_env,
         docker_socket_enabled_for_repo: &socket_enabled_for_repo,
+        single_use_for_mounts_for_repo: &single_use_for_mounts_for_repo,
     };
 
     match crate::gtuu::update_permanent_containers(&client, &gtuu_config) {
@@ -176,6 +220,125 @@ pub fn run_gtuu_startup_once() -> Result<GtuuStartupReport, Box<dyn std::error::
     }
 
     Ok(report)
+}
+
+fn update_policy_from_choice(
+    choice: gitrun_updater::state::UpdatePolicyChoice,
+) -> gitrun_updater::UpdatePolicy {
+    match choice {
+        gitrun_updater::state::UpdatePolicyChoice::SecurityOnly => {
+            gitrun_updater::UpdatePolicy::SecurityOnly
+        }
+        gitrun_updater::state::UpdatePolicyChoice::SecurityFull => {
+            gitrun_updater::UpdatePolicy::SecurityFull
+        }
+        gitrun_updater::state::UpdatePolicyChoice::SecurityFullPre => {
+            gitrun_updater::UpdatePolicy::SecurityFullPre
+        }
+    }
+}
+
+/// Resolve startup self-updates through the same persisted policy and signed
+/// release metadata path used by the CLI and management interfaces.
+fn resolve_startup_update(
+    repository: &str,
+    current_version: &str,
+) -> Result<Option<gitrun_updater::PolicyUpdate>, Box<dyn std::error::Error>> {
+    let settings = gitrun_updater::state::read_settings().map_err(|error| {
+        std::io::Error::other(format!("unable to read shared updater policy: {error}"))
+    })?;
+    let policy = update_policy_from_choice(settings.policy);
+    let target = target_triple_for_gitrun()?;
+    Ok(gitrun_updater::resolve_policy_update_for_target(
+        repository,
+        current_version,
+        policy,
+        &target,
+    )?)
+}
+
+/// Return the only registry reference that may be used after signed metadata
+/// has been accepted. Never reconcile using the mutable tag from the manifest.
+fn digest_qualified_runner_image(
+    image: &gitrun_updater::RunnerImage,
+) -> Result<gitrun_updater::RunnerImage, UpdateError> {
+    image.validate()?;
+    let mut pinned = image.clone();
+    if pinned.reference.rsplit_once('@').is_none() {
+        pinned.reference = format!("{}@{}", pinned.reference, pinned.digest);
+    }
+    pinned.validate()?;
+    Ok(pinned)
+}
+
+#[cfg(test)]
+mod startup_update_policy_tests {
+    use super::update_policy_from_choice;
+    use gitrun_updater::{state::UpdatePolicyChoice, ReleaseType, UpdatePolicy};
+
+    #[test]
+    fn startup_uses_the_persisted_release_policy() {
+        let security_only = update_policy_from_choice(UpdatePolicyChoice::SecurityOnly);
+        assert_eq!(security_only, UpdatePolicy::SecurityOnly);
+        assert!(security_only.accepts_release_type(ReleaseType::Security));
+        assert!(!security_only.accepts_release_type(ReleaseType::Full));
+        assert!(!security_only.accepts_release_type(ReleaseType::Pre));
+
+        let security_full = update_policy_from_choice(UpdatePolicyChoice::SecurityFull);
+        assert_eq!(security_full, UpdatePolicy::SecurityFull);
+        assert!(security_full.accepts_release_type(ReleaseType::Full));
+
+        let security_full_pre = update_policy_from_choice(UpdatePolicyChoice::SecurityFullPre);
+        assert_eq!(security_full_pre, UpdatePolicy::SecurityFullPre);
+        assert!(security_full_pre.accepts_release_type(ReleaseType::Pre));
+    }
+}
+
+#[cfg(test)]
+mod runner_image_pinning_tests {
+    use super::digest_qualified_runner_image;
+    use gitrun_updater::RunnerImage;
+
+    fn image(reference: &str) -> RunnerImage {
+        RunnerImage {
+            reference: reference.into(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+            minimum_version: "1.0.0".into(),
+        }
+    }
+
+    #[test]
+    fn registry_image_is_digest_qualified_before_reconciliation() {
+        let pinned = digest_qualified_runner_image(&image("ghcr.io/vider06/gitrun-runner:stable"))
+            .expect("valid signed image metadata");
+        assert_eq!(
+            pinned.reference,
+            format!(
+                "ghcr.io/vider06/gitrun-runner:stable@sha256:{}",
+                "a".repeat(64)
+            )
+        );
+    }
+
+    #[test]
+    fn matching_digest_qualified_reference_is_preserved() {
+        let reference = format!(
+            "ghcr.io/vider06/gitrun-runner:stable@sha256:{}",
+            "a".repeat(64)
+        );
+        let pinned = digest_qualified_runner_image(&image(&reference))
+            .expect("matching immutable reference");
+        assert_eq!(pinned.reference, reference);
+    }
+
+    #[test]
+    fn mismatched_digest_qualified_reference_is_rejected() {
+        let reference = format!(
+            "ghcr.io/vider06/gitrun-runner:stable@sha256:{}",
+            "b".repeat(64)
+        );
+        assert!(digest_qualified_runner_image(&image(&reference)).is_err());
+    }
 }
 
 fn update_gitrun_from_manifest(

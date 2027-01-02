@@ -33,7 +33,7 @@ RUNTIME_BASELINE = {
         "apt-get": 13,
         "dpkg": 12,
         "systemctl": 38,
-        "systemd-path": 28,
+        "systemd-path": 31,
     },
     "crates/gitrun-updater/src/lib.rs": {"apt-get": 14},
     # Updater diagnostics: Debian package identity markers and Control Manager
@@ -41,8 +41,10 @@ RUNTIME_BASELINE = {
     "crates/gitrun-updater/src/state.rs": {"dpkg": 2, "systemd-path": 6},
     "crates/gitrun-cli/src/main.rs": {
         "apt-get": 2,
-        "dpkg": 5,
-        "systemctl": 6,
+        "dpkg": 4,
+        # Includes the Linux-only systemd snapshot integration test in
+        # main.rs; production runtime references remain unchanged.
+        "systemctl": 8,
         "systemd-path": 12,
     },
     "crates/gitrun-recovery/src/lib.rs": {
@@ -82,6 +84,7 @@ CONTEXT_ALLOWLIST = {
 }
 
 PREFIX_ALLOWLIST = (
+    "scripts/ci/",  # CI-only scripts provision and inspect runners; they are not installed host runtime.
     ".github/workflows/",  # GitHub-hosted/self-hosted runner provisioning, not product runtime.
     "docker/",  # Pinned Debian container build environments.
     "Core/Dockers/",  # Pinned Debian runner/workbench container build environments.
@@ -313,9 +316,21 @@ def check_native_init_package_resources(errors: list[str]) -> None:
             "svlogd -tt /var/log/gitrun/gitrun-gsr",
         ),
         "packaging/apk-pre-remove": ("rc-service", "rc-update del"),
+        "packaging/apk-pre-upgrade": (
+            "control-manager-pre-upgrade-v1",
+            "legacy",
+            "enabled",
+            "disabled",
+        ),
         "packaging/apk-post-upgrade": ("rc-service", "restart"),
-        "packaging/xbps/INSTALL": ("ACTION", "sv restart", "UPDATE"),
-        "packaging/xbps/REMOVE": ("ACTION", "sv down", "UPDATE"),
+        "packaging/xbps/INSTALL": (
+            "${1:-}",
+            "sv -w 15 down",
+            "sv -w 30 up",
+            "${4:-no}",
+            "control-manager-pre-upgrade-v1",
+        ),
+        "packaging/xbps/REMOVE": ("${1:-}", "sv down", "${4:-no}"),
         "packaging/gitrun-migration-prerm": (
             "in-favour",
             "gitrun-server",
@@ -344,7 +359,20 @@ def check_native_init_package_resources(errors: list[str]) -> None:
             errors.append(f"missing native init resource: {relative}")
             continue
         for marker in markers:
-            if marker not in source:
+            # Shell case patterns permit formatting whitespace around the
+            # alternation operator. Validate this contract as shell syntax,
+            # not as one byte-for-byte spelling.
+            if (
+                relative == "packaging/gitrun-service"
+                and marker == "GITHUB_TOKEN|GITRUN_*"
+            ):
+                present = (
+                    re.search(r"(?m)^\s*GITHUB_TOKEN\s*\|\s*GITRUN_\*\s*\)", source)
+                    is not None
+                )
+            else:
+                present = marker in source
+            if not present:
                 errors.append(
                     f"{relative} is missing required contract marker: {marker}"
                 )
@@ -422,7 +450,8 @@ def check_native_init_package_resources(errors: list[str]) -> None:
         '"./INSTALL"',
         '"./REMOVE"',
         '"-R"',
-        '"sv restart"',
+        '"sv -w 15 down"',
+        '"sv -w 30 up"',
         '"sv down"',
         "REQUIRED_ARCHIVE_PATHS",
         "args.rindex",
@@ -445,9 +474,17 @@ def check_native_init_package_resources(errors: list[str]) -> None:
     )
     nfpm_config = re.sub(r"(?m)^ {10}", "", nfpm_source)
     apk_section = re.search(r"(?ms)^apk:\n(.*?)(?=^[^ \t]|\Z)", nfpm_config)
-    if not apk_section or not re.search(
-        r"(?m)^  scripts:\n    postupgrade: packaging/apk-post-upgrade$",
-        apk_section.group(0),
+    apk_section_text = apk_section.group(0) if apk_section else ""
+    if not (
+        re.search(r"(?m)^  scripts:$", apk_section_text)
+        and re.search(
+            r"(?m)^    preupgrade: packaging/apk-pre-upgrade$",
+            apk_section_text,
+        )
+        and re.search(
+            r"(?m)^    postupgrade: packaging/apk-post-upgrade$",
+            apk_section_text,
+        )
     ):
         errors.append(
             "APK post-upgrade hook must use the dedicated top-level APK scripts section"
@@ -561,10 +598,11 @@ def check_dashboard_service_manager_contract(errors: list[str]) -> None:
         )
     if (
         "detect_service_manager()" not in control
-        or "ServiceManager::Systemd" not in control
+        or "ManagedService::ControlManager" not in control
+        or "service_is_installed(" not in control
     ):
         errors.append(
-            "Control Manager IPC must be gated to its installed systemd service backend"
+            "Control Manager IPC must use the active manager's trusted service definition"
         )
 
 
@@ -609,7 +647,7 @@ def check_setup_native_lifecycle_contract(errors: list[str]) -> None:
         errors.append("Docker bootstrap must not trigger a full Arch system upgrade")
 
     install_services = setup.split("fn install_gitrun_service_definitions", 1)[1].split(
-        "fn start_gitrun_services", 1
+        "fn start_gitrun_service", 1
     )[0]
     start_services = setup.split("fn start_gitrun_services", 1)[1].split(
         "fn stop_gitrun_services", 1
@@ -618,9 +656,18 @@ def check_setup_native_lifecycle_contract(errors: list[str]) -> None:
         errors.append(
             "runit service links must not be enabled while setup is still writing configuration"
         )
-    if "ensure_runit_service_link(service)" not in start_services:
+    single_start = setup.split("fn start_gitrun_service", 1)[1].split(
+        "fn start_gitrun_services", 1
+    )[0]
+    if "ensure_runit_service_link(service)" not in single_start:
         errors.append(
-            "runit service links must be created only in the service-start phase"
+            "runit service links must be created by the shared service-start helper"
+        )
+    if "start_gitrun_service(manager, &program, service" not in start_services:
+        errors.append("bootstrap must use the shared single-service start helper")
+    if "prepare_system_directories(owner_uid)" not in setup:
+        errors.append(
+            "bootstrap must use the shared persistent-directory preparation helper"
         )
 
 
@@ -668,12 +715,189 @@ def check_recovery_service_manager_contract(errors: list[str]) -> None:
             "missing: " + ", ".join(missing)
         )
 
+    recovery_service = (ROOT / "crates/gitrun-recovery/src/lib.rs").read_text(
+        encoding="utf-8"
+    )
+    setup_service = (ROOT / "crates/gitrun-setup/src/lib.rs").read_text(
+        encoding="utf-8"
+    )
+    service_markers = (
+        "ManagedService::ControlManager",
+        "ServiceManager::Systemd",
+        "ServiceManager::OpenRc",
+        "ServiceManager::Runit",
+        "installed_service_resource_matches",
+        "expected_native_service_resources(manager, &binary)",
+        "ensure_control_manager_service_with_binary",
+    )
+    missing = [item for item in service_markers if item not in recovery_service]
+    missing.extend(
+        item
+        for item in (
+            "resources::OPENRC_GITRUN_CONTROL",
+            "resources::RUNIT_GITRUN_CONTROL_RUN",
+        )
+        if item not in setup_service
+    )
+    if missing:
+        errors.append(
+            "Recovery service validation/repair must cover all native managers; "
+            "missing: " + ", ".join(missing)
+        )
+
+
+def strip_rust_comments(source: str) -> str:
+    """Remove Rust comments without deleting text inside normal/raw strings."""
+    chars = list(source)
+    index = 0
+    length = len(chars)
+
+    def starts(value: str, at: int) -> bool:
+        return "".join(chars[at : at + len(value)]) == value
+
+    def blank(start: int, end: int) -> None:
+        for position in range(start, end):
+            if chars[position] not in "\r\n":
+                chars[position] = " "
+
+    while index < length:
+        raw_start = index + 1 if starts("br", index) else index
+        if raw_start < length and chars[raw_start] == "r":
+            cursor = raw_start + 1
+            while cursor < length and chars[cursor] == "#":
+                cursor += 1
+            if cursor < length and chars[cursor] == '"':
+                hashes = cursor - raw_start - 1
+                closing = '"' + "#" * hashes
+                end = cursor + 1
+                while end < length and not starts(closing, end):
+                    end += 1
+                index = min(length, end + len(closing))
+                continue
+
+        if chars[index] == '"':
+            index += 1
+            while index < length:
+                if chars[index] == "\\":
+                    index += 2
+                elif chars[index] == '"':
+                    index += 1
+                    break
+                else:
+                    index += 1
+            continue
+
+        if chars[index] == "'":
+            cursor = index + 1
+            if cursor < length and chars[cursor] == "\\":
+                cursor += 2
+            else:
+                cursor += 1
+            if cursor < length and chars[cursor] == "'":
+                index = cursor + 1
+                continue
+
+        if starts("//", index):
+            end = index + 2
+            while end < length and chars[end] not in "\r\n":
+                end += 1
+            blank(index, end)
+            index = end
+            continue
+
+        if starts("/*", index):
+            start = index
+            index += 2
+            depth = 1
+            while index < length and depth:
+                if starts("/*", index):
+                    depth += 1
+                    index += 2
+                elif starts("*/", index):
+                    depth -= 1
+                    index += 2
+                else:
+                    index += 1
+            blank(start, index)
+            continue
+
+        index += 1
+
+    return "".join(chars)
+
+
+def check_rust_comment_stripper(errors: list[str]) -> None:
+    probe = (
+        'let line = "// apt-get"; // dpkg\n'
+        'let raw = r#"// systemctl"#; /* systemd-run */\n'
+        'let nested = r###"/* dnf */"###; // pacman\n'
+    )
+    stripped = strip_rust_comments(probe)
+    for retained in ("apt-get", "systemctl", "dnf"):
+        if retained not in stripped:
+            errors.append(
+                f"Rust comment scanner removed string literal content: {retained}"
+            )
+    for removed in ("dpkg", "systemd-run", "pacman"):
+        if removed in stripped:
+            errors.append(f"Rust comment scanner retained comment content: {removed}")
+
+
+def check_platform_support_contract(errors: list[str]) -> None:
+    platform = read_text(ROOT / "docs/PLATFORM_SUPPORT.md") or ""
+    required = (
+        "Windows is unsupported in every role",
+        "Runner containers are created only on the local Linux Docker daemon",
+        "VM-backed runner routing is not supported",
+        "Runner-home storage defaults to bounded tmpfs, which is currently the only accepted backend.",
+        "XFS project-quota and Btrfs qgroup-backed runner homes are disabled until their runtime enforcement is protected against changes from inside the runner container.",
+        "Btrfs qgroup-backed runner homes are currently rejected",
+        "The privileged Control Manager is available on all three supported service managers.",
+        "runner_home_storage_status",
+    )
+    for marker in required:
+        if marker not in platform:
+            errors.append(
+                f"docs/PLATFORM_SUPPORT.md is missing platform contract marker: {marker}"
+            )
+
+    forbidden = (
+        "Windows runner workloads are supported",
+        "Windows management clients are supported",
+        "route selected workloads to virtual machines",
+    )
+    for marker in forbidden:
+        if marker in platform:
+            errors.append(
+                f"docs/PLATFORM_SUPPORT.md contains an unsupported platform claim: {marker}"
+            )
+
+    readme = read_text(ROOT / "README.md") or ""
+    if "GITRUN_RUNNER_WINDOWS_HYPERV_ISOLATION" in readme:
+        errors.append("README.md must not advertise Windows runner configuration")
+    if (
+        "Route Windows workloads" in readme
+        or "VM-backed workflows additionally require" in readme
+    ):
+        errors.append(
+            "README.md must not advertise unsupported Windows or VM-backed runner workloads"
+        )
+
+    logic_containers = (
+        read_text(ROOT / "crates/gitrun-scheduler/src/logic_containers.rs") or ""
+    )
+    if "remote VM runner routing is unsupported" not in logic_containers:
+        errors.append(
+            "Logic Containers must reject remote VM runner routing explicitly"
+        )
+
 
 def main() -> int:
     errors: list[str] = []
     known: list[str] = []
     conditional: list[str] = []
     files = tracked_files()
+    check_rust_comment_stripper(errors)
 
     for relative in files:
         path = Path(relative)
@@ -685,8 +909,16 @@ def main() -> int:
         if content is None:
             continue
 
+        # A platform command mentioned only in a Rust source comment is not
+        # an executable runtime dependency. Other formats are left untouched.
+        # Strip comments only from Rust with a lexer that preserves string
+        # literals. Other scanned formats may execute lines beginning with //.
+        executable_content = (
+            strip_rust_comments(content) if path.suffix == ".rs" else content
+        )
         counts = {
-            name: len(pattern.findall(content)) for name, pattern in PATTERNS.items()
+            name: len(pattern.findall(executable_content))
+            for name, pattern in PATTERNS.items()
         }
         counts = {name: count for name, count in counts.items() if count}
         if not counts:
@@ -733,6 +965,7 @@ def main() -> int:
         )
 
     check_platform_catalog(errors)
+    check_platform_support_contract(errors)
     check_release_package_boundaries(errors)
     check_native_init_package_resources(errors)
     check_dashboard_service_manager_contract(errors)

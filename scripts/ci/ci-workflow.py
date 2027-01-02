@@ -10,11 +10,20 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import queue
+import signal
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+print(
+    f"[DIAGNOSTIC] Python started | script={Path(__file__).name} "
+    f"| monotonic={time.monotonic():.6f}",
+    flush=True,
+)
 
 ROOT = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
 
@@ -28,12 +37,116 @@ def ghfile(var, data):
 
 def run(args, env=None, check=True, capture=False, cwd=ROOT):
     print("+", " ".join(args), flush=True)
+    child_env = env
+    if args and Path(str(args[0])).name.startswith("python"):
+        print(
+            f"[DIAGNOSTIC] Python subprocess invoked | script={args[1] if len(args) > 1 else '<module>'} "
+            f"| monotonic={time.monotonic():.6f}",
+            flush=True,
+        )
+        child_env = os.environ.copy() if env is None else env.copy()
+        child_env["PYTHONUNBUFFERED"] = "1"
     p = subprocess.run(
-        args, cwd=cwd, env=env, text=True, capture_output=capture, check=False
+        args, cwd=cwd, env=child_env, text=True, capture_output=capture, check=False
     )
     if check and p.returncode:
         raise subprocess.CalledProcessError(p.returncode, args)
     return p
+
+
+def bootstrap():
+    runner_temp = Path(os.environ["RUNNER_TEMP"])
+    minimum_free_bytes = 1024 * 1024 * 1024
+    for label, path in (("workspace", ROOT), ("RUNNER_TEMP", runner_temp)):
+        try:
+            free_bytes = shutil.disk_usage(path).free
+        except OSError as error:
+            raise RuntimeError(
+                f"cannot inspect free disk space for {label} at {path}: {error}"
+            ) from error
+        if free_bytes < minimum_free_bytes:
+            raise RuntimeError(
+                f"{label} at {path} has only {free_bytes} free bytes; at least 1 GiB is required before CI bootstrap"
+            )
+    ci_dir = runner_temp / "gitrun-ci"
+    paths = {
+        "CI_DIR": ci_dir,
+        "CI_LOGS": ci_dir / "logs",
+        "CI_STEPS": ci_dir / "steps.tsv",
+        "CI_CACHES": ci_dir / "caches.tsv",
+        "CI_CHECKS": ci_dir / "checks.tsv",
+        "CI_ANNOT": ci_dir / "annotations.txt",
+        "CI_TAILS": ci_dir / "tails.txt",
+        "CI_DETAILS": ci_dir / "details.md",
+    }
+    paths["CI_LOGS"].mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "scripts/ci/ci-lib.sh", runner_temp / "ci-lib.sh")
+    for name in (
+        "CI_STEPS",
+        "CI_CACHES",
+        "CI_CHECKS",
+        "CI_ANNOT",
+        "CI_TAILS",
+        "CI_DETAILS",
+    ):
+        paths[name].touch(exist_ok=True)
+    now = int(time.time())
+    (ci_dir / "t0").write_text(f"{now}\n", encoding="utf-8")
+    (ci_dir / "started_at").write_text(
+        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") + "\n",
+        encoding="utf-8",
+    )
+    ghfile("GITHUB_ENV", "".join(f"{name}={path}\n" for name, path in paths.items()))
+    print("GitRun CI bootstrap")
+    print(
+        f"Runner: {os.getenv('RUNNER_NAME', 'unknown')} ({os.getenv('RUNNER_OS', 'unknown')}/{os.getenv('RUNNER_ARCH', 'unknown')})"
+    )
+    print(f"Workspace: {ROOT}")
+    print(f"Python: {sys.version.split()[0]}")
+    jq = shutil.which("jq")
+    if jq is None:
+        arch = os.getenv("RUNNER_ARCH", "X64").lower()
+        assets = {
+            "x64": (
+                "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64",
+                "".join(
+                    (
+                        "b1c22172",
+                        "dd303f3b",
+                        "e49e935a",
+                        "a56aa48a",
+                        "8b7a46e0",
+                        "bc838b49",
+                        "97d3bb45",
+                        "1495870f",
+                    )
+                ),
+            ),
+            "arm64": (
+                "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64",
+                "".join(
+                    (
+                        "8b85c817",
+                        "833814dd",
+                        "ca00a144",
+                        "c3370554",
+                        "6355afcc",
+                        "f0cf39b1",
+                        "88f3cdb4",
+                        "8b852309",
+                    )
+                ),
+            ),
+        }
+        if arch not in assets:
+            raise RuntimeError(
+                f"jq bootstrap does not support runner architecture {arch}"
+            )
+        url, digest = assets[arch]
+        jq = ensure_pinned_tool("jq", "1.8.2", url, digest)
+    ghfile("GITHUB_PATH", str(Path(jq).parent) + "\n")
+    print(f"jq: {jq}")
+    install_yaml_parser()
 
 
 def start_clock():
@@ -229,6 +342,40 @@ def tracked_hash(pathspecs):
     return digest.hexdigest() if count else ""
 
 
+def cargo_console_text(output):
+    """Return useful Cargo output while excluding verbose compiler/build events."""
+    rendered_lines = []
+    for line in output.splitlines(keepends=True):
+        if re.match(r"^Running .*/rustc(?:\s|$)", line):
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            rendered_lines.append(line)
+            continue
+        if not isinstance(item, dict):
+            rendered_lines.append(line)
+            continue
+        if item.get("reason") == "compiler-message":
+            rendered = (item.get("message") or {}).get("rendered") or ""
+            if rendered:
+                rendered_lines.append(
+                    rendered if rendered.endswith("\n") else rendered + "\n"
+                )
+        elif item.get("reason") not in (
+            "compiler-artifact",
+            "build-script-executed",
+            "build-finished",
+        ):
+            rendered_lines.append(line)
+    return "".join(rendered_lines)
+
+
+def cargo_console_output(output):
+    """Print useful Cargo output without verbose rustc commands or build-event JSON."""
+    print(cargo_console_text(output), end="")
+
+
 def run_cargo_group(commands):
     failed = False
     for label, args in commands:
@@ -253,14 +400,20 @@ def run_cargo_group(commands):
         )
         output = []
         assert process.stdout
+        is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
         for line in process.stdout:
-            print(line, end="")
             output.append(line)
+            # Stream useful output immediately. Cargo's JSON build events are
+            # filtered per line, preserving rendered compiler diagnostics
+            # without flooding Actions logs with artifact metadata.
+            rendered = cargo_console_text(line) if is_cargo else line
+            if rendered:
+                print(rendered, end="", flush=True)
         return_code = process.wait()
         data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
         if any("message-format=json" in arg for arg in args):
-            cargo_json_annotations(data)
+            cargo_json_annotations(data, render=False)
         elapsed = int(time.monotonic() - started)
         succeeded = return_code == 0
         if not succeeded:
@@ -276,7 +429,13 @@ def run_cargo_group(commands):
             with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as stream:
                 stream.write(
                     f"### {label} (exit {return_code})\n"
-                    + "\n".join(data.splitlines()[-25:])
+                    + "\n".join(
+                        (
+                            cargo_console_text(data)
+                            if args and Path(str(args[0])).name == "cargo"
+                            else data
+                        ).splitlines()[-25:]
+                    )
                     + "\n"
                 )
     return not failed
@@ -351,8 +510,335 @@ def rust_lint():
         raise SystemExit(1)
 
 
+def supervised_execute_e2e():
+    # The supervisor deliberately starts as root and drops its tracee to the
+    # dedicated runner account. Compile as the normal CI user, then execute
+    # only the already-built test binary with sudo so Cargo caches stay owned
+    # by the CI user.
+    run(
+        [
+            "sudo",
+            "-n",
+            "sh",
+            "-c",
+            "getent passwd runner >/dev/null || "
+            "useradd --system --no-create-home --shell /usr/sbin/nologin runner",
+        ]
+    )
+    result = run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "gitrun-gsr",
+            "--no-run",
+            "--message-format=json",
+        ],
+        capture=True,
+    )
+    executable = None
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        target = message.get("target", {})
+        if (
+            message.get("reason") == "compiler-artifact"
+            and target.get("test") is True
+            and target.get("name") == "gitrun_gsr"
+            and message.get("executable")
+        ):
+            executable = message["executable"]
+            break
+    if not executable:
+        raise RuntimeError("Cargo did not report the gitrun-gsr unit-test executable")
+    # Run each privileged ptrace integration test independently. This
+    # identifies a stalled supervisor scenario precisely and bounds the
+    # regression gate instead of leaving the self-hosted runner occupied.
+    for test_name in (
+        "supervisor_denies_blacklisted_descendant_exec",
+        "supervisor_rejects_seccomp_filter_installation_through_both_interfaces",
+    ):
+        if not run_logged(
+            f"GSR privileged supervisor E2E: {test_name}",
+            [
+                "timeout",
+                "--signal=TERM",
+                "--kill-after=5s",
+                "120s",
+                "sudo",
+                "-n",
+                executable,
+                f"exec_supervisor::command_validation_tests::{test_name}",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+                "--nocapture",
+            ],
+            timeout=135,
+        ):
+            raise SystemExit(1)
+
+
+def docker_supervised_execute_e2e():
+    if not Path("/var/run/docker.sock").is_socket():
+        raise RuntimeError("Docker socket is unavailable for supervised Execute E2E")
+    run(["docker", "info"])
+    run(["cargo", "build", "--locked", "-p", "gitrun-gsr", "--bin", "gitrun-gsr-agent"])
+
+    with tempfile.TemporaryDirectory(prefix="gitrun-docker-exec-e2e-") as temporary:
+        context = Path(temporary)
+        shutil.copy2(
+            ROOT / "target/debug/gitrun-gsr-agent", context / "gitrun-gsr-agent"
+        )
+        (context / "gsr-policy.env").write_text(
+            "\n".join(
+                [
+                    "GITRUN_GSR_COMMAND_POLICY_ENABLED=true",
+                    "GITRUN_GSR_ALLOW_UNSAFE_RUNNER=false",
+                    "GITRUN_GSR_COMMAND_BASELINE_BLACKLIST_ENABLED=false",
+                    "GITRUN_GSR_COMMAND_BLACKLIST_ENABLED=true",
+                    "GITRUN_GSR_COMMAND_BLACKLIST=/tmp/gitrun-blocked-child",
+                    "GITRUN_GSR_COMMAND_WHITELIST_ENABLED=false",
+                    "GITRUN_GSR_COMMAND_WHITELIST=",
+                    "GITRUN_GSR_VIOLATION_ACTION=kill",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        (context / "blocked-child").write_text(
+            "#!/bin/sh\ntouch /tmp/gitrun-blocked-child-ran\n",
+            encoding="utf-8",
+        )
+        (context / "Dockerfile").write_text(
+            "\n".join(
+                [
+                    "FROM node:26.15.0-trixie@sha256:86c78f34c538c01f3b2ee47fdb39fddf7992152d7abf9a4623884ff886731689",
+                    'LABEL org.gitrun.gsr-supervisor-protocol="1"',
+                    "COPY gitrun-gsr-agent /usr/local/bin/gitrun-gsr-agent",
+                    "COPY gsr-policy.env /tmp/gsr-policy.env",
+                    "COPY blocked-child /tmp/gitrun-blocked-child",
+                    "RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*"
+                    " && mkdir -p /home/runner /run/gitrun"
+                    " && printf 'runner:x:1001:1001:runner:/home/runner:/usr/sbin/nologin\\n' >> /etc/passwd"
+                    " && printf 'runner:x:1001:\\n' >> /etc/group"
+                    " && chown -R runner:runner /home/runner"
+                    " && install -o root -g root -m 0444 /tmp/gsr-policy.env /run/gitrun/gsr-policy.env"
+                    " && chown root:root /run/gitrun"
+                    " && chmod 0755 /run/gitrun"
+                    " && chmod 0755 /usr/local/bin/gitrun-gsr-agent /tmp/gitrun-blocked-child",
+                    'CMD ["sleep", "infinity"]',
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        invocation_id = os.urandom(8).hex()
+        image = f"gitrun-gsr-docker-e2e:ci-{invocation_id}"
+        container = f"gitrun-gsr-docker-e2e-{invocation_id}"
+        image_built = False
+        container_created = False
+        try:
+            run(["docker", "build", "--pull", "-t", image, str(context)])
+            image_built = True
+            # docker run can create the container and still return a failure;
+            # always attempt removal of this unique name in the finally block.
+            container_created = True
+            run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    container,
+                    "--cap-add",
+                    "SYS_PTRACE",
+                    "--security-opt",
+                    "seccomp=unconfined",
+                    image,
+                ]
+            )
+            result = run(
+                [
+                    "cargo",
+                    "test",
+                    "--locked",
+                    "-p",
+                    "gitrun-scheduler",
+                    "--no-run",
+                    "--message-format=json",
+                ],
+                capture=True,
+            )
+            executable = None
+            for line in result.stdout.splitlines():
+                try:
+                    message = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                target = message.get("target", {})
+                if (
+                    message.get("reason") == "compiler-artifact"
+                    and target.get("test") is True
+                    and target.get("name") == "gitrun_scheduler"
+                    and message.get("executable")
+                ):
+                    executable = message["executable"]
+                    break
+            if not executable:
+                raise RuntimeError(
+                    "Cargo did not report the gitrun-scheduler test executable"
+                )
+            test_env = os.environ.copy()
+            test_env["GITRUN_DOCKER_EXEC_E2E_CONTAINER"] = container
+            run(
+                [
+                    executable,
+                    "--exact",
+                    "docker::tests::supervised_docker_execute_wrappers_enforce_descendant_policy",
+                    "--ignored",
+                    "--nocapture",
+                ],
+                env=test_env,
+            )
+        finally:
+            if container_created:
+                run(["docker", "rm", "-f", container], check=False)
+            if image_built:
+                run(["docker", "image", "rm", image], check=False)
+
+
 def security_regression():
     tests = [
+        (
+            "GSR supervised Execute argument validation regression tests",
+            ["cargo", "test", "--locked", "-p", "gitrun-gsr", "supervised_command_"],
+        ),
+        (
+            "GSR execution supervisor regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-gsr",
+                "exec_supervisor::",
+            ],
+        ),
+        (
+            "GitDockRun Docker execution backend regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "docker::tests",
+            ],
+        ),
+        (
+            "Command-policy case-sensitive whitelist and case-insensitive blacklist regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-core",
+                "whitelist_argument_matching_preserves_case_sensitive_operations",
+            ],
+        ),
+        (
+            "Structured executable and argv whitelist regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-core",
+                "structured_whitelist_never_uses_argv0_as_an_operational_argument",
+            ],
+        ),
+        (
+            "Structured direct-command argument prefix regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-core",
+                "whitelist_multiword_pattern_matches_executable_and_initial_arguments",
+            ],
+        ),
+        (
+            "Command-policy case-insensitive blacklist regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-core",
+                "blacklist_matching_remains_case_insensitive",
+            ],
+        ),
+        (
+            "CLI automatic log-export symlink and private-directory regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-cli",
+                "automatic_export",
+            ],
+        ),
+        (
+            "Quota-backed runner-home storage regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "runner_home_storage::tests",
+            ],
+        ),
+        (
+            "GitDockRun bounded target extraction and validation regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "dock_routing_metadata",
+            ],
+        ),
+        (
+            "GTUU signed runner-image digest pinning regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "gtuu_startup::runner_image_pinning_tests",
+            ],
+        ),
+        (
+            "GTUU startup persisted release-policy regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "gtuu_startup::startup_update_policy_tests",
+            ],
+        ),
         (
             "Scheduler DockRegistry regression tests",
             [
@@ -362,6 +848,17 @@ def security_regression():
                 "-p",
                 "gitrun-scheduler",
                 "dock_registry::tests",
+            ],
+        ),
+        (
+            "Legacy trusted-file atomic migration regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "legacy_trusted_file_migration",
             ],
         ),
         (
@@ -379,11 +876,275 @@ def security_regression():
                 "vm_resolution::tests",
             ],
         ),
+        (
+            "Scheduler multi-backend runner inventory and immutable identity regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "backend_runner_inventory_tests",
+            ],
+        ),
+        (
+            "Scheduler remote backend capacity regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "inventoried_remote_backend_runner_counts_toward_global_maximum",
+            ],
+        ),
+        (
+            "Docker runner automatic restart policy regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "docker::tests::runner_restart_policy_is_always_disabled_for_persistent_and_ephemeral_runners",
+            ],
+        ),
+        (
+            "Scheduler clean runner recreation cooldown regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "reconcile::tests::unresponsive_runner_waits_for_cooldown_before_clean_recreation",
+            ],
+        ),
+        (
+            "Scheduler transitional runner clean recreation regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "reconcile::tests::transitional_container_with_online_registration_waits_for_cooldown",
+            ],
+        ),
+        (
+            "Scheduler workflow-validation console log escaping regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "console_log_field_escapes_control_characters_without_losing_printable_text",
+            ],
+        ),
+        (
+            "Runner privileged bootstrap PATH regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "runner_entrypoint_uses_trusted_path",
+            ],
+        ),
+        (
+            "Workbench toolchain ownership regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "every_catalogued_runner_image_protects_executable_toolchain_roots",
+            ],
+        ),
+        (
+            "Updater atomic restore private-file regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "atomic_replace_restores_file",
+            ],
+        ),
+        (
+            "Updater private temporary-file regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "private_new_file",
+            ],
+        ),
+        (
+            "Updater durable-copy permission regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "durable_copy_is_private",
+            ],
+        ),
+        (
+            "Premade Dockerfile immutable URL path validation regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "premade_dockerfile",
+            ],
+        ),
         ("GSR security tests", ["cargo", "test", "--locked", "-p", "gitrun-gsr"]),
         ("Vault security tests", ["cargo", "test", "--locked", "-p", "gitrun-vault"]),
     ]
+    tests.append(
+        (
+            "Privileged setup request parser injection regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-cli",
+                "privileged_setup_request_parser_tests",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "GitHub App private-key canonical path security regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "github_app_key_path_security_tests",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "Vault stale-handle transaction regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-vault",
+                "stale_vault_handles_merge_concurrent_scoped_mutations",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "Privileged JSON backup ancestry rejection regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-updater",
+                "privileged_json_backup_scan_rejects_untrusted_directory_ancestry",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "Bootstrap vault directory symlink rejection regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "ensure_directory_rejects_symlink_without_changing_target_permissions",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "Legacy config ownership promotion ordering regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-setup",
+                "legacy_config_is_not_promoted_before_state_path_validation_and_migration",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "Vault log Aho-Corasick and bounded-pattern/output regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "vault_log_redaction_tests",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "GitRegisterRun permanent registration ownership regression test",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "permanent_register_upsert_preserves_other_repository_ownership",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "GitDockRun host mounts require single-use runner regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "mount_rejects_reusable_runner_before_host_attach",
+            ],
+        )
+    )
+    tests.append(
+        (
+            "GitInstallRun operation-to-package-manager dispatch regression tests",
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "gitrun-scheduler",
+                "package_operation_dispatch_tests",
+            ],
+        )
+    )
     if not run_cargo_group(tests):
         raise SystemExit(1)
+    supervised_execute_e2e()
+    docker_supervised_execute_e2e()
 
 
 def watchdog_regression():
@@ -548,6 +1309,33 @@ def selftest():
     ):
         raise RuntimeError("target cache GC family normalization is unsafe")
     print("PASS target cache GC family normalization")
+    cargo_fixture = (
+        "\n".join(
+            (
+                "Compiling fixture v0.1.0",
+                "Running `/opt/rust/bin/rustc --crate-name fixture`",
+                '{"reason":"compiler-artifact","target":{"name":"fixture"}}',
+                '{"reason":"compiler-message","message":{"rendered":"warning: keep this diagnostic\\n"}}',
+                '{"reason":"build-finished","success":true}',
+                '{"reason":"future-incompat-report","message":"keep structured reports"}',
+                "Finished `release` profile [optimized] target(s) in 1.23s",
+            )
+        )
+        + "\n"
+    )
+    cargo_rendered = cargo_console_text(cargo_fixture)
+    if (
+        "Running `/opt/rust/bin/rustc" in cargo_rendered
+        or '"compiler-artifact"' in cargo_rendered
+        or '"build-finished"' in cargo_rendered
+        or "warning: keep this diagnostic\n" not in cargo_rendered
+        or '"future-incompat-report"' not in cargo_rendered
+        or "Finished `release`" not in cargo_rendered
+    ):
+        raise RuntimeError(
+            "Cargo console filtering removed diagnostics or retained build noise"
+        )
+    print("PASS Cargo console output filtering preserves diagnostics and reports")
     with tempfile.TemporaryDirectory(prefix="gitrun-ci-selftest-") as tmp:
         source = Path(tmp) / "source.bin"
         source.write_bytes(b"fixture")
@@ -913,6 +1701,27 @@ if ($bad -gt 0) { exit 1 }
     print(p.stderr, end="")
     if p.returncode:
         raise SystemExit(p.returncode)
+    protocol_test = ROOT / "scripts/tests/test_gitrun_manage_protocol.ps1"
+    test = subprocess.run(
+        [
+            pwsh,
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            str(protocol_test),
+            "-SourcePath",
+            str(ROOT / "scripts/gitrun-manage.ps1"),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    print(test.stdout, end="")
+    print(test.stderr, end="")
+    if test.returncode:
+        raise SystemExit(test.returncode)
 
 
 def zizmor_audit():
@@ -1399,6 +2208,17 @@ def garr_apt_canary():
             f.write(
                 f"| Ubuntu suite | {codename} |\n| APT index refresh | success |\n| APT index refresh duration | {elapsed}s |\n| InRelease probe | success |\n\n"
             )
+
+
+def repository_validation_tools():
+    apt_install(["desktop-file-utils", "libxml2-utils", "pngcheck"])
+    for tool in ("desktop-file-validate", "xmllint", "pngcheck", "sha256sum"):
+        executable = shutil.which(tool)
+        if executable is None:
+            raise RuntimeError(
+                f"repository asset validator is unavailable after installation: {tool}"
+            )
+        print(f"{tool}: {executable}")
 
 
 def docker_tools():
@@ -2538,10 +3358,8 @@ def install_cross():
         ["cargo", "install", "cross", "--locked", "--version", "0.2.5"],
     ):
         raise SystemExit(1)
-    ghfile(
-        "GITHUB_PATH",
-        str(Path(os.getenv("CARGO_HOME", ROOT / ".gitrun-cargo")) / "bin") + "\n",
-    )
+    cargo_home = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo"))
+    ghfile("GITHUB_PATH", str(cargo_home / "bin") + "\n")
 
 
 def cross_build():
@@ -2738,7 +3556,7 @@ def rust_cache_save_report():
             f.write("\n")
 
 
-def cargo_json_annotations(output):
+def cargo_json_annotations(output, render=True):
     seen = set()
     count = 0
     limit = int(os.getenv("CI_MAX_ANNOT", "40"))
@@ -2748,11 +3566,13 @@ def cargo_json_annotations(output):
             item = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(item, dict):
+            continue
         if item.get("reason") != "compiler-message":
             continue
         msg = item.get("message") or {}
         rendered = (msg.get("rendered") or "").rstrip()
-        if rendered:
+        if rendered and render:
             print(rendered)
         prim = next((x for x in msg.get("spans", []) if x.get("is_primary")), None)
         if not prim or msg.get("level") not in ("error", "warning"):
@@ -2845,8 +3665,11 @@ def rust_test():
         output = []
         assert p.stdout is not None
         for line in p.stdout:
-            print(line, end="")
             output.append(line)
+            if args and Path(str(args[0])).name == "cargo":
+                print(cargo_console_text(line), end="")
+            else:
+                print(line, end="")
             if label == "cargo test" and line.startswith("test result: "):
                 m = re.search(r"(\d+) passed; (\d+) failed; (\d+) ignored", line)
                 if m:
@@ -2856,7 +3679,7 @@ def rust_test():
         data = "".join(output)
         (logdir / (slug + ".log")).write_text(data, encoding="utf-8")
         if label == "cargo test":
-            cargo_json_annotations(data)
+            cargo_json_annotations(data, render=False)
         elapsed = int(time.monotonic() - started)
         ok = rc == 0
         failed |= not ok
@@ -2870,7 +3693,7 @@ def rust_test():
             with open(os.environ["CI_TAILS"], "a", encoding="utf-8") as f:
                 f.write(
                     f"### {label} (exit {rc})\n"
-                    + "\n".join(data.splitlines()[-25:])
+                    + "\n".join(cargo_console_text(data).splitlines()[-25:])
                     + "\n"
                 )
     if os.getenv("CI_DIR"):
@@ -2905,8 +3728,6 @@ def rust_build():
         "--timings",
         "--message-format=json-diagnostic-rendered-ansi",
     ]
-    if os.getenv("CI_VERBOSE") == "1":
-        args.insert(2, "--verbose")
     started = time.monotonic()
     logdir = Path(
         os.getenv(
@@ -2928,12 +3749,12 @@ def rust_build():
     out = []
     assert p.stdout
     for line in p.stdout:
-        print(line, end="")
         out.append(line)
+        print(cargo_console_text(line), end="")
     rc = p.wait()
     data = "".join(out)
     (logdir / "cargo_build_release.log").write_text(data, encoding="utf-8")
-    cargo_json_annotations(data)
+    cargo_json_annotations(data, render=False)
     elapsed = int(time.monotonic() - started)
     if os.getenv("CI_STEPS"):
         with open(os.environ["CI_STEPS"], "a", encoding="utf-8") as f:
@@ -2995,29 +3816,162 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
     )
     logdir.mkdir(parents=True, exist_ok=True)
     print(f"::group::▶ {label}")
-    print("+", " ".join(map(str, args)))
-    timed_out = False
-    try:
-        p = subprocess.run(
-            list(map(str, args)),
-            cwd=cwd,
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
-            timeout=timeout,
+    print("+", " ".join(map(str, args)), flush=True)
+    is_cargo = bool(args) and Path(str(args[0])).name == "cargo"
+    is_python = bool(args) and Path(str(args[0])).name.startswith("python")
+    child_env = env
+    if is_python:
+        print(
+            f"[DIAGNOSTIC] Python subprocess invoked | script={args[1] if len(args) > 1 else '<module>'} "
+            f"| monotonic={time.monotonic():.6f}",
+            flush=True,
         )
-        output = p.stdout or ""
-        returncode = p.returncode
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        output = exc.stdout or ""
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", errors="replace")
+        child_env = os.environ.copy() if env is None else env.copy()
+        child_env["PYTHONUNBUFFERED"] = "1"
+
+    timed_out = False
+    process = subprocess.Popen(
+        list(map(str, args)),
+        cwd=cwd,
+        env=child_env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+        start_new_session=True,
+    )
+    assert process.stdout is not None
+    lines = queue.Queue()
+
+    def collect_output():
+        try:
+            for item in process.stdout:
+                lines.put(item)
+        except Exception as error:
+            lines.put(error)
+        finally:
+            lines.put(None)
+
+    reader = threading.Thread(
+        target=collect_output, name="ci-output-reader", daemon=True
+    )
+    reader.start()
+    output = []
+
+    deadline = None if timeout is None else started + timeout
+
+    def terminate_owned_process_group():
+        # The child has its own session/process group. Terminate descendants
+        # that inherited stdout as well as the direct subprocess.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        reader.join(timeout=0.1)
+        # The direct child may have exited while a descendant in the same
+        # process group remains alive with stdout closed. Kill the group after
+        # the grace period regardless of the reader state.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+    reader_finished = False
+    reader_error = None
+    try:
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                timed_out = True
+                terminate_owned_process_group()
+                break
+            wait_for = (
+                None if deadline is None else max(0.0, deadline - time.monotonic())
+            )
+            try:
+                item = lines.get(timeout=wait_for)
+            except queue.Empty:
+                timed_out = True
+                terminate_owned_process_group()
+                break
+            if item is None:
+                reader_finished = True
+                break
+            if isinstance(item, BaseException):
+                reader_error = item
+                terminate_owned_process_group()
+                break
+            output.append(item)
+            rendered = cargo_console_text(item) if is_cargo else item
+            if rendered:
+                print(rendered, end="", flush=True)
+
+        # EOF on stdout does not imply the child has exited. Conversely, a
+        # descendant may keep stdout open after the direct child exits. Both waits
+        # are bounded by the same deadline.
+        if not timed_out:
+            try:
+                if deadline is None:
+                    process.wait()
+                else:
+                    process.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                terminate_owned_process_group()
+
+        if timed_out:
+            # Preserve every queued diagnostic, including a final partial line,
+            # without requiring EOF from a descendant outside the owned group.
+            drain_deadline = time.monotonic() + 0.5
+            while not reader_finished and time.monotonic() < drain_deadline:
+                try:
+                    item = lines.get(
+                        timeout=max(0.0, drain_deadline - time.monotonic())
+                    )
+                except queue.Empty:
+                    break
+                if item is None:
+                    reader_finished = True
+                    break
+                if isinstance(item, BaseException):
+                    reader_error = item
+                    break
+                output.append(item)
+                rendered = cargo_console_text(item) if is_cargo else item
+                if rendered:
+                    print(rendered, end="", flush=True)
+            reader.join(timeout=0.1)
+        reader.join(timeout=0.1)
+        if not reader.is_alive():
+            process.stdout.close()
+        returncode = (
+            process.returncode if process.returncode is not None else process.wait()
+        )
+
+    except KeyboardInterrupt:
+        # Cover interrupts from every point in the streaming loop, not only
+        # queue.get()/wait(): stdout rendering and queue processing can also
+        # receive SIGINT while the child process group is still alive.
+        terminate_owned_process_group()
+        reader.join(timeout=1.0)
+        if not reader.is_alive():
+            process.stdout.close()
+        raise
+    output_text = "".join(output)
+    (logdir / (slug + ".log")).write_text(output_text, encoding="utf-8")
+    if timed_out:
         returncode = 124
-    print(output, end="" if output.endswith("\n") or not output else "\n")
-    (logdir / (slug + ".log")).write_text(output, encoding="utf-8")
+    elif reader_error is not None:
+        returncode = 1
+        output_text += f"\n[CI output reader failed: {reader_error}]\n"
+        (logdir / (slug + ".log")).write_text(output_text, encoding="utf-8")
+    display_output = cargo_console_text(output_text) if is_cargo else output_text
     elapsed = int(time.monotonic() - started)
     print("::endgroup::")
     steps = os.getenv("CI_STEPS")
@@ -3027,8 +3981,6 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
                 f"{label}\t{'ok' if returncode == 0 else ('warn' if advisory else 'fail')}\t{elapsed}\n"
             )
     if returncode:
-        tail = output.splitlines()[-40:]
-        print("\n".join(tail))
         detail = (
             f"timed out after {timeout}s" if timed_out else f"exit code {returncode}"
         )
@@ -3038,7 +3990,7 @@ def run_logged(label, args, cwd=ROOT, advisory=False, env=None, timeout=None):
             with open(target, "a", encoding="utf-8") as f:
                 f.write(
                     f"### {label} ({detail})\n"
-                    + "\n".join(output.splitlines()[-25:])
+                    + "\n".join(display_output.splitlines()[-25:])
                     + "\n"
                 )
     return returncode == 0
@@ -3074,6 +4026,7 @@ def python_quality_setup():
             "install",
             "--disable-pip-version-check",
             "ruff==0.17.3",
+            "pyyaml==6.0.2",
         ],
     ):
         raise SystemExit(1)
@@ -3155,9 +4108,148 @@ def sync_markdown():
         raise SystemExit(1)
 
 
+def cleanup_native_service_runtime_e2e_containers(registry: Path) -> None:
+    try:
+        names = registry.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return
+    for name in dict.fromkeys(names):
+        if not re.fullmatch(r"gitrun-e2e-(?:systemd|openrc|runit)-[0-9a-f]{8}", name):
+            print(
+                f"WARNING: refusing unexpected native E2E container name in cleanup registry: {name!r}",
+                file=sys.stderr,
+            )
+            continue
+        try:
+            result = subprocess.run(
+                ["docker", "rm", "--force", name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(
+                f"WARNING: could not remove native E2E container {name}: {error}",
+                file=sys.stderr,
+            )
+            continue
+        if result.returncode and "no such container" not in result.stderr.lower():
+            print(
+                f"WARNING: could not remove native E2E container {name}: {result.stderr.strip()}",
+                file=sys.stderr,
+            )
+    registry.unlink(missing_ok=True)
+
+
+def native_service_runtime_e2e():
+    cargo_target_dir = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    if not cargo_target_dir.is_absolute():
+        cargo_target_dir = ROOT / cargo_target_dir
+    gnu_binary = ROOT / "canonical" / "gnu" / "gitrun"
+    musl_binary = ROOT / "canonical" / "musl" / "gitrun"
+    if not run_logged(
+        "Build native service-manager installer test driver",
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "gitrun-setup",
+            "--example",
+            "native-service-manager-e2e",
+        ],
+        timeout=1800,
+    ):
+        raise SystemExit(1)
+    installer = cargo_target_dir / "debug" / "examples" / "native-service-manager-e2e"
+    if not installer.is_file():
+        raise SystemExit("native service-manager installer test driver was not built")
+    installer.chmod(0o755)
+
+    # Alpine uses musl. Build a matching installer driver instead of trying to
+    # execute the runner's GNU/glibc binary inside the OpenRC container.
+    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    cross_binary = cargo_home / "bin" / "cross"
+    if not cross_binary.is_file():
+        install_cross()
+    if not cross_binary.is_file():
+        raise RuntimeError("cross was not installed for the musl E2E installer build")
+    musl_target = "x86_64-unknown-linux-musl"
+    if not run_logged(
+        "Build musl native service-manager installer test driver",
+        [
+            str(cross_binary),
+            "build",
+            "--locked",
+            "-p",
+            "gitrun-setup",
+            "--example",
+            "native-service-manager-e2e",
+            "--target",
+            musl_target,
+        ],
+        timeout=1800,
+    ):
+        raise SystemExit(1)
+    musl_installer = (
+        cargo_target_dir
+        / musl_target
+        / "debug"
+        / "examples"
+        / "native-service-manager-e2e"
+    )
+    if not musl_installer.is_file():
+        raise SystemExit(
+            "musl native service-manager installer test driver was not built"
+        )
+    musl_installer.chmod(0o755)
+    for binary in (gnu_binary, musl_binary):
+        if not binary.is_file():
+            raise SystemExit(
+                f"missing canonical service-manager test artifact: {binary}"
+            )
+        binary.chmod(0o755)
+        if not os.access(binary, os.X_OK):
+            raise SystemExit(
+                f"service-manager test artifact is not executable: {binary}"
+            )
+    registry_root = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()))
+    registry_root.mkdir(parents=True, exist_ok=True)
+    registry = registry_root / f"gitrun-native-service-e2e-{os.getpid()}.containers"
+    registry.write_text("", encoding="utf-8")
+    child_env = os.environ.copy()
+    child_env["GITRUN_NATIVE_SERVICE_E2E_CONTAINER_REGISTRY"] = str(registry)
+    try:
+        if not run_logged(
+            "Real PID-1 service-manager lifecycle tests",
+            [
+                sys.executable,
+                str(ROOT / "scripts/ci/test-native-service-manager-runtime.py"),
+                "--binary",
+                str(gnu_binary),
+                "--musl-binary",
+                str(musl_binary),
+                "--installer",
+                str(installer),
+                "--musl-installer",
+                str(musl_installer),
+            ],
+            env=child_env,
+            timeout=3500,
+        ):
+            raise SystemExit(1)
+    finally:
+        # run_logged owns the child process group, but Docker containers are
+        # daemon-owned and survive SIGKILL. Clean them from this parent process
+        # after timeout, interruption, or an ordinary test exit.
+        cleanup_native_service_runtime_e2e_containers(registry)
+
+
 def native_service_contracts():
     if not run_logged(
-        "Validate OpenRC, runit and native package lifecycle resources",
+        "Validate all native service-manager and package lifecycle resources",
         [sys.executable, "scripts/ci/check-native-service-managers.py"],
     ):
         raise SystemExit(1)
@@ -4062,6 +5154,7 @@ def validate_cargo_lockfiles():
 
 
 CMDS = {
+    "bootstrap": bootstrap,
     "selftest": selftest,
     "rust-source-inventory": rust_source_inventory,
     "install-verus": install_verus,
@@ -4118,6 +5211,8 @@ CMDS = {
     "rust-headless": rust_headless,
     "sync-markdown": sync_markdown,
     "native-service-contracts": native_service_contracts,
+    "repository-validation-tools": repository_validation_tools,
+    "native-service-runtime-e2e": native_service_runtime_e2e,
     "release-contracts": release_contracts,
     "python-quality": python_quality,
     "python-quality-setup": python_quality_setup,

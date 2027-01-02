@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+# Capture the service-manager state before APK replaces the service definition.
+# The privileged fix-update command consumes this one-shot record afterward.
+state_dir=/var/lib/gitrun
+[ -d "$state_dir" ] || exit 0
+[ ! -L "$state_dir" ] || exit 1
+[ "$(stat -c %u "$state_dir")" = "0" ] || exit 1
+mode="$(stat -c %a "$state_dir")"
+[ $((0$mode & 022)) -eq 0 ] || exit 1
+
+marker="$state_dir/control-manager-pre-upgrade-v1"
+# Refresh the snapshot on every upgrade attempt. A leftover marker from an
+# interrupted older upgrade must not override a later administrator choice.
+
+if [ -f /etc/init.d/gitrun-control ] || [ -f /etc/sv/gitrun-control/run ]; then
+  state=disabled
+  if [ -L /etc/runlevels/default/gitrun-control ] || [ -L /var/service/gitrun-control ]; then
+    state=enabled
+  fi
+else
+  state=legacy
+fi
+
+# A second package upgrade may run before fix-update consumes the first
+# legacy snapshot. Preserve only a trusted root-owned marker and only while
+# the migration-complete marker is absent.
+activation_marker="$state_dir/control-manager-activation-v1"
+if [ ! -e "$activation_marker" ] && [ ! -L "$activation_marker" ] && [ -f "$marker" ] && [ ! -L "$marker" ] &&
+  [ "$(stat -c %u "$marker")" = "0" ] &&
+  [ "$(stat -c %h "$marker")" = "1" ] &&
+  [ "$(stat -c %a "$marker")" = "600" ] &&
+  [ "$(cat "$marker")" = "legacy" ]; then
+  state=legacy
+fi
+
+umask 077
+temporary="$(mktemp "$state_dir/.control-manager-pre-upgrade.XXXXXX")"
+trap 'rm -f "$temporary"' EXIT HUP INT TERM
+printf '%s\n' "$state" >"$temporary"
+chmod 600 "$temporary"
+mv -f "$temporary" "$marker"
+trap - EXIT HUP INT TERM

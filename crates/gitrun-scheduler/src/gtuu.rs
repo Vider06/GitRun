@@ -49,6 +49,8 @@ pub enum GtuuError {
     Io(#[from] std::io::Error),
     #[error("GitVault secret resolution failed: {0}")]
     Vault(String),
+    #[error("GitDockRun binding state could not be verified: {0}")]
+    DockBinding(String),
     #[error("local runner image refresh failed: {0}")]
     RunnerImageRefresh(String),
 }
@@ -283,6 +285,10 @@ type SecretEnvForRepo<'a> = dyn Fn(&str) -> std::result::Result<Vec<(String, Str
 
 #[cfg(not(any(kani, verus)))]
 pub struct GtuuConfig<'a> {
+    /// Protected service state directory used for durable conversion intents.
+    pub state_dir: &'a Path,
+    /// Per-repository runner ceiling used when recovering pending conversions.
+    pub max_runners: u32,
     pub image: &'a str,
     pub repositories: &'a [String],
     pub runner_labels: &'a str,
@@ -315,6 +321,666 @@ pub struct GtuuConfig<'a> {
     pub gsr_policy_env: &'a [(String, String)],
     /// Repository-specific Docker socket compatibility policy.
     pub docker_socket_enabled_for_repo: &'a dyn Fn(&str) -> bool,
+    /// Host-mount-capable repositories require one-use runner registrations.
+    pub single_use_for_mounts_for_repo: &'a dyn Fn(&str) -> bool,
+}
+
+#[cfg(not(any(kani, verus)))]
+fn pending_conversion_directory(state_dir: &Path) -> PathBuf {
+    state_dir.join("gtuu-pending-conversions")
+}
+
+#[cfg(not(any(kani, verus)))]
+fn pending_conversion_path(state_dir: &Path, repo: &str, name: &str) -> PathBuf {
+    let mut hash = 14_695_981_039_346_656_037u64;
+    for byte in format!("{repo}\0{name}").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    pending_conversion_directory(state_dir).join(format!("{hash:016x}.intent"))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn validate_pending_conversion_directory(directory: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let metadata = fs::symlink_metadata(directory)?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(GtuuError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "GTUU pending-conversion directory must be private and service-owned",
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(kani, verus)))]
+fn persist_pending_conversion(state_dir: &Path, repo: &str, name: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let directory = pending_conversion_directory(state_dir);
+    match fs::create_dir(&directory) {
+        Ok(()) => fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    // Never chmod through a pre-existing symlink: validate the directory
+    // entry before using it as the durable marker namespace.
+    validate_pending_conversion_directory(&directory)?;
+    // The marker directory's own fsync persists its contents, but not the
+    // directory entry that first linked it into state_dir. Persist that parent
+    // entry before the old runner can be removed.
+    fs::File::open(state_dir)?.sync_all()?;
+
+    let destination = pending_conversion_path(state_dir, repo, name);
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) => {
+            use std::os::unix::fs::MetadataExt;
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.nlink() != 1
+                || metadata.uid() != unsafe { libc::geteuid() }
+                || metadata.permissions().mode() & 0o077 != 0
+            {
+                return Err(GtuuError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "existing GTUU conversion intent is not a private regular file",
+                )));
+            }
+            if fs::read_to_string(&destination)? != format!("{repo}\n{name}\n") {
+                return Err(GtuuError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "GTUU conversion intent key collision",
+                )));
+            }
+            // Make a pre-existing marker durable before recovery relies on it.
+            fs::File::open(&directory)?.sync_all()?;
+            return Ok(destination);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = directory.join(format!(".{}-{nonce:x}.tmp", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let result = (|| {
+        let mut file = options.open(&temporary)?;
+        file.write_all(format!("{repo}\n{name}\n").as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary, &destination)?;
+        fs::File::open(&directory)?.sync_all()?;
+        Ok::<(), std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    Ok(destination)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn remove_pending_conversion(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            if let Some(parent) = path.parent() {
+                fs::File::open(parent)?.sync_all()?;
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn load_pending_conversions(state_dir: &Path) -> Result<Vec<(PathBuf, String, String)>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let directory = pending_conversion_directory(state_dir);
+    let metadata = match fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(GtuuError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "GTUU pending-conversion directory is not private and service-owned",
+        )));
+    }
+
+    let mut pending = Vec::new();
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("intent") {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.permissions().mode() & 0o077 != 0
+        {
+            return Err(GtuuError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "GTUU pending-conversion intent is not a private regular file",
+            )));
+        }
+        let mut options = fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let file = options.open(&path)?;
+        let mut contents = String::new();
+        file.take(4097).read_to_string(&mut contents)?;
+        if contents.len() > 4096 {
+            return Err(GtuuError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "GTUU pending-conversion intent exceeds its size limit",
+            )));
+        }
+        let mut lines = contents.lines();
+        let repo = lines.next().unwrap_or_default().to_owned();
+        let name = lines.next().unwrap_or_default().to_owned();
+        if lines.next().is_some()
+            || !valid_pending_repository(&repo)
+            || !valid_pending_runner_name(&name)
+            || pending_conversion_path(state_dir, &repo, &name) != path
+        {
+            return Err(GtuuError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "GTUU pending-conversion intent is malformed",
+            )));
+        }
+        pending.push((path, repo, name));
+    }
+    // A visible intent may have been renamed into this directory immediately
+    // before a crash. Make its directory entry durable before callers use the
+    // marker to retire a runner.
+    fs::File::open(&directory)?.sync_all()?;
+    Ok(pending)
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn pending_conversion_count(state_dir: &Path, repo: &str) -> Result<u32> {
+    pending_conversion_count_excluding_live(state_dir, repo, &std::collections::HashSet::new())
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn pending_conversion_count_excluding_live(
+    state_dir: &Path,
+    repo: &str,
+    live_runner_names: &std::collections::HashSet<String>,
+) -> Result<u32> {
+    let count = load_pending_conversions(state_dir)?
+        .iter()
+        .filter(|(_, pending_repo, name)| {
+            pending_repo.eq_ignore_ascii_case(repo) && !live_runner_names.contains(name)
+        })
+        .count();
+    Ok(count.min(u32::MAX as usize) as u32)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn valid_pending_repository(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && !name.is_empty()
+        && !name.contains('/')
+        && [owner, name].iter().all(|part| {
+            part.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+}
+
+#[cfg(not(any(kani, verus)))]
+fn valid_pending_runner_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+#[cfg(not(any(kani, verus)))]
+struct SingleUseRunnerSpec<'a> {
+    repo: &'a str,
+    name: &'a str,
+    image: &'a str,
+    registration_token: &'a str,
+    secret_env: &'a [(String, String)],
+    docker_socket_enabled: bool,
+}
+
+#[cfg(not(any(kani, verus)))]
+fn create_single_use_runner(
+    client: &GitHubClient,
+    config: &GtuuConfig,
+    runner: SingleUseRunnerSpec<'_>,
+) -> Result<bool> {
+    docker::create_runner(&crate::docker::RunnerSpec {
+        name: runner.name,
+        repo: runner.repo,
+        permanent: true,
+        registration_token: runner.registration_token,
+        image: runner.image,
+        labels: config.runner_labels,
+        no_default_labels: false,
+        ephemeral: true,
+        disable_update: config.disable_update,
+        cpus: config.cpus,
+        memory: config.memory,
+        pids_limit: config.pids_limit,
+        shared_cache_volume: config.shared_cache_volume,
+        cache_scope: config.cache_scope,
+        network: config.network,
+        seccomp_profile: config.seccomp_profile,
+        apparmor_profile: config.apparmor_profile,
+        docker_socket_gid: config.docker_socket_gid,
+        runner_home_size: config.runner_home_size,
+        home_backend: config.runner_home_backend,
+        rootfs_read_only: config.runner_rootfs_read_only,
+        secret_env: runner.secret_env,
+        gsr_policy_env: config.gsr_policy_env,
+        is_windows: false,
+        workflow_job_name: None,
+        workflow_run_id: None,
+        workflow_job_id: None,
+        workload_routing_id: None,
+        prewarm_workload_id: None,
+        prewarm_target_epoch: None,
+        prewarm_hold_until_epoch: None,
+        dock_target: false,
+        docker_socket_enabled: runner.docker_socket_enabled,
+        docker_socket_hardening: config.docker_socket_hardening,
+        windows_hyperv_isolation: config.runner_windows_hyperv_isolation,
+    })?;
+    wait_for_online(client, runner.repo, runner.name, config.online_wait_timeout)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn other_live_runner_count<'a>(
+    converting_name: &str,
+    containers: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> u32 {
+    containers
+        .into_iter()
+        .filter(|(name, status)| {
+            if *name == converting_name {
+                return false;
+            }
+            // Match the planner: only an explicitly exited container is
+            // unoccupied. Created, dead, removing, paused, and unknown states
+            // remain reserved until Docker reports the exact terminal state.
+            !status.trim().eq_ignore_ascii_case("exited")
+        })
+        .count()
+        .min(u32::MAX as usize) as u32
+}
+
+#[cfg(not(any(kani, verus)))]
+fn nonlocal_managed_runner_count<'a>(
+    converting_name: &str,
+    runners: impl IntoIterator<Item = (&'a str, bool, bool, bool)>,
+) -> u32 {
+    runners
+        .into_iter()
+        .filter(|(name, active, represented_by_local_container, managed)| {
+            *name != converting_name && *active && !*represented_by_local_container && *managed
+        })
+        .count()
+        .min(u32::MAX as usize) as u32
+}
+
+#[cfg(not(any(kani, verus)))]
+fn runner_is_dock_bound(config: &GtuuConfig, repo: &str, name: &str) -> Result<bool> {
+    crate::api_service::is_dock_bound(config.state_dir, repo, name).map_err(GtuuError::DockBinding)
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn has_pending_conversions(state_dir: &Path) -> Result<bool> {
+    Ok(!load_pending_conversions(state_dir)?.is_empty())
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn has_pending_conversion_for_runner(
+    state_dir: &Path,
+    repository: &str,
+    runner_name: &str,
+) -> Result<bool> {
+    Ok(load_pending_conversions(state_dir)?
+        .iter()
+        .any(|(_, repo, name)| repo.eq_ignore_ascii_case(repository) && name == runner_name))
+}
+
+#[cfg(not(any(kani, verus)))]
+pub fn recover_pending_conversions(
+    client: &GitHubClient,
+    config: &GtuuConfig,
+    repository_filter: Option<&str>,
+    new_image_id: &str,
+) -> Result<u32> {
+    let mut recovered = 0u32;
+    for (marker, repo, name) in load_pending_conversions(config.state_dir)? {
+        if !config
+            .repositories
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(&repo))
+            || repository_filter.is_some_and(|filter| !repo.eq_ignore_ascii_case(filter))
+        {
+            continue;
+        }
+        // GSR bans apply to pending recovery exactly as they do to ordinary
+        // runner creation. Read failures fail closed and leave the durable
+        // intent untouched; banned repositories are deferred before any
+        // inventory, cleanup, token request, deregistration, or provisioning.
+        let ban_store = crate::gsr_poll::BanStore::load(config.state_dir).map_err(|error| {
+            GtuuError::Docker(docker::DockerError::Command(format!(
+                "cannot safely recover pending conversion for {repo}: GSR ban state is unreadable: {error}"
+            )))
+        })?;
+        if ban_store.is_banned(&repo) {
+            continue;
+        }
+
+        // A persistent GitDockRun binding outlives the GitHub job's busy
+        // state. Do not let pending conversion recovery destroy its container
+        // or runner home; an unreadable registry is an error, never "unbound".
+        if runner_is_dock_bound(config, &repo, &name)? {
+            continue;
+        }
+        // Resolve pending recovery only through the GitRun-managed inventory.
+        // A Docker name is mutable and may have been claimed by an unrelated
+        // container after the original runner was removed. The inventory is
+        // filtered by both GitRun's managed-runner marker and repository label,
+        // and carries the immutable container ID used for every destructive
+        // operation below.
+        let inventory = docker::managed_containers(&repo)?;
+        let managed = inventory.iter().find(|container| container.name == name);
+        let container_id = match managed {
+            Some(container) => {
+                let current_id = docker::container_id(&name)?;
+                if current_id.as_deref() != Some(container.id.as_str()) {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} found a Docker name collision; refusing to touch a container whose identity changed"
+                    )).into());
+                }
+                let managed_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.managed",
+                )?;
+                let repo_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.repo",
+                )?;
+                if managed_label.as_deref() != Some("true")
+                    || repo_label.as_deref() != Some(repo.as_str())
+                {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} has missing or mismatched GitRun ownership labels"
+                    )).into());
+                }
+                let permanent_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.permanent",
+                )?;
+                let dynamic_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.dynamic",
+                )?;
+                let ephemeral_label = docker::container_label_on(
+                    &docker::DockerHost::Local,
+                    &container.id,
+                    "gitrun.ephemeral",
+                )?;
+                let parse_bool = |label: Option<String>, key: &str| -> Result<bool> {
+                    match label.as_deref() {
+                        Some("true") => Ok(true),
+                        Some("false") => Ok(false),
+                        _ => Err(docker::DockerError::Command(format!(
+                            "pending GTUU recovery for {repo}/{name} has a missing or invalid {key} ownership label"
+                        ))
+                        .into()),
+                    }
+                };
+                let permanent = parse_bool(permanent_label, "gitrun.permanent")?;
+                let dynamic = parse_bool(dynamic_label, "gitrun.dynamic")?;
+                let ephemeral = match ephemeral_label.as_deref() {
+                    Some("true") => true,
+                    Some("false") | None => false,
+                    Some(_) => {
+                        return Err(docker::DockerError::Command(format!(
+                            "pending GTUU recovery for {repo}/{name} has an invalid gitrun.ephemeral ownership label"
+                        ))
+                        .into());
+                    }
+                };
+                if permanent == dynamic || permanent != container.permanent {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} has inconsistent permanent/dynamic ownership labels"
+                    )).into());
+                }
+                Some((container.id.clone(), ephemeral))
+            }
+            None => {
+                if docker::container_id(&name)?.is_some() {
+                    return Err(docker::DockerError::Command(format!(
+                        "pending GTUU recovery for {repo}/{name} found a container without matching GitRun ownership labels; refusing to modify it"
+                    )).into());
+                }
+                None
+            }
+        };
+        match container_id {
+            Some((container_id, ephemeral)) => {
+                if ephemeral {
+                    let initial_status = docker::container_status(&container_id)?;
+                    let failed_before_registration = matches!(
+                        initial_status.as_deref(),
+                        Some("created" | "exited" | "dead")
+                    );
+                    if !failed_before_registration
+                        && wait_for_online(client, &repo, &name, config.online_wait_timeout)?
+                    {
+                        remove_pending_conversion(&marker)?;
+                        recovered = recovered.saturating_add(1);
+                    } else if failed_before_registration
+                        || matches!(
+                            docker::container_status(&container_id)?.as_deref(),
+                            Some("created" | "exited" | "dead")
+                        )
+                    {
+                        // A replacement that exited before registration can never
+                        // become online. Keep a still-booting container untouched,
+                        // but safely recreate a confirmed failed replacement.
+                        let runners = client.list_runners(&repo)?;
+                        let runner = runners.iter().find(|runner| runner.name == name);
+                        if runner.is_some_and(|runner| runner.busy) {
+                            continue;
+                        }
+                        // Match the missing-container recovery path: do not retire
+                        // a failed replacement unless another runner slot is available.
+                        let inventory = docker::managed_containers(&repo)?;
+                        let docker_occupied = other_live_runner_count(
+                            &name,
+                            inventory.iter().map(|container| {
+                                (container.name.as_str(), container.status.as_str())
+                            }),
+                        );
+                        let nonlocal_occupied = nonlocal_managed_runner_count(
+                            &name,
+                            runners.iter().map(|runner| {
+                                (
+                                    runner.name.as_str(),
+                                    runner.is_online() || runner.busy,
+                                    inventory
+                                        .iter()
+                                        .any(|container| container.name == runner.name),
+                                    runner.labels.iter().any(|label| {
+                                        label.name == "gitrun" || label.name == "gitrun-ci"
+                                    }),
+                                )
+                            }),
+                        );
+                        if docker_occupied.saturating_add(nonlocal_occupied) >= config.max_runners {
+                            continue;
+                        }
+                        let registration_token = client.registration_token(&repo)?;
+                        let secret_env =
+                            (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
+                        let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
+                        #[cfg(target_os = "linux")]
+                        let dock_lifecycle_guard = Some(
+                            crate::api_service::acquire_gitdock_lifecycle_guard(config.state_dir)
+                                .map_err(GtuuError::DockBinding)?,
+                        );
+                        #[cfg(not(target_os = "linux"))]
+                        let dock_lifecycle_guard: Option<()> = None;
+                        if runner_is_dock_bound(config, &repo, &name)? {
+                            continue;
+                        }
+                        if docker::container_id(&name)?.as_deref() != Some(container_id.as_str()) {
+                            return Err(docker::DockerError::Command(format!(
+                                "pending GTUU recovery for {repo}/{name} changed Docker identity before retirement"
+                            )).into());
+                        }
+                        if let Some(runner) = runner {
+                            client.delete_runner(&repo, runner.id)?;
+                        }
+                        docker::remove_container(&container_id)?;
+                        // The old identity is retired. Do not serialize unrelated
+                        // GitDockRun CONNECT requests behind replacement registration.
+                        drop(dock_lifecycle_guard);
+                        if create_single_use_runner(
+                            client,
+                            config,
+                            SingleUseRunnerSpec {
+                                repo: &repo,
+                                name: &name,
+                                image: new_image_id,
+                                registration_token: &registration_token,
+                                secret_env: &secret_env,
+                                docker_socket_enabled,
+                            },
+                        )? {
+                            remove_pending_conversion(&marker)?;
+                            recovered = recovered.saturating_add(1);
+                        }
+                    }
+                } else if update_one(
+                    client,
+                    config,
+                    &repo,
+                    &name,
+                    &container_id,
+                    new_image_id,
+                    false,
+                )? == UpdateOutcome::Updated
+                {
+                    recovered = recovered.saturating_add(1);
+                }
+            }
+            None => {
+                // Reconciliation may already have restored this repository's
+                // capacity under a fresh runner name while the durable intent
+                // still refers to the removed name. Do not recreate the old
+                // name on top of that capacity: with max_runners=1 this would
+                // produce two runners. Defer recovery until the other managed
+                // container is gone; the intent remains durable and continues
+                // to reserve the conversion slot. Unknown Docker states count
+                // as occupied (fail closed).
+                let inventory = docker::managed_containers(&repo)?;
+                let runners = client.list_runners(&repo)?;
+                let docker_occupied = other_live_runner_count(
+                    &name,
+                    inventory
+                        .iter()
+                        .map(|container| (container.name.as_str(), container.status.as_str())),
+                );
+                // VM-backed and remote-Docker runners do not appear in the
+                // local daemon inventory. Count their live GitHub registrations
+                // when they carry GitRun's managed runner labels, avoiding
+                // double-counting registrations already represented by Docker.
+                let nonlocal_occupied = nonlocal_managed_runner_count(
+                    &name,
+                    runners.iter().map(|runner| {
+                        (
+                            runner.name.as_str(),
+                            runner.is_online() || runner.busy,
+                            inventory
+                                .iter()
+                                .any(|container| container.name == runner.name),
+                            runner
+                                .labels
+                                .iter()
+                                .any(|label| label.name == "gitrun" || label.name == "gitrun-ci"),
+                        )
+                    }),
+                );
+                let other_occupied = docker_occupied.saturating_add(nonlocal_occupied);
+                if other_occupied >= config.max_runners {
+                    continue;
+                }
+
+                // Docker may have removed the old container successfully while
+                // quota cleanup failed. Retry registered storage cleanup before
+                // provisioning a replacement; never reuse an unverified home.
+                crate::runner_home_storage::cleanup_registered(
+                    Path::new("/var/lib/gitrun/runner-homes"),
+                    &name,
+                )
+                .map_err(|error| GtuuError::Docker(crate::docker::DockerError::Command(error)))?;
+                let registration_token = client.registration_token(&repo)?;
+                let secret_env = (config.secret_env_for_repo)(&repo).map_err(GtuuError::Vault)?;
+                let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(&repo);
+                if let Some(runner) = runners.iter().find(|runner| runner.name == name) {
+                    if runner.busy {
+                        continue;
+                    }
+                    client.delete_runner(&repo, runner.id)?;
+                }
+                if create_single_use_runner(
+                    client,
+                    config,
+                    SingleUseRunnerSpec {
+                        repo: &repo,
+                        name: &name,
+                        image: new_image_id,
+                        registration_token: &registration_token,
+                        secret_env: &secret_env,
+                        docker_socket_enabled,
+                    },
+                )? {
+                    remove_pending_conversion(&marker)?;
+                    recovered = recovered.saturating_add(1);
+                }
+            }
+        }
+    }
+    Ok(recovered)
 }
 
 /// Updates every permanent container for the configured repositories whose
@@ -346,7 +1012,12 @@ pub fn update_permanent_containers_with_options(
     docker::ensure_shared_cache_volume(config.shared_cache_volume)?;
     let new_image_id = pull_image(config.image)?;
 
-    let mut updated = 0u32;
+    // Resume conversions whose old container was already removed by a prior
+    // GTUU attempt. The durable marker preserves the repo/name inventory even
+    // when GitHub registration or the Docker container is temporarily absent.
+    let mut updated =
+        recover_pending_conversions(client, config, repository_filter, &new_image_id)?;
+
     for repo in config
         .repositories
         .iter()
@@ -361,6 +1032,7 @@ pub fn update_permanent_containers_with_options(
                 config,
                 repo,
                 &container.name,
+                &container.id,
                 &new_image_id,
                 force_replace,
             )? == UpdateOutcome::Updated
@@ -464,13 +1136,114 @@ fn update_one(
     config: &GtuuConfig,
     repo: &str,
     name: &str,
+    expected_container_id: &str,
     new_image_id: &str,
     force_replace: bool,
 ) -> Result<UpdateOutcome> {
-    let old_image_id = match current_image_id(name)? {
+    let ban_store = crate::gsr_poll::BanStore::load(config.state_dir).map_err(|error| {
+        GtuuError::Docker(docker::DockerError::Command(format!(
+            "cannot safely update runner {repo}/{name}: GSR ban state is unreadable: {error}"
+        )))
+    })?;
+    if ban_store.is_banned(repo) {
+        return Ok(UpdateOutcome::Busy);
+    }
+    let current_id = docker::container_id(name)?;
+    if current_id.as_deref() != Some(expected_container_id) {
+        return Err(docker::DockerError::Command(format!(
+            "GTUU runner {repo}/{name} changed Docker identity before update; refusing to act on a replacement container"
+        ))
+        .into());
+    }
+    let old_image_id = match current_image_id(expected_container_id)? {
         UpdateCurrentImage::Present(id) => id,
         UpdateCurrentImage::Missing => return Ok(UpdateOutcome::Missing),
     };
+    // This guard covers both reusable-to-ephemeral conversion and ordinary
+    // image replacement. A bound runner is not replaceable even when GitHub
+    // reports it idle; registry read failures are propagated fail-closed.
+    if runner_is_dock_bound(config, repo, name)? {
+        return Ok(UpdateOutcome::Busy);
+    }
+    let require_single_use = (config.single_use_for_mounts_for_repo)(repo);
+    let ephemeral_mismatch =
+        require_single_use && !docker::container_is_ephemeral(expected_container_id)?;
+
+    if ephemeral_mismatch {
+        // Never overlap an old reusable runner with its one-use replacement:
+        // both registrations would be eligible for the same queued jobs until
+        // the old one was removed. Drain first, then recreate fail-closed.
+        let runners = client.list_runners(repo)?;
+        let runner = runners.iter().find(|runner| runner.name == name);
+        if runner.is_some_and(|runner| runner.busy)
+            || (runner.is_none()
+                && client
+                    .find_active_workflow_job_for_runner(repo, name)?
+                    .is_some())
+        {
+            // A missing runner registration is not proof that its container
+            // is idle: an in-progress workflow may outlive that registration.
+            return Ok(UpdateOutcome::Busy);
+        }
+        // Complete every fallible credential/policy lookup before removing
+        // the only inventory entry GTUU can use to retry this conversion.
+        // A temporary GitHub outage or Vault error must leave the reusable
+        // runner intact for the next reconciliation.
+        let registration_token = client.registration_token(repo)?;
+        let secret_env = (config.secret_env_for_repo)(repo).map_err(GtuuError::Vault)?;
+        let docker_socket_enabled = (config.docker_socket_enabled_for_repo)(repo);
+
+        // Serialize the retirement decision with GitDockRun binding publication.
+        // Recheck both the binding and immutable container identity after taking
+        // the guard; a binding committed while credentials were being resolved
+        // must prevent deregistration and removal.
+        #[cfg(target_os = "linux")]
+        let _dock_lifecycle_guard =
+            crate::api_service::acquire_gitdock_lifecycle_guard(config.state_dir)
+                .map_err(GtuuError::DockBinding)?;
+        if runner_is_dock_bound(config, repo, name)? {
+            return Ok(UpdateOutcome::Busy);
+        }
+        if docker::container_id(name)?.as_deref() != Some(expected_container_id) {
+            return Err(docker::DockerError::Command(format!(
+                "GTUU runner {repo}/{name} changed Docker identity before retirement"
+            ))
+            .into());
+        }
+
+        // Persist intent before removing the only Docker/GitHub inventory
+        // entry for this runner. Token/Vault outages and later creation failures
+        // can then be retried by a subsequent GTUU invocation.
+        let marker = persist_pending_conversion(config.state_dir, repo, name)?;
+
+        if let Some(runner) = runner {
+            client.delete_runner(repo, runner.id)?;
+        }
+        docker::remove_container(expected_container_id)?;
+        // The binding decision and old-container retirement are now complete.
+        // Do not hold the lifecycle lock while Docker creates the replacement
+        // or while GitHub registration becomes visible.
+        #[cfg(target_os = "linux")]
+        drop(_dock_lifecycle_guard);
+
+        if !create_single_use_runner(
+            client,
+            config,
+            SingleUseRunnerSpec {
+                repo,
+                name,
+                image: new_image_id,
+                registration_token: &registration_token,
+                secret_env: &secret_env,
+                docker_socket_enabled,
+            },
+        )? {
+            return Ok(UpdateOutcome::Offline);
+        }
+        remove_pending_conversion(&marker)?;
+        return Ok(UpdateOutcome::Updated);
+    }
+
     if old_image_id == new_image_id && !force_replace {
         return Ok(UpdateOutcome::Current);
     }
@@ -499,7 +1272,7 @@ fn update_one(
         image: config.image,
         labels: config.runner_labels,
         no_default_labels: false,
-        ephemeral: config.ephemeral,
+        ephemeral: config.ephemeral || require_single_use,
         disable_update: config.disable_update,
         cpus: config.cpus,
         memory: config.memory,
@@ -535,11 +1308,24 @@ fn update_one(
         return Ok(UpdateOutcome::Offline);
     }
 
+    #[cfg(target_os = "linux")]
+    let _dock_lifecycle_guard =
+        crate::api_service::acquire_gitdock_lifecycle_guard(config.state_dir)
+            .map_err(GtuuError::DockBinding)?;
+    if runner_is_dock_bound(config, repo, name)? {
+        return Ok(UpdateOutcome::Busy);
+    }
+    if docker::container_id(name)?.as_deref() != Some(expected_container_id) {
+        return Err(docker::DockerError::Command(format!(
+            "GTUU runner {repo}/{name} changed Docker identity before retirement"
+        ))
+        .into());
+    }
     if let Some(runner) = runner {
         client.delete_runner(repo, runner.id)?;
     }
 
-    if let Err(error) = docker::remove_container(name) {
+    if let Err(error) = docker::remove_container(expected_container_id) {
         // The replacement has already appeared online and may have accepted a
         // job between the last API poll and this Docker failure. Never remove
         // it as cleanup: preserve the potentially busy, registered runner and
@@ -615,6 +1401,116 @@ fn wait_for_online(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_conversion_count_is_scoped_to_repository() {
+        let dir =
+            std::env::temp_dir().join(format!("gitrun-gtuu-pending-count-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let first = persist_pending_conversion(&dir, "owner/one", "runner-one").unwrap();
+        let second = persist_pending_conversion(&dir, "owner/two", "runner-two").unwrap();
+
+        assert_eq!(pending_conversion_count(&dir, "owner/one").unwrap(), 1);
+        assert_eq!(pending_conversion_count(&dir, "OWNER/TWO").unwrap(), 1);
+        assert_eq!(
+            pending_conversion_count_excluding_live(
+                &dir,
+                "owner/one",
+                &std::collections::HashSet::from(["runner-one".to_owned()]),
+            )
+            .unwrap(),
+            0,
+            "a replacement already present in live inventory must not reserve a second slot"
+        );
+        assert_eq!(pending_conversion_count(&dir, "owner/three").unwrap(), 0);
+
+        remove_pending_conversion(&first).unwrap();
+        remove_pending_conversion(&second).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pending_conversion_recovery_defers_when_reconciliation_restored_capacity() {
+        // Simulate max_runners=1: the original runner was removed during a
+        // failed conversion, then reconciliation restored capacity under a
+        // fresh name. Recovery must not recreate the original name alongside
+        // that replacement, even if the replacement is currently busy.
+        let inventory = [
+            ("replacement-runner", "Up 12 seconds"),
+            ("stopped-runner", "exited"),
+        ];
+        assert_eq!(
+            other_live_runner_count("original-runner", inventory.iter().copied()),
+            1
+        );
+        assert_eq!(
+            other_live_runner_count("replacement-runner", inventory.iter().copied()),
+            0
+        );
+        assert_eq!(
+            other_live_runner_count("original-runner", inventory.iter().copied()),
+            1
+        );
+        // A single surviving runner fills max=1 but leaves capacity at max=2.
+        assert!(
+            other_live_runner_count("original-runner", [("replacement", "Up 12 seconds")]) >= 1
+        );
+        assert!(other_live_runner_count("original-runner", [("replacement", "Up 12 seconds")]) < 2);
+        assert_eq!(
+            other_live_runner_count("original-runner", [("stopped-runner", "exited")]),
+            0
+        );
+    }
+
+    #[test]
+    fn pending_conversion_counts_live_vm_runners_without_double_counting_local_ones() {
+        let runners = [
+            ("vm-runner", true, false, true),
+            ("remote-docker-runner", true, false, true),
+            ("local-runner", true, true, true),
+            ("offline-vm-runner", false, false, true),
+            ("unmanaged-runner", true, false, false),
+            ("original-runner", true, false, true),
+        ];
+        assert_eq!(
+            nonlocal_managed_runner_count("original-runner", runners),
+            2,
+            "live VM/remote runners count, while local, offline, unmanaged and converting runners do not"
+        );
+    }
+
+    #[test]
+    fn pending_conversion_occupancy_matches_planner_for_non_exited_states() {
+        for status in [
+            "dead",
+            "removing",
+            "paused",
+            "created",
+            "status unavailable",
+        ] {
+            assert_eq!(
+                other_live_runner_count("old-runner", [("other-runner", status)]),
+                1,
+                "{status} must remain occupied like the planner's Starting state"
+            );
+        }
+        assert_eq!(
+            other_live_runner_count("old-runner", [("other-runner", "exited")]),
+            0
+        );
+    }
+
+    #[test]
+    fn pending_conversion_recovery_fails_closed_on_unknown_container_status() {
+        assert_eq!(
+            other_live_runner_count(
+                "original-runner",
+                [("replacement-runner", "status unavailable")]
+            ),
+            1
+        );
+    }
 
     #[test]
     fn lock_prevents_concurrent_acquire() {

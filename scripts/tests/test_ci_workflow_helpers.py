@@ -114,5 +114,218 @@ class ArchiveMemberTests(unittest.TestCase):
                 CI.find_archive_file(root, "docker", "docker-cli")
 
 
+class WorkflowExecutionContractTests(unittest.TestCase):
+    def test_run_step_indentation_is_not_fixed_to_eight_spaces(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_workflow_contracts", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    steps:
+        - name: bootstrap
+          run: python3 scripts/ci/ci-workflow.py bootstrap
+  summary:
+    steps:
+        - name: summary
+          run: python3 scripts/ci/ci-workflow.py summary
+"""
+        self.assertEqual(helper.ci_execution_contract_errors(workflow), [])
+
+    def test_summary_requires_verification_attestation_when_present(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_workflow_summary_contracts", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  bootstrap:
+    steps:
+      - name: bootstrap
+        run: python3 scripts/ci/ci-workflow.py bootstrap
+  verification-attestation:
+    steps:
+      - name: attestation
+        run: python3 scripts/ci/ci-workflow.py attestation
+  summary:
+    needs: cargo-lock
+    steps:
+      - name: summary
+        run: python3 scripts/ci/ci-workflow.py summary
+"""
+        errors = helper.ci_execution_contract_errors(workflow)
+        self.assertTrue(
+            any(
+                "summary must depend on verification-attestation" in error
+                for error in errors
+            )
+        )
+        valid_workflow = workflow.replace(
+            "needs: cargo-lock", "needs: verification-attestation"
+        )
+        self.assertEqual(helper.ci_execution_contract_errors(valid_workflow), [])
+
+    def test_matrix_parallelism_contract_accepts_flow_and_block_mappings(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_matrix_contracts", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  flow: {strategy: {matrix: {os: [linux]}, max-parallel: 4}}
+  block:
+    strategy:
+      matrix:
+        os: [linux]
+      max-parallel: 4
+"""
+        self.assertEqual(helper.ci_matrix_parallelism_contract_errors(workflow), [])
+        invalid_flow = workflow.replace("max-parallel: 4", "max-parallel: 3", 1)
+        self.assertTrue(
+            any(
+                "flow matrix must set strategy.max-parallel: 4" in error
+                for error in helper.ci_matrix_parallelism_contract_errors(invalid_flow)
+            )
+        )
+        invalid_block = workflow.replace(
+            "max-parallel: 4", "max-parallel: 2", 1
+        ).replace("max-parallel: 4", "max-parallel: 3")
+        self.assertTrue(
+            any(
+                "block matrix must set strategy.max-parallel: 4" in error
+                for error in helper.ci_matrix_parallelism_contract_errors(invalid_block)
+            )
+        )
+
+    def test_unnamed_run_step_is_checked(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location("gitrun_workflow_contracts_unnamed", helper_path)
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  build:
+    steps:
+      - run: echo unsafe
+  summary:
+    steps: []
+"""
+        errors = helper.ci_execution_contract_errors(workflow)
+        self.assertTrue(
+            any(
+                "every CI workflow run step must invoke a Python entry point" in error
+                for error in errors
+            )
+        )
+
+    def test_compound_python_run_step_is_rejected(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        helper_path = ROOT / "scripts" / "ci" / "workflow_contracts.py"
+        spec = spec_from_file_location(
+            "gitrun_workflow_contracts_compound", helper_path
+        )
+        assert spec is not None and spec.loader is not None
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+
+        workflow = """name: test
+jobs:
+  build:
+    steps:
+      - name: bootstrap
+        run: python3 scripts/ci/ci-workflow.py bootstrap
+      - run: python3 scripts/ci/ci-workflow.py check && echo unsafe
+  summary:
+    steps: []
+"""
+        errors = helper.ci_execution_contract_errors(workflow)
+        self.assertTrue(
+            any(
+                "every CI workflow run step must invoke a Python entry point" in error
+                for error in errors
+            )
+        )
+
+
+class CargoConsoleJsonTests(unittest.TestCase):
+    def test_non_object_json_is_preserved_as_plain_cargo_output(self) -> None:
+        output = "42\n[]\nnull\n"
+        self.assertEqual(CI.cargo_console_text(output), output)
+        CI.cargo_json_annotations(output, render=False)
+
+    def test_formal_cargo_filter_preserves_non_object_json(self) -> None:
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        formal_path = ROOT / "scripts" / "ci" / "ci-formal.py"
+        spec = spec_from_file_location("gitrun_ci_formal", formal_path)
+        assert spec is not None and spec.loader is not None
+        formal = module_from_spec(spec)
+        spec.loader.exec_module(formal)
+
+        for line in ("42", "[]", "null"):
+            original = line + "\n"
+            self.assertEqual(formal.cargo_console_line(original), original)
+
+    def test_non_object_json_preserves_command_log_and_failure_result(self) -> None:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cargo = root / "cargo"
+            cargo.write_text(
+                "#!/bin/sh\nprintf '42\\n[]\\nnull\\n'\nexit 7\n",
+                encoding="utf-8",
+            )
+            cargo.chmod(0o755)
+            logs = root / "logs"
+            steps = root / "steps"
+            with patch.dict(
+                os.environ,
+                {
+                    "CI_LOGS": str(logs),
+                    "CI_STEPS": str(steps),
+                    "CI_TAILS": str(root / "tails"),
+                },
+                clear=False,
+            ):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertFalse(
+                        CI.run_cargo_group(
+                            [("non-object-json", [str(cargo), "--message-format=json"])]
+                        )
+                    )
+
+            self.assertEqual(
+                (logs / "non-object-json.log").read_text(encoding="utf-8"),
+                "42\n[]\nnull\n",
+            )
+            self.assertRegex(
+                steps.read_text(encoding="utf-8"),
+                r"^non-object-json\tfail\t\d+\n$",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,9 +33,7 @@ Docker runners, while Smart Fast Stop can request cancellation of an entire
 GitHub workflow run under its own Automation-mode, repository-allowlist,
 threshold and fresh GSR-authorization checks. Both are disabled by default and
 require real-host validation before production use. An accepted cancellation
-request is not proof that every runner process has exited. VM-backed workloads
-are deferred by adaptive resource management until per-VM capacity probing is
-available. See [the Kitty guide](SMART_SCHEDULER.md).
+request is not proof that every runner process has exited. VM provisioning is a separate infrastructure capability and does not provide a runner-routing exception: GitRun runner containers require the local Linux Docker daemon. Adaptive resource management does not provision or route runner workloads to guest Docker daemons. See [the Kitty guide](SMART_SCHEDULER.md).
 
 ## Docker socket access is host-level privilege
 
@@ -56,7 +54,7 @@ GitRun also applies Docker-level hardening to Linux runners by default: all Linu
 
 The hardening can only be disabled through the explicit unsafe-runner configuration gate.
 
-Windows runners are only created against configured VM-backed Docker daemons, never the local Linux daemon. They retain the common CPU/memory/network/cache policy, do not receive Linux-only filesystem/capability flags, and request Hyper-V container isolation by default for an additional Windows kernel boundary. Disabling Hyper-V isolation requires the explicit unsafe-runner gate. The VM remains the primary guest boundary for Windows runners.
+Windows runner workloads and Windows runner routing are unsupported. GitRun accepts runner containers only on the local Linux Docker daemon; VM provisioning and guest management remain separate infrastructure capabilities and do not make Windows workloads routable.
 
 ## Git\*Run API trust boundary
 
@@ -84,15 +82,15 @@ GitDockRun's dock-only lifecycle marker is stored in a dedicated per-container c
 
 Linux runner containers mount their root filesystem read-only by default. Writable state is explicitly provided through:
 
-- a per-runner Docker volume at `/home/runner/actions-runner`;
+- a bounded tmpfs directory at `/home/runner/actions-runner`; XFS and Btrfs runner-home backends are currently disabled.
 - a 256 MiB tmpfs at `/tmp`;
 - a small tmpfs at `/run/gitrun`;
 - a mounted package-manager cache volume;
 - the optional Docker socket and GitRun API socket mounts when their policies allow them.
 
-This is a read-only-root sandbox for normal Linux runner containers. It deliberately means that workflows needing to mutate the base operating-system filesystem should use a prepared runner image from the Premade ecosystem rather than relying on `apt install`-style mutation. Disabling the read-only root requires the explicit unsafe-runner gate.
+The bounded tmpfs runner-home backend is currently the only accepted backend and enforces `GITRUN_RUNNER_HOME_SIZE` through Docker's configured `size=` mount option. XFS project-quota and Btrfs qgroup-backed runner homes are disabled because their quota enforcement is not yet protected against changes from inside the runner container. Existing runners retained across an upgrade may keep their previous home backend and size until recreated. Operators should preserve any needed runner-home data, drain those runners, and recreate them to apply the bounded tmpfs configuration. Docker named volumes are rejected because their local driver does not provide a per-volume capacity limit. The bounded tmpfs backend remains the safe default and charges its pages against the container memory limit. Workflows needing to mutate the base operating-system filesystem should use a prepared runner image from the Premade ecosystem rather than relying on apt install-style mutation. Disabling the read-only root requires the explicit unsafe-runner gate.
 
-Windows runners are always routed to configured VM-backed Docker daemons; GitRun never silently falls back to the local Linux daemon for a Windows workload. They receive the common CPU, memory, network and cache policy and request Hyper-V container isolation by default. Linux-only read-only-root/tmpfs/PID/capability primitives are not silently emulated. Disabling Hyper-V container isolation requires the explicit unsafe-runner gate. The VM remains the primary guest boundary for Windows runners.
+Windows runner workloads and remote Docker-host routing are unsupported. GitRun accepts runner containers only on the local Linux Docker daemon; VM provisioning remains a separate infrastructure concern and does not provide a supported runner-routing exception.
 
 The Docker socket remains a separate host-authority boundary: a runner explicitly granted it can control the Docker daemon and therefore is not equivalent to an ordinary sandboxed runner.
 
@@ -122,15 +120,15 @@ Managed Linux runners attach to the stable, GitRun-owned bridge configured by `G
 
 **Existing-install migration:** older bridges may have ICC enabled. Drain the workflows, stop/remove or disconnect every runner attached to the network, then remove the now-empty managed network (default name: `gitrun-runner`). The scheduler creates it with ICC disabled on the next Linux runner creation. Do not remove a network with connected containers. GitRun deliberately fails closed rather than using an existing bridge whose isolation it cannot verify.
 
-Windows runner network isolation is a separate deployment boundary: Windows containers use a configured VM-backed Docker daemon and do not use the Linux bridge ICC option. Treat the guest VM firewall and per-VM network policy as required controls until live Windows container-to-container isolation is independently verified.
+Windows runner workloads are unsupported and have no runner-network isolation path in GitRun. The Linux runner bridge and ICC controls apply only to supported local Linux Docker runners.
 
 Docker uses the host's configured seccomp/AppArmor policy. GitRun-specific hardened AppArmor/seccomp profiles are not yet universally shipped because their availability and compatibility are host/deployment dependent. Operators requiring stronger syscall/LSM confinement should provide and enforce suitable profiles explicitly.
 
-## VM boundary and lifecycle
+## VM provisioning boundary (separate from runner routing)
 
-VM-backed runners use KVM/libvirt or VirtualBox. Every VM Docker endpoint requires an absolute credential directory containing `ca.pem`, `cert.pem` and `key.pem`, with mutual TLS; the private key must not be group/world-accessible. Private guest-IP validation applies across supported hypervisors.
+GitRun can provision and manage virtual machines through KVM/libvirt or VirtualBox as a separate infrastructure capability. This does not enable VM-backed runner routing: runner containers are accepted only on the local Linux Docker daemon, and remote Docker hosts inside guests are rejected. When VM provisioning or guest-management operations use a Docker endpoint, its credential directory must be absolute and contain `ca.pem`, `cert.pem` and `key.pem` with mutual TLS; the private key must not be group/world-accessible. Private guest-IP validation applies across supported hypervisors.
 
-VM Docker endpoint verification checks reachability, daemon version and API response. It is deliberately called **endpoint health verification**, not hardware/guest attestation.
+VM endpoint checks used by provisioning/management verify reachability, daemon version and API response. They are deliberately called **endpoint health verification**, not hardware/guest attestation, and do not authorize runner placement on that endpoint.
 
 Snapshot create/restore primitives are available for operator-controlled use, but they are not wired into an accepted ephemeral runner lifecycle. VM configuration currently rejects `EphemeralSnapshotRollback` because no authoritative runner-idle boundary protects a restore, and rejects `EphemeralVm` because per-workload VM recreation is not implemented. Only `Standard` and `AlwaysOnExperimental` are currently accepted.
 

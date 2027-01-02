@@ -36,6 +36,8 @@ use thiserror::Error;
 #[cfg(not(any(kani, verus)))]
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 #[cfg(not(any(kani, verus)))]
+pub const MAX_SERIALIZED_SETTINGS_BYTES: usize = 1024 * 1024;
+#[cfg(not(any(kani, verus)))]
 const SETTINGS_FILE_NAME: &str = "gitrun-settings.json";
 
 /// Cross-process exclusion for security-policy readers performing a privileged
@@ -111,6 +113,20 @@ impl SettingsPolicyLock {
             if unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX) } != 0 {
                 return Err(SettingsError::Io(io::Error::last_os_error()));
             }
+            // A process may have opened the legacy inode and passed the
+            // pre-lock owner check before a root migration changed its owner.
+            // Revalidate after acquiring flock so queued legacy writers fail
+            // closed instead of writing through a retired desktop-owned lock.
+            let locked_metadata = file.metadata()?;
+            if !locked_metadata.is_file()
+                || locked_metadata.nlink() != 1
+                || locked_metadata.uid() != unsafe { libc::geteuid() }
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "GitRun settings lock ownership changed while waiting for the lock",
+                )));
+            }
             Ok(Self { file: Some(file) })
         }
 
@@ -118,6 +134,119 @@ impl SettingsPolicyLock {
         {
             let _ = path;
             Ok(Self { file: None })
+        }
+    }
+
+    /// Acquire the settings sidecar during privileged runtime migration.
+    ///
+    /// The legacy lock inode is locked before its ownership is changed in
+    /// place. Keeping the inode stable preserves flock exclusion for processes
+    /// that already opened it; the post-flock owner check in acquire() makes
+    /// any queued desktop writer reject the now root-owned inode.
+    pub fn acquire_for_migration(
+        path: impl AsRef<Path>,
+        expected_legacy_uid: Option<u32>,
+    ) -> Result<Self, SettingsError> {
+        let Some(expected_uid) = expected_legacy_uid else {
+            return Self::acquire(path);
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+            if unsafe { libc::geteuid() } != 0 {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "legacy settings lock migration requires root",
+                )));
+            }
+            let path = path.as_ref();
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .ok_or_else(|| {
+                    SettingsError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "GitRun settings path must have a parent directory",
+                    ))
+                })?;
+            let parent_metadata = fs::symlink_metadata(parent)?;
+            if !parent_metadata.is_dir()
+                || parent_metadata.uid() != 0
+                || parent_metadata.permissions().mode() & 0o022 != 0
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "GitRun settings directory must be root-owned and not group/world writable",
+                )));
+            }
+            let file_name = path.file_name().ok_or_else(|| {
+                SettingsError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "GitRun settings path must name a file",
+                ))
+            })?;
+            let lock_path = path.with_file_name(format!("{}.lock", file_name.to_string_lossy()));
+            let mut options = fs::OpenOptions::new();
+            options
+                .read(true)
+                .write(true)
+                .create(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+            let file = options.open(&lock_path)?;
+            let before = file.metadata()?;
+            if !before.is_file()
+                || before.nlink() != 1
+                || (before.uid() != 0 && before.uid() != expected_uid)
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "legacy GitRun settings lock is not a trusted single-link regular file",
+                )));
+            }
+            let fd = file.as_raw_fd();
+            if unsafe { libc::flock(fd, libc::LOCK_EX) } != 0 {
+                return Err(SettingsError::Io(io::Error::last_os_error()));
+            }
+            let locked = file.metadata()?;
+            if !locked.is_file()
+                || locked.nlink() != 1
+                || (locked.uid() != 0 && locked.uid() != expected_uid)
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "legacy GitRun settings lock changed identity while waiting",
+                )));
+            }
+            if unsafe { libc::fchown(fd, 0, 0) } != 0 {
+                return Err(SettingsError::Io(io::Error::last_os_error()));
+            }
+            if unsafe { libc::fchmod(fd, 0o600) } != 0 {
+                return Err(SettingsError::Io(io::Error::last_os_error()));
+            }
+            file.sync_all()?;
+            let after = file.metadata()?;
+            if !after.is_file()
+                || after.nlink() != 1
+                || after.uid() != 0
+                || after.gid() != 0
+                || after.permissions().mode() & 0o777 != 0o600
+            {
+                return Err(SettingsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "migrated GitRun settings lock failed ownership/permission verification",
+                )));
+            }
+            Ok(Self { file: Some(file) })
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = expected_uid;
+            Self::acquire(path)
         }
     }
 }
@@ -262,6 +391,15 @@ impl GitRunSettings {
         let _policy_lock = SettingsPolicyLock::acquire(path)?;
 
         let raw = serde_json::to_vec_pretty(self).map_err(SettingsError::Encode)?;
+        if raw.len() > MAX_SERIALIZED_SETTINGS_BYTES {
+            return Err(SettingsError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "serialized GitRun settings exceed the {}-byte limit",
+                    MAX_SERIALIZED_SETTINGS_BYTES
+                ),
+            )));
+        }
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
@@ -511,6 +649,26 @@ impl MountPolicy {
             let rule_source = configured_source
                 .canonicalize()
                 .map_err(|error| format!("cannot resolve configured mount rule source: {error}"))?;
+            // A directory bind exposes its entire subtree, not only the
+            // selected root. Do not let a broad ancestor allow bypass a
+            // restrictive rule attached to any path inside that subtree.
+            let rule_is_mount_descendant =
+                rule_source != canonical_source && rule_source.starts_with(&canonical_source);
+            if rule_is_mount_descendant {
+                if !rule.allow {
+                    return Err(format!(
+                        "mount source contains a descendant path denied by an explicit rule for {}",
+                        rule_source.display()
+                    ));
+                }
+                if rule.read_only && !requested_read_only {
+                    return Err(format!(
+                        "mount source contains a read-only descendant rule for {}",
+                        rule_source.display()
+                    ));
+                }
+            }
+
             let exact = canonical_source == rule_source;
             let descendant = rule.recursive
                 && canonical_source != rule_source
@@ -718,6 +876,79 @@ mod tests {
         };
         assert!(policy
             .authorize_source(&dir.join("private/file.txt"), true)
+            .is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn directory_mount_rejects_denied_descendant_rules() {
+        let dir = std::env::temp_dir().join(format!(
+            "gitrun-mount-descendant-deny-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("private")).unwrap();
+        fs::write(dir.join("private/secret.txt"), "secret").unwrap();
+        let policy = MountPolicy {
+            enabled: true,
+            rules: vec![
+                MountRule {
+                    source: dir.to_string_lossy().into_owned(),
+                    recursive: true,
+                    read_only: false,
+                    allow: true,
+                },
+                MountRule {
+                    source: dir.join("private").to_string_lossy().into_owned(),
+                    recursive: true,
+                    read_only: false,
+                    allow: false,
+                },
+            ],
+        };
+
+        assert!(policy.authorize_source(&dir, false).is_err());
+        assert!(policy.authorize_source(&dir, true).is_err());
+        // Direct access to the denied subtree remains denied as before.
+        assert!(policy
+            .authorize_source(&dir.join("private/secret.txt"), true)
+            .is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writable_directory_mount_rejects_read_only_descendant_rules() {
+        let dir = std::env::temp_dir().join(format!(
+            "gitrun-mount-descendant-read-only-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("protected")).unwrap();
+        fs::write(dir.join("protected/config.toml"), "protected").unwrap();
+        let policy = MountPolicy {
+            enabled: true,
+            rules: vec![
+                MountRule {
+                    source: dir.to_string_lossy().into_owned(),
+                    recursive: true,
+                    read_only: false,
+                    allow: true,
+                },
+                MountRule {
+                    source: dir.join("protected").to_string_lossy().into_owned(),
+                    recursive: true,
+                    read_only: true,
+                    allow: true,
+                },
+            ],
+        };
+
+        assert!(policy.authorize_source(&dir, false).is_err());
+        // A read-only whole-directory mount preserves the descendant policy.
+        assert!(policy.authorize_source(&dir, true).is_ok());
+        // Direct writable access to the protected subtree is still denied.
+        assert!(policy
+            .authorize_source(&dir.join("protected/config.toml"), false)
             .is_err());
         let _ = fs::remove_dir_all(&dir);
     }

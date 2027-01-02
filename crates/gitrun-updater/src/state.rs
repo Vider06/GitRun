@@ -346,28 +346,51 @@ fn current_process_is_root() -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn command_success_with_timeout(
+fn command_output_with_timeout(
     program: &Path,
     args: &[String],
     timeout: std::time::Duration,
-) -> bool {
-    let Ok(mut child) = std::process::Command::new(program).args(args).spawn() else {
-        return false;
-    };
+) -> Option<std::process::Output> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(_)) => return child.wait_with_output().ok(),
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn service_status_is_active(
+    manager: gitrun_platform::ServiceManager,
+    success: bool,
+    output: &[u8],
+) -> bool {
+    success
+        && match manager {
+            gitrun_platform::ServiceManager::Systemd => {
+                String::from_utf8_lossy(output).trim() == "active"
+            }
+            gitrun_platform::ServiceManager::OpenRc => String::from_utf8_lossy(output)
+                .to_ascii_lowercase()
+                .contains("status: started"),
+            gitrun_platform::ServiceManager::Runit => String::from_utf8_lossy(output)
+                .lines()
+                .any(|line| line.starts_with("run: ")),
+        }
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -381,7 +404,10 @@ fn service_status(service: ManagedService) -> (bool, bool, Option<ServiceManager
     }
     let spec = gitrun_platform::service_command(manager, ServiceAction::Status, service);
     let active = gitrun_platform::trusted_service_manager_binary(manager).is_some_and(|program| {
-        command_success_with_timeout(&program, &spec.args, std::time::Duration::from_secs(3))
+        command_output_with_timeout(&program, &spec.args, std::time::Duration::from_secs(3))
+            .is_some_and(|output| {
+                service_status_is_active(manager, output.status.success(), &output.stdout)
+            })
     });
     (installed, active, Some(manager))
 }
@@ -748,32 +774,7 @@ fn package_abi(target: &str) -> String {
 #[cfg(not(any(kani, verus)))]
 fn service_snapshot() -> Vec<UpdateServiceStatus> {
     let (scheduler_installed, scheduler_active, _) = service_status(ManagedService::Scheduler);
-    let manager = gitrun_platform::detect_service_manager();
-    let (control_installed, control_active) = if manager == Some(ServiceManager::Systemd) {
-        let installed = [
-            "/etc/systemd/system/gitrun-control.service",
-            "/usr/lib/systemd/system/gitrun-control.service",
-            "/lib/systemd/system/gitrun-control.service",
-        ]
-        .iter()
-        .any(|path| Path::new(path).is_file());
-        let active = installed
-            && gitrun_platform::trusted_service_manager_binary(ServiceManager::Systemd)
-                .is_some_and(|program| {
-                    command_success_with_timeout(
-                        &program,
-                        &[
-                            "is-active".into(),
-                            "--quiet".into(),
-                            "gitrun-control.service".into(),
-                        ],
-                        std::time::Duration::from_secs(3),
-                    )
-                });
-        (installed, active)
-    } else {
-        (false, false)
-    };
+    let (control_installed, control_active, _) = service_status(ManagedService::ControlManager);
     vec![
         UpdateServiceStatus {
             name: "Scheduler".into(),
@@ -887,22 +888,38 @@ const CONTROL_MANAGER_SOCKET: &str = "/run/gitrun-control/manager.sock";
 #[cfg(not(any(kani, verus)))]
 const CONTROL_MANAGER_MAX_MESSAGE: usize = 1024 * 1024;
 
+/// Verify that the persistent Control Manager can complete a bounded,
+/// read-only IPC request. This is used by setup readiness checks; it avoids
+/// treating a stale socket pathname or a merely accepting listener as ready.
+#[cfg(not(any(kani, verus)))]
+pub fn verify_control_manager_ipc(read_timeout: std::time::Duration) -> Result<(), String> {
+    control_manager_request_with_timeout(
+        "read",
+        "updater_settings",
+        serde_json::json!({}),
+        read_timeout,
+    )
+    .map(|_| ())
+}
+
 #[cfg(not(any(kani, verus)))]
 fn control_manager_enabled() -> bool {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::FileTypeExt;
-        gitrun_platform::detect_service_manager() == Some(ServiceManager::Systemd)
-            && Path::new("/etc/gitrun/gitrun.env").is_file()
-            && [
-                "/etc/systemd/system/gitrun-control.service",
-                "/usr/lib/systemd/system/gitrun-control.service",
-                "/lib/systemd/system/gitrun-control.service",
-            ]
-            .iter()
-            .any(|path| Path::new(path).is_file())
-            && std::fs::symlink_metadata(CONTROL_MANAGER_SOCKET)
-                .is_ok_and(|metadata| metadata.file_type().is_socket())
+        let Some(manager) = gitrun_platform::detect_service_manager() else {
+            return false;
+        };
+        Path::new("/etc/gitrun/gitrun.env").is_file()
+            && gitrun_platform::service_is_installed(manager, ManagedService::ControlManager)
+            // Do not inspect runsv's root-only supervision files here. A real,
+            // bounded IPC request verifies the socket and caller's group access.
+            && control_manager_request_with_timeout(
+                "read",
+                "updater_settings",
+                serde_json::json!({}),
+                std::time::Duration::from_secs(2),
+            )
+            .is_ok()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -915,6 +932,21 @@ fn control_manager_request(
     operation: &str,
     action: &str,
     args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    control_manager_request_with_timeout(
+        operation,
+        action,
+        args,
+        std::time::Duration::from_secs(180),
+    )
+}
+
+#[cfg(not(any(kani, verus)))]
+fn control_manager_request_with_timeout(
+    operation: &str,
+    action: &str,
+    args: serde_json::Value,
+    read_timeout: std::time::Duration,
 ) -> Result<serde_json::Value, String> {
     if !matches!(
         (operation, action),
@@ -931,7 +963,7 @@ fn control_manager_request(
         let mut stream = UnixStream::connect(CONTROL_MANAGER_SOCKET)
             .map_err(|error| format!("connect to GitRun Control Manager: {error}"))?;
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(180)))
+            .set_read_timeout(Some(read_timeout))
             .map_err(|error| error.to_string())?;
         stream
             .set_write_timeout(Some(std::time::Duration::from_secs(3)))
@@ -980,7 +1012,7 @@ fn control_manager_request(
 
 #[cfg(not(any(kani, verus)))]
 pub fn read_settings() -> Result<UpdaterSettings, String> {
-    if control_manager_enabled() && !current_process_is_root() {
+    if !current_process_is_root() && control_manager_enabled() {
         return serde_json::from_value(control_manager_request(
             "read",
             "updater_settings",
@@ -994,7 +1026,7 @@ pub fn read_settings() -> Result<UpdaterSettings, String> {
 #[cfg(not(any(kani, verus)))]
 pub fn save_settings(policy: &str) -> Result<UpdaterSettings, String> {
     let policy_choice = UpdatePolicyChoice::try_from(policy)?;
-    if control_manager_enabled() && !current_process_is_root() {
+    if !current_process_is_root() && control_manager_enabled() {
         return serde_json::from_value(control_manager_request(
             "write",
             "updater_settings_save",
@@ -1010,7 +1042,7 @@ pub fn save_settings(policy: &str) -> Result<UpdaterSettings, String> {
 
 #[cfg(not(any(kani, verus)))]
 pub fn info(check: bool) -> Result<UpdaterInfo, String> {
-    if control_manager_enabled() && !current_process_is_root() {
+    if !current_process_is_root() && control_manager_enabled() {
         return serde_json::from_value(control_manager_request(
             "read",
             "updater_info",
@@ -1039,7 +1071,7 @@ pub fn record_cli_operation(
     release_type: Option<&str>,
     exit_code: i32,
 ) {
-    if control_manager_enabled() && !current_process_is_root() {
+    if !current_process_is_root() && control_manager_enabled() {
         let _ = control_manager_request(
             "write",
             "updater_operation_record",
@@ -1185,3 +1217,32 @@ fn main() {}
 
 #[cfg(verus)]
 fn main() {}
+#[cfg(test)]
+mod service_status_tests {
+    use super::service_status_is_active;
+    use gitrun_platform::ServiceManager;
+
+    #[test]
+    fn native_service_status_requires_explicit_active_state() {
+        assert!(service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"active\n",
+        ));
+        assert!(!service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"inactive\n",
+        ));
+        assert!(!service_status_is_active(
+            ServiceManager::OpenRc,
+            true,
+            b" * status: stopped\n",
+        ));
+        assert!(service_status_is_active(
+            ServiceManager::OpenRc,
+            true,
+            b" * status: started\n",
+        ));
+    }
+}

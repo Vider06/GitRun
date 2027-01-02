@@ -19,6 +19,8 @@ pub mod gtuu_startup;
 pub mod logic_containers;
 pub mod reconcile;
 pub mod resource_pressure;
+#[cfg(not(any(kani, verus)))]
+pub mod runner_home_storage;
 pub mod state;
 pub mod vm;
 pub mod vm_resolution;
@@ -38,8 +40,8 @@ pub use reconcile::{Action, ReconcileInput};
 // `main()`/reconcile loop.
 //
 // Flow per poll cycle, per configured repository:
-// 1. Snapshot the world: managed Docker containers, GitHub runner
-//    registrations, queued self-hosted jobs.
+// 1. Snapshot the world: managed Docker containers on the local Linux daemon,
+//    GitHub runner registrations, and queued self-hosted jobs.
 // 2. Feed the snapshot to `reconcile::plan()` (pure, no I/O) to get an
 //    ordered `Vec<Action>`.
 // 3. Execute each action against Docker/GitHub, logging and continuing past
@@ -175,6 +177,27 @@ pub fn run() {
             std::process::exit(2);
         }
     };
+
+    // Destructive orphan cleanup must run only after this process owns the
+    // scheduler singleton, and under the same lifecycle lock used by
+    // reconciliation and GTUU. A rejected second instance or a concurrent
+    // lifecycle operation must never sweep homes that are being provisioned.
+    match GtuuLock::acquire(&state_dir) {
+        Ok(_lifecycle_lock) => {
+            match docker::cleanup_orphaned_runner_homes_on(&docker::DockerHost::Local) {
+                Ok(0) => {}
+                Ok(removed) => eprintln!(
+                    "gitrun-autoscaler: cleaned {removed} orphaned quota-backed runner-home directories"
+                ),
+                Err(error) => {
+                    eprintln!("gitrun-autoscaler: runner-home orphan cleanup deferred: {error}")
+                }
+            }
+        }
+        Err(error) => eprintln!(
+            "gitrun-autoscaler: runner-home orphan cleanup deferred because the lifecycle lock is unavailable: {error}"
+        ),
+    }
 
     // Only start background workers after every fatal startup check has passed
     // and this process owns the singleton PID file. Otherwise GTUU/GSR/API could
@@ -498,23 +521,17 @@ fn sleep_interruptible(total: Duration, stopping: &Arc<AtomicBool>) {
 /// intentionally still pass an empty label set, since neither is "for" one
 /// specific job.
 ///
-/// A `Backend::Vm` match no longer silently falls back to the local host:
-/// it goes through `vm_resolution::resolve_or_spawn`, which is itself
-/// non-blocking (see that module's doc comment) — if the VM isn't resolved
-/// yet this call, no runner is created locally, but a background thread
-/// is working on bringing the VM up (KVM preferred, operator asked
-/// via the dashboard if it fails, VirtualBox as the explicit fallback) and
-/// a *later* cycle will get the real `DockerHost::Remote` once it's ready.
+/// Legacy `Backend::Vm` rules are rejected during validation. Remote
+/// Docker runner creation is unsupported because the mandatory GitRun API
+/// socket is not forwarded into guests, and Windows workloads are unsupported.
 ///
-/// Returns `(backend, image, is_windows)` — `is_windows` comes from the
-/// matched VM's own definition (`VmConfig::is_windows`) rather than being
-/// guessed from the backend shape, since a `Remote` backend alone doesn't
-/// say what OS is on the other end.
+/// Returns the local Linux Docker backend and selected image, or `None` when
+/// Logic Containers configuration is invalid or targets an unsupported backend.
 #[cfg(not(any(kani, verus)))]
 fn resolve_backend_and_image(
     config: &Config,
     state_dir: &std::path::Path,
-    vm_registry: &VmResolutionRegistry,
+    _vm_registry: &VmResolutionRegistry,
     job_labels: &[String],
 ) -> Option<(docker::DockerHost, String, bool)> {
     let rules_path = state_dir.join("logic-containers.json");
@@ -533,45 +550,11 @@ fn resolve_backend_and_image(
         Some((logic_containers::Backend::LocalLinux, image)) => {
             Some((docker::DockerHost::Local, image.to_owned(), false))
         }
-        Some((logic_containers::Backend::Vm { vm_name }, image)) => {
-            // Reloaded fresh every call, same as `rules` above — an
-            // operator can add/edit VMs from the dashboard while the
-            // autoscaler is running, and this needs to see that without a
-            // restart. `vm-configs.json` is small and this runs once per
-            // dynamic runner creation, not in a tight loop, so re-reading
-            // it here isn't a meaningful cost.
-            let vm_defs = match vm::load_vm_configs(state_dir) {
-                Ok(defs) => defs,
-                Err(error) => {
-                    eprintln!("gitrun-autoscaler: could not load VM configs: {error}");
-                    // A configured VM target must never degrade to the local
-                    // host because its definition file is unreadable/corrupt.
-                    return None;
-                }
-            };
-            let Some(vm_config) = vm::find_vm_config(&vm_defs, vm_name) else {
-                eprintln!(
-                    "gitrun-autoscaler: Logic Containers rule targets VM '{vm_name}', but no VM with that name is configured — runner creation deferred"
-                );
-                return None;
-            };
-            match vm_resolution::resolve_or_spawn(vm_registry, state_dir, vm_config) {
-                vm_resolution::VmResolutionResult::Ready(host) => {
-                    Some((host, image.to_owned(), vm_config.is_windows))
-                }
-                vm_resolution::VmResolutionResult::Resolving => {
-                    eprintln!(
-                        "gitrun-autoscaler: VM '{vm_name}' isn't ready yet; runner creation deferred while hypervisor setup or liveness verification is in progress"
-                    );
-                    None
-                }
-                vm_resolution::VmResolutionResult::Failed(error) => {
-                    eprintln!(
-                        "gitrun-autoscaler: VM '{vm_name}' resolution failed; runner creation deferred: {error}"
-                    );
-                    None
-                }
-            }
+        Some((logic_containers::Backend::Vm { vm_name }, _image)) => {
+            eprintln!(
+                "gitrun-autoscaler: Logic Containers VM backend '{vm_name}' is unsupported; remote runner daemons cannot receive the GitRun API socket"
+            );
+            None
         }
         None => Some((
             docker::DockerHost::Local,
@@ -579,6 +562,62 @@ fn resolve_backend_and_image(
             false,
         )),
     }
+}
+
+/// Inventory the only supported runner backend: the local Linux Docker
+/// daemon. Legacy VM-backed Logic Containers rules fail validation, so the
+/// scheduler never silently inventories or targets a remote daemon.
+#[cfg(not(any(kani, verus)))]
+fn managed_containers_for_reconcile(
+    _config: &Config,
+    state_dir: &std::path::Path,
+    _vm_registry: &VmResolutionRegistry,
+    repo: &str,
+) -> Result<Vec<docker::ManagedContainer>, Box<dyn std::error::Error>> {
+    let containers =
+        docker::managed_containers_on_backend(&docker::DockerHost::Local, "local", repo)?;
+    let rules = logic_containers::load_rules(&state_dir.join("logic-containers.json")).map_err(
+        |error| {
+            std::io::Error::other(format!(
+                "cannot inventory configured runner backends: {error}"
+            ))
+        },
+    )?;
+    if rules
+        .iter()
+        .any(|rule| matches!(&rule.backend, logic_containers::Backend::Vm { .. }))
+    {
+        return Err(std::io::Error::other(
+            "legacy VM-backed Logic Containers rules are unsupported; remove them before starting runner reconciliation",
+        )
+        .into());
+    }
+    Ok(containers)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn ensure_unique_backend_runner_names(
+    containers: &[docker::ManagedContainer],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut names = std::collections::HashMap::<&str, &str>::new();
+    for container in containers {
+        if let Some(previous_backend) =
+            names.insert(container.name.as_str(), container.backend_id.as_str())
+        {
+            return Err(std::io::Error::other(format!(
+                "ambiguous managed runner name '{}' exists on backends '{}' and '{}'; refusing name-based GitHub lifecycle reconciliation",
+                container.name, previous_backend, container.backend_id
+            )).into());
+        }
+        if container.id.len() != 64 || !container.id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(std::io::Error::other(format!(
+                "managed runner '{}' on backend '{}' has no immutable full container ID",
+                container.name, container.backend_id
+            ))
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Records that a repo's reconcile cycle panicked/errored hard, so an
@@ -910,13 +949,32 @@ fn reconcile_repo(
         }
     }
 
-    let containers = docker::managed_containers(repo)?;
+    let containers = managed_containers_for_reconcile(config, state_dir, vm_registry, repo)?;
+    ensure_unique_backend_runner_names(&containers)?;
     // GitDockRun requirements are routing/security metadata: if the file
     // exists but cannot be read or parsed, abort this repo's reconcile cycle
     // rather than silently treating targeted jobs as ordinary local jobs.
     let dock_target_jobs = load_dock_target_jobs(state_dir, repo)?;
-    api_service::reconcile_dock_target_containers(client, state_dir, repo, &containers)
-        .map_err(std::io::Error::other)?;
+    if containers
+        .iter()
+        .any(|container| container.backend_id != "local" && container.dock_target)
+    {
+        return Err(std::io::Error::other(
+            "GitDockRun target lifecycle does not yet support remote Docker backends; refusing local-daemon mutation of a remote runner",
+        )
+        .into());
+    }
+    api_service::reconcile_dock_target_containers(
+        client,
+        state_dir,
+        repo,
+        &containers
+            .iter()
+            .filter(|container| container.backend_id == "local")
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .map_err(std::io::Error::other)?;
     let mut preserved_docks =
         api_service::preserved_dock_containers(state_dir, repo).map_err(std::io::Error::other)?;
     preserved_docks.extend(
@@ -1138,7 +1196,8 @@ fn reconcile_repo(
                         continue;
                     }
                     let Some(container) = containers.iter().find(|container| {
-                        container.name == active.runner_name
+                        container.backend_id == "local"
+                            && container.name == active.runner_name
                             && container.status.eq_ignore_ascii_case("running")
                     }) else {
                         continue;
@@ -1462,6 +1521,35 @@ fn reconcile_repo(
     let routed_workload_capacity: Vec<(String, u32)> =
         routed_workload_capacity.into_iter().collect();
 
+    let live_conversion_names: std::collections::HashSet<String> = containers
+        .iter()
+        // Keep this identical to the planner's occupied-container rule:
+        // only an exact exited state releases a pending conversion slot.
+        .filter(|container| !container.status.trim().eq_ignore_ascii_case("exited"))
+        .map(|container| container.name.clone())
+        .collect();
+    let pending_permanent_conversions = crate::gtuu::pending_conversion_count_excluding_live(
+        state_dir,
+        repo,
+        &live_conversion_names,
+    )?;
+    let pending_recovery_records = state.orphan_recovery_records_for_repo(repo);
+    let missing_pending_recoveries: Vec<_> = pending_recovery_records
+        .iter()
+        .filter(|record| {
+            !preserved_docks.contains(&record.name)
+                && !plan_containers.iter().any(|container| {
+                    container.name == record.name
+                        && !container.status.eq_ignore_ascii_case("exited")
+                })
+        })
+        .collect();
+    let pending_orphan_recoveries = missing_pending_recoveries.len().min(u32::MAX as usize) as u32;
+    let pending_permanent_recoveries = missing_pending_recoveries
+        .iter()
+        .filter(|record| record.permanent)
+        .count()
+        .min(u32::MAX as usize) as u32;
     let input = ReconcileInput {
         min_runners: effective_min_runners,
         max_runners: config.max_runners,
@@ -1474,6 +1562,9 @@ fn reconcile_repo(
             })
             .count()
             .min(u32::MAX as usize) as u32,
+        pending_permanent_conversions,
+        pending_orphan_recoveries,
+        pending_permanent_recoveries,
         containers: plan_containers.iter().map(to_container_view).collect(),
         runners: planner_runners,
         queued_jobs,
@@ -1497,7 +1588,20 @@ fn reconcile_repo(
         idle_timeout: Duration::from_secs(config.idle_timeout),
     };
 
-    let actions = actions_for_resource_pressure(reconcile::plan(&input), allow_new_runner_creation);
+    let mut actions =
+        actions_for_resource_pressure(reconcile::plan(&input), allow_new_runner_creation);
+    if allow_new_runner_creation {
+        for record in &pending_recovery_records {
+            if !actions.iter().any(|action| {
+                matches!(action, Action::RecreateOrphaned { name, .. } if name == &record.name)
+            }) {
+                actions.push(Action::RecreateOrphaned {
+                    name: record.name.clone(),
+                    permanent: record.permanent,
+                });
+            }
+        }
+    }
     let has_explicit_workload_route = input
         .queued_job_labels
         .iter()
@@ -1530,7 +1634,34 @@ fn reconcile_repo(
 
     let planned_action_count = actions.len();
     let mut action_execution_succeeded = true;
+    let mut created_in_cycle = 0u32;
     for action in actions {
+        // RemoveExited persists a specialized recovery record before retiring
+        // the old identity. Do not also execute the generic CreateRunner action
+        // from the same plan for that selection; the durable RecreateOrphaned
+        // action appended above owns this replacement and its exact backend.
+        if let Action::CreateRunner {
+            permanent,
+            job_labels,
+            ..
+        } = &action
+        {
+            let has_matching_recovery =
+                state
+                    .orphan_recovery_records_for_repo(repo)
+                    .iter()
+                    .any(|record| {
+                        record.permanent == *permanent
+                            && (*permanent || record.job_labels.as_slice() == job_labels.as_slice())
+                    });
+            if has_matching_recovery {
+                eprintln!(
+                    "gitrun-autoscaler: deferring generic runner creation for {repo}; a durable specialized recovery record owns this replacement"
+                );
+                continue;
+            }
+        }
+
         // Resolve a per-workload envelope before any runner-creating action.
         // A failed measurement, invalid estimate or exhausted host budget
         // prevents creation; the static scheduler remains unchanged when the
@@ -1550,23 +1681,42 @@ fn reconcile_repo(
             };
         let allocation_attempt: Result<Option<RunnerResourceAllocation>, String> =
             if adaptive_resources_enabled {
-                match adaptive_resource_identity(&action, &containers) {
-                    None => Ok(None),
-                    Some((job_name, job_labels)) => (|| {
-                        ensure_adaptive_resource_backend_is_local(
-                            state_dir,
-                            &job_labels,
-                            &workload_routing_profiles,
-                        )?;
-                        let estimate = kitty_runtime
-                            .resource_demand_estimate(repo, "", &job_name, &job_labels)
-                            .ok_or_else(|| {
-                                "Kitty could not produce a validated resource estimate; refusing to guess CPU/RAM".to_owned()
-                            })?;
-                        adaptive_resource_budget
-                            .allocate(estimate, config)
-                            .map(Some)
-                    })(),
+                if let Action::RecreateOrphaned { name, .. } = &action {
+                    let backend_id = containers
+                        .iter()
+                        .find(|container| container.name == *name)
+                        .map(|container| container.backend_id.as_str())
+                        .or_else(|| {
+                            state
+                                .orphan_recovery_record(name)
+                                .map(|record| record.backend_id.as_str())
+                        });
+                    if backend_id != Some("local") {
+                        Err(
+                            "adaptive recovery fallback is restricted to the saved local backend; refusing to apply local host capacity to a remote or unknown runner".into(),
+                        )
+                    } else {
+                        adaptive_resource_budget.allocate_recovery(config).map(Some)
+                    }
+                } else {
+                    match adaptive_resource_identity(&action, &containers) {
+                        None => Ok(None),
+                        Some((job_name, job_labels)) => (|| {
+                            ensure_adaptive_resource_backend_is_local(
+                                state_dir,
+                                &job_labels,
+                                &workload_routing_profiles,
+                            )?;
+                            let estimate = kitty_runtime
+                                .resource_demand_estimate(repo, "", &job_name, &job_labels)
+                                .ok_or_else(|| {
+                                    "Kitty could not produce a validated resource estimate; refusing to guess CPU/RAM".to_owned()
+                                })?;
+                            adaptive_resource_budget
+                                .allocate(estimate, config)
+                                .map(Some)
+                        })(),
+                    }
                 }
             } else {
                 Ok(None)
@@ -1602,14 +1752,24 @@ fn reconcile_repo(
         // by CreateRunner assumes the exited container was actually removed).
         // Stop this repo's plan at the first failure and re-snapshot/replan on
         // the next tick; continuing can exceed capacity or act on stale state.
+        let action_can_create_runner = matches!(
+            &action,
+            Action::CreateRunner { .. }
+                | Action::PrewarmWorkload { .. }
+                | Action::RecreateOrphaned { .. }
+        );
         match execute(
             &execution_context,
             &containers,
             &action,
             &mut state,
             resource_allocation.as_ref(),
+            created_in_cycle,
         ) {
             Ok(Some((workload_id, target_epoch))) => {
+                if action_can_create_runner {
+                    created_in_cycle = created_in_cycle.saturating_add(1);
+                }
                 if let Err(error) = kitty_runtime.record_workload_prewarm_created(
                     repo,
                     &workload_id,
@@ -1623,7 +1783,11 @@ fn reconcile_repo(
                     break;
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if action_can_create_runner {
+                    created_in_cycle = created_in_cycle.saturating_add(1);
+                }
+            }
             Err(error) => {
                 if replacement_reservation_released {
                     adaptive_resource_budget.invalidate(
@@ -1770,6 +1934,68 @@ impl AdaptiveResourceBudgetState {
             "host resource budget disappeared unexpectedly".to_owned()
         })?.allocate(estimate, config).ok_or_else(|| {
             "safe host CPU/RAM budget or operator ceilings are too small for another runner; deferring creation".to_owned()
+        })
+    }
+
+    fn allocate_recovery(&mut self, config: &Config) -> Result<RunnerResourceAllocation, String> {
+        const MIN_CPU_CORES: f64 = 0.25;
+        const MIN_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+        let unavailable_reason = self.unavailable_reason.clone();
+        let budget = match self.budget.as_mut() {
+            Some(budget) => budget,
+            None => {
+                return Err(format!(
+                    "host capacity unavailable{}",
+                    unavailable_reason
+                        .as_deref()
+                        .map(|error| format!(": {error}"))
+                        .unwrap_or_default()
+                ));
+            }
+        };
+        let operator_cpu_cap = config
+            .container_cpus
+            .parse::<f64>()
+            .map_err(|_| "configured runner CPU limit is invalid".to_owned())?;
+        let operator_memory_cap = docker::parse_docker_bytes(&config.container_memory)
+            .filter(|bytes| *bytes > 0 && *bytes <= (1_u64 << 60))
+            .ok_or_else(|| "configured runner memory limit is invalid".to_owned())?;
+        if !operator_cpu_cap.is_finite() || operator_cpu_cap <= 0.0 || operator_cpu_cap > 256.0 {
+            return Err("configured runner CPU limit is outside safe bounds".into());
+        }
+
+        // Recovery cannot depend on a mutable Kitty profile: that profile may
+        // have been evicted. Reuse a bounded allocation derived from operator
+        // ceilings and the same shared host budget used for ordinary runners.
+        let requested_cpu = operator_cpu_cap.min(budget.available_cpu_cores());
+        let requested_memory = operator_memory_cap.min(budget.available_memory_bytes());
+        if requested_cpu < MIN_CPU_CORES || requested_memory < MIN_MEMORY_BYTES {
+            return Err("safe host CPU/RAM budget is too small for bounded runner recovery".into());
+        }
+        let milli_cores = (requested_cpu * 1000.0).floor() as u64;
+        let cpu_cores = milli_cores as f64 / 1000.0;
+        if cpu_cores < MIN_CPU_CORES {
+            return Err("safe host CPU budget is too small for bounded runner recovery".into());
+        }
+        let next_memory = budget
+            .allocated_memory_bytes
+            .checked_add(requested_memory)
+            .ok_or_else(|| "recovery memory reservation overflow".to_owned())?;
+        let next_cpu = budget.allocated_cpu_cores + cpu_cores;
+        if !next_cpu.is_finite() {
+            return Err("recovery CPU reservation overflow".into());
+        }
+        budget.allocated_cpu_cores = next_cpu;
+        budget.allocated_memory_bytes = next_memory;
+        Ok(RunnerResourceAllocation {
+            cpus: format!("{cpu_cores:.3}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned(),
+            memory: requested_memory.to_string(),
+            workload_id: "recovery".into(),
+            learned: false,
+            reason: "bounded recovery fallback using configured runner ceilings and shared host capacity".into(),
         })
     }
 
@@ -2013,7 +2239,7 @@ fn ensure_adaptive_resource_backend_is_local(
 #[cfg(not(any(kani, verus)))]
 fn adaptive_resource_identity(
     action: &Action,
-    inventory: &[docker::ManagedContainer],
+    _inventory: &[docker::ManagedContainer],
 ) -> Option<(String, Vec<String>)> {
     match action {
         Action::CreateRunner {
@@ -2029,21 +2255,9 @@ fn adaptive_resource_identity(
             job_labels,
             ..
         } => Some((job_name.clone(), job_labels.clone())),
-        Action::RecreateOrphaned { name, .. } => {
-            let container = inventory.iter().find(|container| container.name == *name)?;
-            let labels = container
-                .workload_routing_id
-                .as_ref()
-                .map(|id| vec![format!("gitrun-job-{id}")])
-                .unwrap_or_default();
-            Some((
-                container
-                    .workflow_job
-                    .clone()
-                    .unwrap_or_else(|| "recovered runner".into()),
-                labels,
-            ))
-        }
+        // Recovery uses a bounded fallback based on the saved local backend
+        // and the shared host budget; it must not require a live Kitty profile.
+        Action::RecreateOrphaned { .. } => None,
         _ => None,
     }
 }
@@ -2066,6 +2280,7 @@ fn execute(
     action: &Action,
     state: &mut SchedulerState,
     resource_allocation: Option<&RunnerResourceAllocation>,
+    additional_occupied: u32,
 ) -> Result<Option<(String, u64)>, Box<dyn std::error::Error>> {
     let ExecuteContext {
         client,
@@ -2077,9 +2292,161 @@ fn execute(
     } = *context;
     match action {
         Action::RemoveExited { name } => {
+            #[cfg(target_os = "linux")]
+            let _dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                .map_err(std::io::Error::other)?;
+            // GTUU owns this runner's durable replacement intent. Do not create
+            // a competing orphan-recovery record for the same predecessor.
+            if gtuu::has_pending_conversion_for_runner(state_dir, repo, name)? {
+                return Ok(None);
+            }
             ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
-            let expected_id = expected_container_id(inventory, name)?;
-            ensure_current_container_identity(name, expected_id)?;
+            let container = expected_container(inventory, name)?;
+            let expected_id = container.id.as_str();
+            let backend = &container.host;
+            ensure_current_container_identity(backend, name, expected_id)?;
+            let current_status = docker::container_status_on(backend, name)?.ok_or_else(|| {
+                std::io::Error::other("exited runner container disappeared before retirement")
+            })?;
+            if !matches!(
+                current_status.to_ascii_lowercase().as_str(),
+                "created" | "exited" | "dead"
+            ) {
+                // The inventory snapshot is stale: never retire a container
+                // that has become live again since reconciliation.
+                return Ok(None);
+            }
+
+            // Capture the complete immutable dispatch/backend snapshot before
+            // deregistration. If Docker removal fails after GitHub deletion,
+            // the next reconciliation resumes this exact replacement instead
+            // of losing the specialized labels, image, or workflow binding.
+            let registered_runners = client.list_runners(repo)?;
+            let registered_runner = registered_runners
+                .iter()
+                .find(|runner| runner.name == *name);
+            let active_workflow_job = client.find_active_workflow_job_for_runner(repo, name)?;
+            if registered_runner.is_some_and(|runner| runner.busy) || active_workflow_job.is_some()
+            {
+                // A stale inventory action must not retire a runner while
+                // GitHub still associates it with active work.
+                return Ok(None);
+            }
+
+            // A completed single-use job is not an orphan that needs another
+            // runner for the same finished occurrence. Release its slot after
+            // confirming GitHub no longer reports an active job.
+            if docker::container_is_ephemeral(expected_id)?
+                && !container.permanent
+                && container.workflow_job_id.is_some()
+            {
+                deregister_and_remove(backend, client, repo, name, expected_id)?;
+                eprintln!(
+                    "gitrun-autoscaler: removed completed ephemeral runner {name} for {repo} without scheduling a replacement"
+                );
+                return Ok(None);
+            }
+
+            let registered_labels = registered_runner
+                .map(|runner| {
+                    runner
+                        .labels
+                        .iter()
+                        .map(|label| label.name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|labels| !labels.is_empty());
+            let persisted_labels =
+                docker::container_label_on(backend, expected_id, "gitrun.runner_labels")?
+                    .map(|labels| {
+                        labels
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|label| !label.is_empty())
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|labels| !labels.is_empty());
+            let route_labels = container
+                .workload_routing_id
+                .as_deref()
+                .map(|workload_id| vec![format!("gitrun-job-{workload_id}")]);
+            let prior_dispatch_labels = persisted_labels
+                .as_ref()
+                .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                .cloned()
+                .or_else(|| {
+                    registered_labels
+                        .as_ref()
+                        .filter(|labels| {
+                            gitrun_smart_scheduler::has_dispatch_routing_marker(labels)
+                        })
+                        .cloned()
+                });
+            let prior_runner_labels = persisted_labels.or(registered_labels);
+            let job_labels = if let Some(family_labels) = route_labels {
+                let recovered = prior_dispatch_labels.unwrap_or(family_labels);
+                let recovered_family = explicit_workload_routing_id(&recovered)?;
+                if recovered_family.as_deref() != container.workload_routing_id.as_deref() {
+                    return Err(std::io::Error::other(
+                        "exited dispatch runner labels do not match its persisted workload identity",
+                    )
+                    .into());
+                }
+                recovered
+            } else if let Some(labels) = prior_runner_labels {
+                labels
+            } else {
+                // Older GitRun containers predate the immutable runner-label
+                // identity. The activity check above ensures cleanup cannot
+                // race a registered or active workflow job.
+                eprintln!(
+                    "gitrun-autoscaler: cleaning up legacy exited runner {name} for {repo} without a replacement; no persisted or registered selection labels exist"
+                );
+                deregister_and_remove(backend, client, repo, name, expected_id)?;
+                return Ok(None);
+            };
+            let image = docker::container_image_on(backend, expected_id)?;
+            let is_windows = if let Some(vm_name) = container.backend_id.strip_prefix("vm:") {
+                let vm_configs = vm::load_vm_configs(state_dir)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                vm::find_vm_config(&vm_configs, vm_name)
+                    .ok_or_else(|| {
+                        std::io::Error::other(format!(
+                            "exited runner backend VM '{vm_name}' is no longer configured; refusing to recreate it on another host"
+                        ))
+                    })?
+                    .is_windows
+            } else if container.backend_id == "local" {
+                false
+            } else {
+                return Err(std::io::Error::other(format!(
+                    "exited runner has unknown backend identity '{}'; refusing to recreate it on the default host",
+                    container.backend_id
+                ))
+                .into());
+            };
+            let recovery_record = crate::state::OrphanRecoveryRecord {
+                repository: repo.to_owned(),
+                name: name.clone(),
+                successor_name: None,
+                container_id: container.id.clone(),
+                backend_id: container.backend_id.clone(),
+                host: container.host.clone(),
+                image,
+                is_windows,
+                permanent: container.permanent,
+                job_labels,
+                workflow_job: container.workflow_job.clone(),
+                workflow_run_id: container.workflow_run_id,
+                workflow_job_id: container.workflow_job_id,
+                workload_routing_id: container.workload_routing_id.clone(),
+                prewarm_workload_id: container.prewarm_workload_id.clone(),
+                prewarm_target_epoch: container.prewarm_target_epoch,
+                prewarm_hold_until_epoch: container.prewarm_hold_until_epoch,
+            };
+            state.store_orphan_recovery_record(recovery_record)?;
+
             // An exited runner crosses a trust boundary: never restart/reuse
             // its filesystem or credentials. Quarantine the identity first,
             // then remove the container and create a fresh runner if capacity
@@ -2094,7 +2461,9 @@ fn execute(
             if let Err(error) = gitrun_gsr::events::emit(&events_path, &event) {
                 eprintln!("gitrun-autoscaler: failed to emit runner quarantine event: {error}");
             }
-            deregister_and_remove(client, repo, name, expected_id)?;
+            ensure_not_dock_bound(state_dir, repo, name, "remove exited container")?;
+            ensure_current_container_identity(backend, name, expected_id)?;
+            deregister_and_remove(backend, client, repo, name, expected_id)?;
         }
         Action::CreateRunner {
             permanent,
@@ -2120,6 +2489,7 @@ fn execute(
                     prewarm_target_epoch: None,
                     prewarm_hold_until_epoch: None,
                     resource_allocation,
+                    recreation: None,
                 },
             )? {
                 return Err(std::io::Error::other(
@@ -2155,6 +2525,7 @@ fn execute(
                     prewarm_target_epoch: Some(*target_epoch),
                     prewarm_hold_until_epoch: Some(*hold_until_epoch),
                     resource_allocation,
+                    recreation: None,
                 },
             )? {
                 return Err(std::io::Error::other(
@@ -2169,22 +2540,563 @@ fn execute(
             return Ok(Some((workload_id.clone(), *target_epoch)));
         }
         Action::RecreateOrphaned { name, permanent } => {
+            // A durable record survives both a failed Docker removal after
+            // deregistration and a failed replacement after the old container
+            // has already been removed.
+            let existing_record = state.orphan_recovery_record(name).cloned();
+            if let Some(record) = existing_record.as_ref() {
+                if record.repository != repo
+                    || record.name != *name
+                    || record.permanent != *permanent
+                {
+                    return Err(std::io::Error::other(
+                        "persisted orphan recovery record does not match the requested repository/runner identity",
+                    )
+                    .into());
+                }
+            }
+
+            // Serialize recovery ownership with GTUU's durable conversion
+            // marker creation and GitDockRun binding publication.
+            #[cfg(target_os = "linux")]
+            let dock_lifecycle_guard = api_service::acquire_gitdock_lifecycle_guard(state_dir)
+                .map_err(std::io::Error::other)?;
+
+            // A pending GTUU intent is the sole durable owner of this
+            // predecessor. Retire a stale scheduler record left by older
+            // versions instead of replaying a conflicting successor identity.
+            if gtuu::has_pending_conversion_for_runner(state_dir, repo, name)? {
+                if existing_record.is_some() {
+                    state.clear_orphan_recovery_record(name)?;
+                    state.clear_recovery(name);
+                }
+                return Ok(None);
+            }
+
+            // Apply the same fail-closed GSR ban policy before any destructive
+            // retirement work. A banned repository keeps its recovery record.
+            let ban_store = gsr_poll::BanStore::load(state_dir).map_err(|error| {
+                std::io::Error::other(format!(
+                    "cannot safely recover orphaned runner {repo}/{name}: GSR ban state is unreadable: {error}"
+                ))
+            })?;
+            if ban_store.is_banned(repo) {
+                return Ok(None);
+            }
+
+            let runners = client.list_runners(repo)?;
+            let runner = runners.iter().find(|runner| runner.name == *name);
+            if runner.is_some_and(|runner| runner.busy)
+                || client
+                    .find_active_workflow_job_for_runner(repo, name)?
+                    .is_some()
+            {
+                return Ok(None);
+            }
+
+            // A durable recovery record can outlive the dynamic workflow job
+            // that originally required its runner. Do not recreate a finished
+            // occurrence merely because the record survived a failed cleanup.
+            if config.ephemeral && !*permanent {
+                if let Some(record) = existing_record.as_ref().filter(|record| {
+                    !record.permanent
+                        && record.workflow_job_id.is_some()
+                        && record.workflow_run_id.is_some()
+                        && record.workflow_job.is_some()
+                }) {
+                    let run_id = record.workflow_run_id.expect("checked above");
+                    let job_id = record.workflow_job_id.expect("checked above");
+                    let job_name = record.workflow_job.as_deref().expect("checked above");
+                    if client
+                        .find_workflow_job(repo, run_id, job_name)?
+                        .is_some_and(|job| {
+                            job.id == job_id && job.status.eq_ignore_ascii_case("completed")
+                        })
+                    {
+                        if let Some(current) =
+                            inventory.iter().find(|container| container.name == *name)
+                        {
+                            if current.id != record.container_id
+                                || current.backend_id != record.backend_id
+                                || current.host != record.host
+                            {
+                                return Err(std::io::Error::other(
+                                    "completed dynamic recovery predecessor changed identity",
+                                )
+                                .into());
+                            }
+                            ensure_current_container_identity(
+                                &record.host,
+                                name,
+                                &record.container_id,
+                            )?;
+                            deregister_and_remove(
+                                &record.host,
+                                client,
+                                repo,
+                                name,
+                                &record.container_id,
+                            )?;
+                        } else if let Some(current_id) =
+                            docker::container_id_on(&record.host, name)?
+                        {
+                            if current_id != record.container_id {
+                                return Err(std::io::Error::other(
+                                    "completed dynamic recovery predecessor changed Docker identity",
+                                )
+                                .into());
+                            }
+                            deregister_and_remove(
+                                &record.host,
+                                client,
+                                repo,
+                                name,
+                                &record.container_id,
+                            )?;
+                        } else if let Some(runner) = runner {
+                            client.delete_runner(repo, runner.id)?;
+                        }
+
+                        if let Some(successor_name) = record.successor_name.as_deref() {
+                            if let Some(successor_id) =
+                                docker::container_id_on(&record.host, successor_name)?
+                            {
+                                let expected_run_id = run_id.to_string();
+                                let expected_job_id = job_id.to_string();
+                                let same_occurrence = docker::container_label_on(
+                                    &record.host,
+                                    &successor_id,
+                                    "gitrun.runner",
+                                )?
+                                .as_deref()
+                                    == Some("true")
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.managed",
+                                    )?
+                                    .as_deref()
+                                        == Some("true")
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.repo",
+                                    )?
+                                    .as_deref()
+                                    .is_some_and(|value| value.eq_ignore_ascii_case(repo))
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.permanent",
+                                    )?
+                                    .as_deref()
+                                        == Some("false")
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.workflow_run",
+                                    )?
+                                    .as_deref()
+                                        == Some(expected_run_id.as_str())
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.workflow_job_id",
+                                    )?
+                                    .as_deref()
+                                        == Some(expected_job_id.as_str())
+                                    && docker::container_label_on(
+                                        &record.host,
+                                        &successor_id,
+                                        "gitrun.workflow_job",
+                                    )?
+                                    .as_deref()
+                                        == record.workflow_job.as_deref()
+                                    && docker::container_image_on(&record.host, &successor_id)?
+                                        == record.image;
+                                if !same_occurrence {
+                                    return Err(std::io::Error::other(
+                                        "completed dynamic recovery successor has a different managed identity",
+                                    )
+                                    .into());
+                                }
+                                let successor_runner = client
+                                    .list_runners(repo)?
+                                    .into_iter()
+                                    .find(|runner| runner.name == successor_name);
+                                if client
+                                    .find_active_workflow_job_for_runner(repo, successor_name)?
+                                    .is_some()
+                                {
+                                    // The successor has already accepted a
+                                    // different active job; it now owns useful
+                                    // capacity and must not be retired with the
+                                    // completed predecessor's record.
+                                    state.clear_orphan_recovery_record(name)?;
+                                    state.clear_recovery(name);
+                                    return Ok(None);
+                                }
+                                if successor_runner.as_ref().is_some_and(|runner| runner.busy) {
+                                    return Ok(None);
+                                }
+                                if let Some(successor_runner) = successor_runner {
+                                    client.delete_runner(repo, successor_runner.id)?;
+                                }
+                                ensure_current_container_identity(
+                                    &record.host,
+                                    successor_name,
+                                    &successor_id,
+                                )?;
+                                docker::remove_container_on(&record.host, &successor_id)?;
+                            } else if let Some(successor_runner) = client
+                                .list_runners(repo)?
+                                .into_iter()
+                                .find(|runner| runner.name == successor_name)
+                            {
+                                if client
+                                    .find_active_workflow_job_for_runner(repo, successor_name)?
+                                    .is_some()
+                                {
+                                    state.clear_orphan_recovery_record(name)?;
+                                    state.clear_recovery(name);
+                                    return Ok(None);
+                                }
+                                if successor_runner.busy {
+                                    return Ok(None);
+                                }
+                                client.delete_runner(repo, successor_runner.id)?;
+                            }
+                        }
+                        state.clear_orphan_recovery_record(name)?;
+                        state.clear_recovery(name);
+                        eprintln!(
+                            "gitrun-autoscaler: discarded completed ephemeral recovery for {repo}/{name}; no replacement was created"
+                        );
+                        return Ok(None);
+                    }
+                }
+            }
+
+            let mut record = if let Some(record) = existing_record {
+                record
+            } else {
+                let prior_container = expected_container(inventory, name)?;
+                ensure_current_container_identity(
+                    &prior_container.host,
+                    name,
+                    &prior_container.id,
+                )?;
+                let route_labels = prior_container
+                    .workload_routing_id
+                    .as_deref()
+                    .map(|workload_id| vec![format!("gitrun-job-{workload_id}")]);
+                // Reuse the runner's authoritative GitHub labels when the runner
+                // is not bound to a Kitty workload family. These labels select
+                // the same specialized backend/image on every retry.
+                let registered_labels = runner
+                    .map(|runner| {
+                        runner
+                            .labels
+                            .iter()
+                            .map(|label| label.name.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|labels| !labels.is_empty());
+                let persisted_labels = docker::container_label_on(
+                    &prior_container.host,
+                    &prior_container.id,
+                    "gitrun.runner_labels",
+                )?
+                .map(|labels| {
+                    labels
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|labels| !labels.is_empty());
+                let prior_dispatch_labels = persisted_labels
+                    .as_ref()
+                    .filter(|labels| gitrun_smart_scheduler::has_dispatch_routing_marker(labels))
+                    .cloned()
+                    .or_else(|| {
+                        registered_labels
+                            .as_ref()
+                            .filter(|labels| {
+                                gitrun_smart_scheduler::has_dispatch_routing_marker(labels)
+                            })
+                            .cloned()
+                    });
+                let prior_runner_labels = persisted_labels.or(registered_labels);
+                let job_labels = if let Some(family_labels) = route_labels {
+                    let recovered = prior_dispatch_labels.unwrap_or(family_labels);
+                    let recovered_family = explicit_workload_routing_id(&recovered)?;
+                    if recovered_family.as_deref() != prior_container.workload_routing_id.as_deref()
+                    {
+                        return Err(std::io::Error::other(
+                            "orphaned dispatch runner labels do not match its persisted workload identity",
+                        )
+                        .into());
+                    }
+                    recovered
+                } else {
+                    if let Some(labels) = prior_runner_labels {
+                        labels
+                    } else {
+                        // This path is reached only after the active-job and
+                        // busy-runner checks above. Legacy containers without
+                        // immutable selection labels are cleanup-only.
+                        eprintln!(
+                            "gitrun-autoscaler: cleaning up legacy orphaned runner {name} for {repo} without a replacement; no persisted or registered selection labels exist"
+                        );
+                        deregister_and_remove(
+                            &prior_container.host,
+                            client,
+                            repo,
+                            name,
+                            &prior_container.id,
+                        )?;
+                        state.clear_recovery(name);
+                        return Ok(None);
+                    }
+                };
+                let image = docker::container_image_on(&prior_container.host, &prior_container.id)?;
+                let is_windows = if let Some(vm_name) =
+                    prior_container.backend_id.strip_prefix("vm:")
+                {
+                    let vm_configs = vm::load_vm_configs(state_dir)
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    vm::find_vm_config(&vm_configs, vm_name)
+                        .ok_or_else(|| {
+                            std::io::Error::other(format!(
+                                "orphaned runner backend VM '{vm_name}' is no longer configured; refusing to recreate it on another host"
+                            ))
+                        })?
+                        .is_windows
+                } else if prior_container.backend_id == "local" {
+                    false
+                } else {
+                    return Err(std::io::Error::other(format!(
+                        "orphaned runner has unknown backend identity '{}'; refusing to recreate it on the default host",
+                        prior_container.backend_id
+                    ))
+                    .into());
+                };
+                let record = crate::state::OrphanRecoveryRecord {
+                    repository: repo.to_owned(),
+                    name: name.clone(),
+                    successor_name: None,
+                    container_id: prior_container.id.clone(),
+                    backend_id: prior_container.backend_id.clone(),
+                    host: prior_container.host.clone(),
+                    image,
+                    is_windows,
+                    permanent: *permanent,
+                    job_labels,
+                    workflow_job: prior_container.workflow_job.clone(),
+                    workflow_run_id: prior_container.workflow_run_id,
+                    workflow_job_id: prior_container.workflow_job_id,
+                    workload_routing_id: prior_container.workload_routing_id.clone(),
+                    prewarm_workload_id: prior_container.prewarm_workload_id.clone(),
+                    prewarm_target_epoch: prior_container.prewarm_target_epoch,
+                    prewarm_hold_until_epoch: prior_container.prewarm_hold_until_epoch,
+                };
+                // Persist and fsync the validated dispatch/backend snapshot
+                // before deregistration or container removal can discard it.
+                state.store_orphan_recovery_record(record.clone())?;
+                record
+            };
+
+            // Persist a stable successor name before retiring the old runner.
+            // A retry after a crash therefore collides with the same Docker
+            // identity instead of creating a second random successor.
+            if record.successor_name.is_none() {
+                record.successor_name = Some(format!(
+                    "{}{}",
+                    docker::runner_name_prefix(repo),
+                    uuid_like_suffix()
+                ));
+                state.store_orphan_recovery_record(record.clone())?;
+            }
+            let successor_name = record.successor_name.as_deref().ok_or_else(|| {
+                std::io::Error::other("orphan recovery record has no successor identity")
+            })?;
+
             ensure_not_dock_bound(state_dir, repo, name, "recreate orphaned runner")?;
-            let expected_id = expected_container_id(inventory, name)?;
-            ensure_current_container_identity(name, expected_id)?;
-            let prior = inventory.iter().find(|container| container.name == *name);
-            let route_labels = prior
-                .and_then(|container| container.workload_routing_id.as_deref())
-                .map(|workload_id| vec![format!("gitrun-job-{workload_id}")]);
-            let job_labels = route_labels.as_deref().unwrap_or(&[]);
-            let prewarm_workload_id =
-                prior.and_then(|container| container.prewarm_workload_id.as_deref());
-            let prewarm_target_epoch = prior.and_then(|container| container.prewarm_target_epoch);
-            let prewarm_hold_until_epoch =
-                prior.and_then(|container| container.prewarm_hold_until_epoch);
-            deregister_and_remove(client, repo, name, expected_id)?;
-            // Preserve the validated workload family/profile on recovery,
-            // rather than silently turning a routed runner into a generic one.
+
+            let current_container = inventory.iter().find(|container| container.name == *name);
+            if let Some(container) = current_container {
+                if container.id != record.container_id
+                    || container.backend_id != record.backend_id
+                    || container.host != record.host
+                {
+                    return Err(std::io::Error::other(
+                        "orphaned runner identity/backend changed after its recovery record was persisted",
+                    )
+                    .into());
+                }
+                ensure_current_container_identity(&record.host, name, &record.container_id)?;
+            } else if docker::container_id_on(&record.host, name)?.is_some() {
+                return Err(std::io::Error::other(format!(
+                    "orphaned runner {repo}/{name} is occupied by a container outside its persisted managed identity"
+                ))
+                .into());
+            }
+
+            // A previous attempt may have created the deterministic successor
+            // before crashing. Verify its immutable GitRun labels and adopt the
+            // same container; never mint a second random successor identity.
+            if let Some(successor_id) = docker::container_id_on(&record.host, successor_name)? {
+                let managed =
+                    docker::container_label_on(&record.host, &successor_id, "gitrun.runner")?
+                        .as_deref()
+                        == Some("true")
+                        && docker::container_label_on(
+                            &record.host,
+                            &successor_id,
+                            "gitrun.managed",
+                        )?
+                        .as_deref()
+                            == Some("true")
+                        && docker::container_label_on(&record.host, &successor_id, "gitrun.repo")?
+                            .as_deref()
+                            .is_some_and(|value| value.eq_ignore_ascii_case(repo))
+                        && docker::container_label_on(
+                            &record.host,
+                            &successor_id,
+                            "gitrun.permanent",
+                        )?
+                        .as_deref()
+                            == Some(if record.permanent { "true" } else { "false" });
+                if !managed {
+                    return Err(std::io::Error::other(format!(
+                        "recovery successor name {repo}/{successor_name} is occupied by a container without the expected GitRun identity labels"
+                    ))
+                    .into());
+                }
+                let successor_status = docker::container_status_on(&record.host, &successor_id)?
+                    .ok_or_else(|| {
+                        std::io::Error::other(
+                            "recovery successor disappeared while its identity was being checked",
+                        )
+                    })?;
+                if matches!(
+                    successor_status.to_ascii_lowercase().as_str(),
+                    "created" | "exited" | "dead"
+                ) {
+                    ensure_not_dock_bound(
+                        state_dir,
+                        repo,
+                        successor_name,
+                        "remove failed recovery successor",
+                    )?;
+                    // A terminal/never-started successor cannot register. Remove
+                    // only the exact container whose immutable labels were
+                    // validated above, then retry creation under the same name.
+                    ensure_current_container_identity(&record.host, successor_name, &successor_id)?;
+                    if let Some(failed_runner) =
+                        runners.iter().find(|runner| runner.name == successor_name)
+                    {
+                        if failed_runner.busy
+                            || client
+                                .find_active_workflow_job_for_runner(repo, successor_name)?
+                                .is_some()
+                        {
+                            return Ok(None);
+                        }
+                        client.delete_runner(repo, failed_runner.id)?;
+                    }
+                    docker::remove_container_on(&record.host, &successor_id)?;
+                } else {
+                    let Some(successor_runner) =
+                        runners.iter().find(|runner| runner.name == successor_name)
+                    else {
+                        // A live successor may still be registering. Keep the
+                        // durable record and retry this exact identity.
+                        return Ok(None);
+                    };
+                    let expected_labels = docker::container_label_on(
+                        &record.host,
+                        &successor_id,
+                        "gitrun.runner_labels",
+                    )?
+                    .ok_or_else(|| {
+                        std::io::Error::other(
+                            "recovery successor is missing its persisted runner-label identity",
+                        )
+                    })?;
+                    let github_labels: Vec<&str> = successor_runner
+                        .labels
+                        .iter()
+                        .map(|label| label.name.as_str())
+                        .collect();
+                    if !expected_labels
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .all(|expected| github_labels.contains(&expected))
+                    {
+                        return Err(std::io::Error::other(format!(
+                        "recovery successor {repo}/{successor_name} GitHub labels do not match its managed Docker identity"
+                    ))
+                    .into());
+                    }
+                    state.clear_orphan_recovery_record(name)?;
+                    state.clear_recovery(name);
+                    return Ok(None);
+                }
+            }
+
+            // A missing container or a verified terminal successor is already
+            // retired; otherwise this action
+            // must still fit within the global repository runner limit.
+            let docker_occupied = inventory
+                .iter()
+                .filter(|container| {
+                    container.name != *name && !container.status.eq_ignore_ascii_case("exited")
+                })
+                .count()
+                .min(u32::MAX as usize) as u32;
+            let nonlocal_occupied = runners
+                .iter()
+                .filter(|runner| {
+                    runner.name != *name
+                        && (runner.is_online() || runner.busy)
+                        && !inventory
+                            .iter()
+                            .any(|container| container.name == runner.name)
+                        && runner
+                            .labels
+                            .iter()
+                            .any(|label| label.name == "gitrun" || label.name == "gitrun-ci")
+                })
+                .count()
+                .min(u32::MAX as usize) as u32;
+            if docker_occupied
+                .saturating_add(nonlocal_occupied)
+                .saturating_add(additional_occupied)
+                >= config.max_runners
+            {
+                #[cfg(target_os = "linux")]
+                drop(dock_lifecycle_guard);
+                return Ok(None);
+            }
+
+            if current_container.is_some() {
+                if let Some(runner) = runner {
+                    client.delete_runner(repo, runner.id)?;
+                }
+                docker::remove_container_on(&record.host, &record.container_id)?;
+            } else if let Some(runner) = runner {
+                client.delete_runner(repo, runner.id)?;
+            }
+
+            // The old identity is retired. Release the GitDockRun lifecycle
+            // guard before creating/waiting for its replacement registration.
+            #[cfg(target_os = "linux")]
+            drop(dock_lifecycle_guard);
+
             if !create_runner(
                 client,
                 config,
@@ -2193,15 +3105,21 @@ fn execute(
                 repo,
                 workload_routing_profiles,
                 RunnerCreateContext {
-                    permanent: *permanent,
-                    job_name: None,
-                    job_run_id: None,
-                    job_id: None,
-                    job_labels,
-                    prewarm_workload_id,
-                    prewarm_target_epoch,
-                    prewarm_hold_until_epoch,
+                    permanent: record.permanent,
+                    job_name: record.workflow_job.as_deref(),
+                    job_run_id: record.workflow_run_id,
+                    job_id: record.workflow_job_id,
+                    job_labels: &record.job_labels,
+                    prewarm_workload_id: record.prewarm_workload_id.as_deref(),
+                    prewarm_target_epoch: record.prewarm_target_epoch,
+                    prewarm_hold_until_epoch: record.prewarm_hold_until_epoch,
                     resource_allocation,
+                    recreation: Some(RunnerRecreationConfig {
+                        backend: record.host.clone(),
+                        image: record.image.clone(),
+                        is_windows: record.is_windows,
+                        name: successor_name.to_owned(),
+                    }),
                 },
             )? {
                 return Err(std::io::Error::other(
@@ -2209,22 +3127,15 @@ fn execute(
                 )
                 .into());
             }
+            state.clear_orphan_recovery_record(name)?;
             state.clear_recovery(name);
-        }
-        Action::RestartUnresponsive { name } => {
-            ensure_not_dock_bound(state_dir, repo, name, "restart unresponsive runner")?;
-            let expected_id = expected_container_id(inventory, name)?;
-            ensure_current_container_identity(name, expected_id)?;
-            // Track when this container first needed a restart, so the
-            // cooldown in ReconcileInput.recovery_age is meaningful on the
-            // *next* cycle. This call also seeds the timer on first sight.
-            state.recovery_age(name);
-            docker::restart_container(expected_id)?;
         }
         Action::RemoveIdle { name } => {
             ensure_not_dock_bound(state_dir, repo, name, "remove idle runner")?;
-            let expected_id = expected_container_id(inventory, name)?;
-            ensure_current_container_identity(name, expected_id)?;
+            let container = expected_container(inventory, name)?;
+            let expected_id = container.id.as_str();
+            let backend = &container.host;
+            ensure_current_container_identity(backend, name, expected_id)?;
 
             // In Automation mode, an idle-runner stop in an allowlisted repo
             // requires a fresh GitHub runner snapshot and a GSR permit before
@@ -2289,8 +3200,14 @@ fn execute(
                     let permit =
                         gitrun_gsr::automation_gate::authorize_action(&policy, intent, &audit_path)
                             .map_err(|error| std::io::Error::other(error.to_string()))?;
-                    let removed =
-                        remove_if_still_idle(client, repo, name, expected_id, Some(runner.id))?;
+                    let removed = remove_if_still_idle(
+                        backend,
+                        client,
+                        repo,
+                        name,
+                        expected_id,
+                        Some(runner.id),
+                    )?;
                     if let Err(error) = permit.record_outcome(
                         removed,
                         if removed {
@@ -2317,7 +3234,7 @@ fn execute(
                 }
             }
 
-            let _ = remove_if_still_idle(client, repo, name, expected_id, None)?;
+            let _ = remove_if_still_idle(backend, client, repo, name, expected_id, None)?;
             state.clear_idle(name);
         }
     }
@@ -2354,21 +3271,30 @@ fn ensure_not_dock_bound(
 }
 
 #[cfg(not(any(kani, verus)))]
+fn expected_container<'a>(
+    inventory: &'a [docker::ManagedContainer],
+    name: &str,
+) -> Result<&'a docker::ManagedContainer, Box<dyn std::error::Error>> {
+    let mut matches = inventory.iter().filter(|container| container.name == name);
+    let container = matches.next().ok_or_else(|| {
+        std::io::Error::other(format!(
+            "refusing destructive scheduler action: no backend/container identity in inventory for {name}"
+        ))
+    })?;
+    if matches.next().is_some() || container.id.is_empty() {
+        return Err(std::io::Error::other(format!(
+            "refusing destructive scheduler action: ambiguous or empty backend/container identity for {name}"
+        )).into());
+    }
+    Ok(container)
+}
+
+#[cfg(all(test, not(any(kani, verus))))]
 fn expected_container_id<'a>(
     inventory: &'a [docker::ManagedContainer],
     name: &str,
 ) -> Result<&'a str, Box<dyn std::error::Error>> {
-    inventory
-        .iter()
-        .find(|container| container.name == name)
-        .map(|container| container.id.as_str())
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| {
-            std::io::Error::other(format!(
-            "refusing destructive scheduler action: no immutable Docker ID in inventory for {name}"
-        ))
-            .into()
-        })
+    Ok(expected_container(inventory, name)?.id.as_str())
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2390,10 +3316,11 @@ fn check_container_identity(
 
 #[cfg(not(any(kani, verus)))]
 fn ensure_current_container_identity(
+    host: &docker::DockerHost,
     name: &str,
     expected_id: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let current_id = docker::container_id(name)?;
+    let current_id = docker::container_id_on(host, name)?;
     check_container_identity(name, expected_id, current_id.as_deref())
         .map_err(std::io::Error::other)?;
     Ok(())
@@ -2401,6 +3328,7 @@ fn ensure_current_container_identity(
 
 #[cfg(not(any(kani, verus)))]
 fn deregister_and_remove(
+    host: &docker::DockerHost,
     client: &GitHubClient,
     repo: &str,
     name: &str,
@@ -2408,15 +3336,15 @@ fn deregister_and_remove(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Recheck the mutable name before touching GitHub registration. Docker
     // removal itself is always pinned to the immutable ID captured at snapshot.
-    ensure_current_container_identity(name, expected_id)?;
+    ensure_current_container_identity(host, name, expected_id)?;
     // Do not remove the container if GitHub cannot be queried: otherwise
     // a transient API failure can leave an orphaned runner registration behind.
     let runners = client.list_runners(repo)?;
     if let Some(runner) = runners.iter().find(|r| r.name == name) {
-        ensure_current_container_identity(name, expected_id)?;
+        ensure_current_container_identity(host, name, expected_id)?;
         client.delete_runner(repo, runner.id)?;
     }
-    docker::remove_container(expected_id)?;
+    docker::remove_container_on(host, expected_id)?;
     Ok(())
 }
 
@@ -2430,13 +3358,14 @@ fn expected_runner_matches_authorized_id(
 
 #[cfg(not(any(kani, verus)))]
 fn remove_if_still_idle(
+    host: &docker::DockerHost,
     client: &GitHubClient,
     repo: &str,
     name: &str,
     expected_id: &str,
     expected_runner_id: Option<u64>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    ensure_current_container_identity(name, expected_id)?;
+    ensure_current_container_identity(host, name, expected_id)?;
     let runner = client
         .list_runners(repo)?
         .into_iter()
@@ -2449,7 +3378,7 @@ fn remove_if_still_idle(
         if expected_runner_id.is_some() {
             return Ok(false);
         }
-        docker::remove_container(expected_id)?;
+        docker::remove_container_on(host, expected_id)?;
         return Ok(true);
     };
 
@@ -2469,10 +3398,19 @@ fn remove_if_still_idle(
         return Ok(false);
     }
 
-    ensure_current_container_identity(name, expected_id)?;
+    ensure_current_container_identity(host, name, expected_id)?;
     client.delete_runner(repo, runner.id)?;
-    docker::remove_container(expected_id)?;
+    docker::remove_container_on(host, expected_id)?;
     Ok(true)
+}
+
+#[cfg(not(any(kani, verus)))]
+#[cfg(not(any(kani, verus)))]
+struct RunnerRecreationConfig {
+    backend: docker::DockerHost,
+    image: String,
+    is_windows: bool,
+    name: String,
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2486,6 +3424,7 @@ struct RunnerCreateContext<'a> {
     prewarm_target_epoch: Option<u64>,
     prewarm_hold_until_epoch: Option<u64>,
     resource_allocation: Option<&'a RunnerResourceAllocation>,
+    recreation: Option<RunnerRecreationConfig>,
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2508,6 +3447,7 @@ fn create_runner(
         prewarm_target_epoch,
         prewarm_hold_until_epoch,
         resource_allocation,
+        recreation,
     } = context;
     let dispatch_route_id = explicit_dispatch_route_id(job_labels)?;
     let explicit_workload_id = explicit_workload_routing_id(job_labels)?;
@@ -2536,16 +3476,23 @@ fn create_runner(
     let routed_workload_id = prewarm_workload_id
         .map(str::to_owned)
         .or(explicit_workload_id.clone());
-    let backend_labels: &[String] = match explicit_workload_id.as_deref() {
-        Some(workload_id) => workload_routing_profiles
-            .get(workload_id)
-            .map(Vec::as_slice)
-            .ok_or_else(|| {
-                std::io::Error::other(format!(
-                    "no validated Kitty workload profile exists for routed workload {workload_id}; refusing to guess a backend or image"
-                ))
-            })?,
-        None => job_labels,
+    // Recreation is pinned to the saved backend and immutable image below;
+    // it must not depend on a mutable Kitty profile that may have been evicted.
+    // Profile labels are resolved only for genuinely new runner creation.
+    let backend_labels: &[String] = if recreation.is_some() {
+        job_labels
+    } else {
+        match explicit_workload_id.as_deref() {
+            Some(workload_id) => workload_routing_profiles
+                .get(workload_id)
+                .map(Vec::as_slice)
+                .ok_or_else(|| {
+                    std::io::Error::other(format!(
+                        "no validated Kitty workload profile exists for routed workload {workload_id}; refusing to guess a backend or image"
+                    ))
+                })?,
+            None => job_labels,
+        }
     };
     let ban_store = gsr_poll::BanStore::load(state_dir).map_err(|error| {
         std::io::Error::other(format!(
@@ -2558,12 +3505,27 @@ fn create_runner(
     }
 
     let gsr_policy_env = gsr_policy_env(config);
-    let name = format!("{}{}", docker::runner_name_prefix(repo), uuid_like_suffix());
+    let name = recreation
+        .as_ref()
+        .map(|recreation| recreation.name.clone())
+        .unwrap_or_else(|| format!("{}{}", docker::runner_name_prefix(repo), uuid_like_suffix()));
     docker::ensure_shared_cache_volume(&config.shared_cache_volume)?;
     let settings = gitrun_core::GitRunSettings::load_or_default(
         gitrun_core::GitRunSettings::path_for_state_dir(state_dir),
     )?;
     let repository_settings = settings.effective_for_repository(repo);
+    let mount_single_use = repository_settings.docker.allowed_mounts.enabled
+        && repository_settings
+            .docker
+            .allowed_mounts
+            .rules
+            .iter()
+            .any(|rule| rule.allow)
+        && repository_settings
+            .docker
+            .logic_containers
+            .values()
+            .any(|container| container.mountable);
     let docker_socket_gid = if repository_settings.docker.direct_socket_enabled {
         resolve_docker_socket_gid()?
     } else {
@@ -2571,12 +3533,20 @@ fn create_runner(
     };
     let secret_env = vault_env_for_repo(config, repo)?;
 
-    let Some((backend, image, is_windows)) =
-        resolve_backend_and_image(config, state_dir, vm_registry, backend_labels)
-    else {
-        // Never create a VM-targeted job runner on the local host while VM
-        // resolution is pending; doing so could let it claim the wrong job.
-        return Ok(false);
+    let (backend, image, is_windows) = if let Some(recreation) = recreation {
+        // A recovery replacement must use the exact daemon and image that
+        // backed the original runner; labels alone are not a durable snapshot
+        // if Logic Containers configuration changes between reconciliations.
+        (recreation.backend, recreation.image, recreation.is_windows)
+    } else {
+        let Some(resolved) =
+            resolve_backend_and_image(config, state_dir, vm_registry, backend_labels)
+        else {
+            // Never create a VM-targeted job runner on the local host while VM
+            // resolution is pending; doing so could let it claim the wrong job.
+            return Ok(false);
+        };
+        resolved
     };
     // Logic Containers settings are dashboard-editable and were checked before
     // allocation. Re-check the actual resolved backend here to close the
@@ -2631,7 +3601,8 @@ fn create_runner(
             // claimed by a later workflow job.
             ephemeral: config.ephemeral
                 || dispatch_route_id.is_some()
-                || (is_windows && !permanent),
+                || (is_windows && !permanent)
+                || (!is_windows && mount_single_use),
             disable_update: config.runner_disable_update,
             cpus: resource_allocation
                 .map(|allocation| allocation.cpus.as_str())
@@ -2708,7 +3679,7 @@ fn load_dock_target_jobs(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let mut file = match options.open(&path) {
+    let file = match options.open(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
@@ -2741,8 +3712,22 @@ fn load_dock_target_jobs(
             ));
         }
     }
+    const MAX_PERSISTED_DOCK_REQUEST_BYTES: u64 = 1024 * 1024;
+    if metadata.len() > MAX_PERSISTED_DOCK_REQUEST_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "GitDockRun requirements exceed the 1 MiB safety limit",
+        ));
+    }
     let mut raw = String::new();
-    file.read_to_string(&mut raw)?;
+    file.take(MAX_PERSISTED_DOCK_REQUEST_BYTES + 1)
+        .read_to_string(&mut raw)?;
+    if raw.len() as u64 > MAX_PERSISTED_DOCK_REQUEST_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "GitDockRun requirements exceed the 1 MiB safety limit",
+        ));
+    }
 
     let requests =
         serde_json::from_str::<Vec<gitrun_core::DockRequest>>(&raw).map_err(|error| {
@@ -2751,9 +3736,10 @@ fn load_dock_target_jobs(
                 path.display()
             ))
         })?;
+    let mut seen = std::collections::HashSet::new();
     let mut jobs = Vec::new();
-    for request in requests {
-        if !jobs.iter().any(|job| job == &request.target_job) {
+    for request in requests.into_iter().take(256) {
+        if seen.insert(request.target_job.clone()) {
             jobs.push(request.target_job);
         }
     }
@@ -3029,7 +4015,13 @@ fn validate_repo_workflows_best_effort(
             finding.message,
             finding.rule,
         );
-        println!("gitrun-autoscaler: workflow validation finding: {message}");
+        // Keep the exact diagnostic in the structured security event, but
+        // escape repository-controlled fields at the line-oriented console
+        // boundary so filenames/messages cannot forge additional log lines.
+        println!(
+            "gitrun-autoscaler: workflow validation finding: {}",
+            escape_console_log_field(&message)
+        );
         let event = gitrun_gsr::SecurityEvent::new(
             "workflow-validation",
             gitrun_gsr::Severity::Warning,
@@ -3044,6 +4036,424 @@ fn validate_repo_workflows_best_effort(
     Ok(())
 }
 
+/// Escape control characters before writing untrusted diagnostic text to
+/// line-oriented manager logs. The original value remains available to
+/// structured event consumers and filesystem/API operations.
+#[cfg(not(any(kani, verus)))]
+fn escape_console_log_field(value: &str) -> String {
+    value.chars().flat_map(char::escape_default).collect()
+}
+
+#[cfg(not(any(kani, verus)))]
+fn workflow_job_ids(content: &str) -> std::collections::HashSet<String> {
+    fn mapping_entry(line: &str) -> Option<(String, String)> {
+        let mut quote = None;
+        let mut escaped = false;
+        let mut end = line.len();
+        for (index, ch) in line.char_indices() {
+            if let Some(active) = quote {
+                if active == '"' && ch == '\\' && !escaped {
+                    escaped = true;
+                    continue;
+                }
+                if ch == active && !escaped {
+                    if active == '\'' && line[index + ch.len_utf8()..].starts_with('\'') {
+                        escaped = true;
+                        continue;
+                    }
+                    quote = None;
+                }
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                '#' if index == 0
+                    || line[..index]
+                        .chars()
+                        .last()
+                        .is_some_and(char::is_whitespace) =>
+                {
+                    end = index;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let uncommented = line[..end].trim();
+        if uncommented.is_empty() || uncommented.starts_with('-') {
+            return None;
+        }
+
+        quote = None;
+        escaped = false;
+        let mut separator = None;
+        for (index, ch) in uncommented.char_indices() {
+            if let Some(active) = quote {
+                if active == '"' && ch == '\\' && !escaped {
+                    escaped = true;
+                    continue;
+                }
+                if ch == active && !escaped {
+                    if active == '\'' && uncommented[index + ch.len_utf8()..].starts_with('\'') {
+                        escaped = true;
+                        continue;
+                    }
+                    quote = None;
+                }
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                ':' if uncommented[index + ch.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace) =>
+                {
+                    separator = Some(index);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let separator = separator?;
+        let raw_key = uncommented[..separator].trim();
+        if raw_key.is_empty() {
+            return None;
+        }
+        let key = if raw_key.starts_with('\'') && raw_key.ends_with('\'') && raw_key.len() >= 2 {
+            raw_key[1..raw_key.len() - 1].replace("''", "'")
+        } else if raw_key.starts_with('"') && raw_key.ends_with('"') && raw_key.len() >= 2 {
+            serde_json::from_str::<String>(raw_key).ok()?
+        } else {
+            raw_key.to_owned()
+        };
+        Some((key, uncommented[separator + 1..].trim().to_owned()))
+    }
+
+    let mut jobs = std::collections::HashSet::new();
+    let mut jobs_indent = None;
+    let mut job_entry_indent = None;
+    let mut current_job_indent = None;
+    for raw_line in content.lines() {
+        let indent = raw_line.chars().take_while(|ch| *ch == ' ').count();
+        let line = raw_line.trim_start_matches(' ');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = mapping_entry(line) else {
+            if jobs_indent.is_some_and(|base| indent <= base) {
+                jobs_indent = None;
+                job_entry_indent = None;
+                current_job_indent = None;
+            }
+            continue;
+        };
+
+        if jobs_indent.is_none() {
+            if key == "jobs" && value.is_empty() {
+                jobs_indent = Some(indent);
+            }
+            continue;
+        }
+
+        let base = jobs_indent.expect("jobs indentation was set");
+        if indent <= base {
+            jobs_indent = None;
+            job_entry_indent = None;
+            current_job_indent = None;
+            continue;
+        }
+        let entry_indent = *job_entry_indent.get_or_insert(indent);
+        if indent == entry_indent && !key.is_empty() {
+            jobs.insert(key);
+            current_job_indent = Some(indent);
+        } else if key == "name"
+            && current_job_indent.is_some_and(|job_indent| indent == job_indent + 2)
+        {
+            let raw_name = value.trim();
+            let display_name = if raw_name.starts_with('\'')
+                && raw_name.ends_with('\'')
+                && raw_name.len() >= 2
+            {
+                raw_name[1..raw_name.len() - 1].replace("''", "'")
+            } else if raw_name.starts_with('"') && raw_name.ends_with('"') && raw_name.len() >= 2 {
+                serde_json::from_str::<String>(raw_name).unwrap_or_default()
+            } else {
+                raw_name.to_owned()
+            };
+            if !display_name.is_empty() {
+                jobs.insert(display_name);
+            }
+        }
+    }
+    jobs.extend(workflow_matrix_display_names(content));
+    jobs
+}
+
+/// Expand display names for statically declared matrix dimensions. Dynamic
+/// GitHub contexts remain unresolved and therefore cannot authorize a target.
+fn workflow_matrix_display_names(content: &str) -> std::collections::HashSet<String> {
+    fn unquote(value: &str) -> String {
+        let value = value.trim();
+        if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+            value[1..value.len() - 1].replace("''", "'")
+        } else if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+            serde_json::from_str::<String>(value).unwrap_or_default()
+        } else {
+            value.to_owned()
+        }
+    }
+
+    fn expand(
+        template: &str,
+        values: &std::collections::HashMap<String, Vec<String>>,
+    ) -> Vec<String> {
+        const MAX_MATRIX_EXPANSIONS: usize = 256;
+        const MAX_MATRIX_EXPANSION_BYTES: usize = 64 * 1024;
+
+        fn append_bounded(output: &mut String, fragment: &str, total_bytes: usize) -> bool {
+            const MAX_MATRIX_EXPANSION_BYTES: usize = 64 * 1024;
+            let Some(candidate_bytes) = output.len().checked_add(fragment.len()) else {
+                return false;
+            };
+            let Some(all_bytes) = total_bytes.checked_add(candidate_bytes) else {
+                return false;
+            };
+            if all_bytes > MAX_MATRIX_EXPANSION_BYTES {
+                return false;
+            }
+            output.push_str(fragment);
+            true
+        }
+
+        if template.len() > MAX_MATRIX_EXPANSION_BYTES {
+            return Vec::new();
+        }
+
+        // Discover dimensions only from the original template. Values inserted
+        // below are appended as opaque text and are never parsed as expressions.
+        let mut dimensions: Vec<(&str, &Vec<String>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor = 0usize;
+        while let Some(relative_start) = template[cursor..].find("${{") {
+            let start = cursor + relative_start;
+            let expression_start = start + 3;
+            let Some(relative_end) = template[expression_start..].find("}}") else {
+                break;
+            };
+            let end = expression_start + relative_end;
+            let expression = template[expression_start..end].trim();
+            if let Some(variable) = expression.strip_prefix("matrix.") {
+                let variable = variable.trim();
+                if seen.insert(variable) {
+                    if let Some(options) = values.get(variable) {
+                        if options.is_empty() {
+                            return Vec::new();
+                        }
+                        dimensions.push((variable, options));
+                    }
+                }
+            }
+            cursor = end + 2;
+        }
+
+        if dimensions.is_empty() {
+            return vec![template.to_owned()];
+        }
+
+        let Some(expansion_count) = dimensions.iter().try_fold(1usize, |count, (_, options)| {
+            count.checked_mul(options.len())
+        }) else {
+            return Vec::new();
+        };
+        if expansion_count > MAX_MATRIX_EXPANSIONS {
+            return Vec::new();
+        }
+
+        let dimension_indices: std::collections::HashMap<&str, usize> = dimensions
+            .iter()
+            .enumerate()
+            .map(|(index, (variable, _))| (*variable, index))
+            .collect();
+        let mut indices = vec![0usize; dimensions.len()];
+        let mut expanded = Vec::with_capacity(expansion_count);
+        let mut total_bytes = 0usize;
+
+        for _ in 0..expansion_count {
+            let mut candidate = String::new();
+            cursor = 0;
+            while let Some(relative_start) = template[cursor..].find("${{") {
+                let start = cursor + relative_start;
+                let expression_start = start + 3;
+                let Some(relative_end) = template[expression_start..].find("}}") else {
+                    if !append_bounded(&mut candidate, &template[cursor..], total_bytes) {
+                        return Vec::new();
+                    }
+                    cursor = template.len();
+                    break;
+                };
+                let end = expression_start + relative_end;
+                if !append_bounded(&mut candidate, &template[cursor..start], total_bytes) {
+                    return Vec::new();
+                }
+
+                let expression = template[expression_start..end].trim();
+                let replacement = expression
+                    .strip_prefix("matrix.")
+                    .map(str::trim)
+                    .and_then(|variable| {
+                        dimension_indices
+                            .get(variable)
+                            .map(|index| dimensions[*index].1[indices[*index]].as_str())
+                    })
+                    .unwrap_or(&template[start..end + 2]);
+                if !append_bounded(&mut candidate, replacement, total_bytes) {
+                    return Vec::new();
+                }
+                cursor = end + 2;
+            }
+
+            if cursor < template.len()
+                && !append_bounded(&mut candidate, &template[cursor..], total_bytes)
+            {
+                return Vec::new();
+            }
+            let Some(next_total) = total_bytes.checked_add(candidate.len()) else {
+                return Vec::new();
+            };
+            if next_total > MAX_MATRIX_EXPANSION_BYTES {
+                return Vec::new();
+            }
+            total_bytes = next_total;
+            expanded.push(candidate);
+
+            for index in (0..indices.len()).rev() {
+                indices[index] += 1;
+                if indices[index] < dimensions[index].1.len() {
+                    break;
+                }
+                indices[index] = 0;
+            }
+        }
+
+        expanded
+    }
+
+    let lines: Vec<_> = content.lines().collect();
+    let Some(jobs_indent) = lines.iter().find_map(|line| {
+        let trimmed = line.trim();
+        (trimmed == "jobs:" || trimmed.starts_with("jobs: #"))
+            .then(|| line.chars().take_while(|ch| *ch == ' ').count())
+    }) else {
+        return std::collections::HashSet::new();
+    };
+    let entry_indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(|line| line.chars().take_while(|ch| *ch == ' ').count())
+        .find(|indent| *indent > jobs_indent)
+        .unwrap_or(jobs_indent + 2);
+
+    let mut result = std::collections::HashSet::new();
+    let mut block: Vec<(usize, &str)> = Vec::new();
+    let mut current_job_indent = None;
+
+    let mut finish_block = |block: &[(usize, &str)], job_indent: usize| {
+        let mut display_name = None;
+        let mut matrix_indent = None;
+        let mut current_dimension: Option<(String, usize)> = None;
+        let mut matrix_values = std::collections::HashMap::<String, Vec<String>>::new();
+        for (indent, raw) in block {
+            let line = raw.trim();
+            if let Some((dimension, dimension_indent)) = current_dimension.as_ref() {
+                if *indent > *dimension_indent && line.starts_with("- ") {
+                    let item = unquote(line[2..].trim());
+                    if !item.is_empty() {
+                        matrix_values
+                            .entry(dimension.clone())
+                            .or_default()
+                            .push(item);
+                    }
+                    continue;
+                }
+                if *indent <= *dimension_indent {
+                    current_dimension = None;
+                }
+            }
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let key = key.trim().trim_matches(|ch| ch == '\'' || ch == '"');
+            let value = value.trim();
+            if *indent == job_indent + 2 && key == "name" {
+                display_name = Some(unquote(value));
+            }
+            if value.is_empty() && key == "matrix" {
+                matrix_indent = Some(*indent);
+                current_dimension = None;
+                continue;
+            }
+            if let Some(base) = matrix_indent {
+                if *indent == base + 2 {
+                    current_dimension = None;
+                    if let Some(list) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                        let options: Vec<_> = list
+                            .split(',')
+                            .map(unquote)
+                            .filter(|item| !item.is_empty())
+                            .collect();
+                        if !options.is_empty() {
+                            matrix_values.insert(key.to_owned(), options);
+                        }
+                    } else if value.is_empty() {
+                        current_dimension = Some((key.to_owned(), *indent));
+                    }
+                } else if *indent <= base {
+                    matrix_indent = None;
+                    current_dimension = None;
+                }
+            }
+        }
+        if let Some(template) = display_name {
+            if template.contains("${{") && template.contains("matrix.") {
+                result.extend(expand(&template, &matrix_values));
+            }
+        }
+    };
+
+    for line in &lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.chars().take_while(|ch| *ch == ' ').count();
+        if indent <= jobs_indent {
+            if let Some(job_indent) = current_job_indent.take() {
+                finish_block(&block, job_indent);
+                block.clear();
+            }
+            continue;
+        }
+        if indent == entry_indent && trimmed.contains(':') {
+            if let Some(job_indent) = current_job_indent.replace(indent) {
+                finish_block(&block, job_indent);
+                block.clear();
+            }
+        }
+        if let Some(job_indent) = current_job_indent {
+            if indent > job_indent {
+                block.push((indent, line));
+            }
+        }
+    }
+    if let Some(job_indent) = current_job_indent {
+        finish_block(&block, job_indent);
+    }
+    result
+}
+
 #[cfg(not(any(kani, verus)))]
 fn process_workflow_files(
     state_dir: &str,
@@ -3051,16 +4461,33 @@ fn process_workflow_files(
     files: &[(String, String)],
     advisory_scan_enabled: bool,
 ) -> Result<Vec<gitrun_core::Finding>, String> {
+    const MAX_DOCK_TARGETS_PER_REPOSITORY: usize = 256;
     let mut findings = Vec::new();
     let mut dock_requests = Vec::new();
+    let mut workflow_jobs = std::collections::HashSet::new();
 
+    for (_, content) in files {
+        workflow_jobs.extend(workflow_job_ids(content));
+    }
+
+    let mut seen_targets = std::collections::HashSet::new();
     for (name, content) in files {
         if advisory_scan_enabled {
             findings.extend(gitrun_core::scan(name, content));
         }
-        // This metadata protects scheduler routing and is refreshed regardless
-        // of whether the advisory scanner is enabled.
-        dock_requests.extend(gitrun_core::scan_dock_requests(name, content));
+        // Preserve first-seen order while making membership checks constant-time.
+        for request in gitrun_core::scan_dock_requests(name, content) {
+            if workflow_jobs.contains(&request.target_job)
+                && seen_targets.insert(request.target_job.clone())
+            {
+                if seen_targets.len() > MAX_DOCK_TARGETS_PER_REPOSITORY {
+                    return Err(format!(
+                        "GitDockRun routing metadata exceeds the {MAX_DOCK_TARGETS_PER_REPOSITORY}-target repository limit"
+                    ));
+                }
+                dock_requests.push(request);
+            }
+        }
     }
 
     save_workflow_dock_requirements(state_dir, repo, &dock_requests).map_err(|error| {
@@ -3471,6 +4898,28 @@ pub fn run_gtuu_with_options(
     force_replace: bool,
     check_only: bool,
 ) -> Result<u32, Box<dyn std::error::Error>> {
+    run_gtuu_with_options_mode(
+        repository_filter,
+        force_rebuild,
+        force_replace,
+        check_only,
+        false,
+    )
+}
+
+#[cfg(not(any(kani, verus)))]
+fn run_gtuu_recovery_once() -> Result<u32, Box<dyn std::error::Error>> {
+    run_gtuu_with_options_mode(None, false, false, false, true)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn run_gtuu_with_options_mode(
+    repository_filter: Option<&str>,
+    force_rebuild: bool,
+    force_replace: bool,
+    check_only: bool,
+    recovery_only: bool,
+) -> Result<u32, Box<dyn std::error::Error>> {
     let config = load_config()?;
     if let Some(repo) = repository_filter {
         if !config
@@ -3490,6 +4939,15 @@ pub fn run_gtuu_with_options(
             .docker
             .direct_socket_enabled
     };
+    let single_use_for_mounts_for_repo = |repo: &str| {
+        let docker = settings.effective_for_repository(repo).docker;
+        docker.allowed_mounts.enabled
+            && docker.allowed_mounts.rules.iter().any(|rule| rule.allow)
+            && docker
+                .logic_containers
+                .values()
+                .any(|container| container.mountable)
+    };
     let docker_socket_gid = if config
         .repositories
         .iter()
@@ -3501,6 +4959,8 @@ pub fn run_gtuu_with_options(
     };
     let gsr_policy_env = gsr_policy_env(&config);
     let gtuu_config = GtuuConfig {
+        state_dir: std::path::Path::new(&config.state_dir),
+        max_runners: config.max_runners,
         image: &config.runner_image,
         repositories: &config.repositories,
         runner_labels: &config.runner_labels,
@@ -3528,7 +4988,18 @@ pub fn run_gtuu_with_options(
         docker_socket_hardening: config.gsr_docker_socket_hardening,
         gsr_policy_env: &gsr_policy_env,
         docker_socket_enabled_for_repo: &socket_enabled_for_repo,
+        single_use_for_mounts_for_repo: &single_use_for_mounts_for_repo,
     };
+    if recovery_only {
+        let image_id = docker::image_id(&config.runner_image)?;
+        let client = build_github_client(&config)?;
+        return Ok(gtuu::recover_pending_conversions(
+            &client,
+            &gtuu_config,
+            repository_filter,
+            &image_id,
+        )?);
+    }
     if check_only {
         let report = gtuu::check_permanent_containers(&gtuu_config, repository_filter)?;
         let mut issues = 0u32;
@@ -3579,6 +5050,30 @@ fn spawn_gtuu_thread(_config: &Config, stopping: &Arc<AtomicBool>) -> std::io::R
                         continue;
                     }
                 };
+                // Durable conversion intents outlive a failed GTUU run.
+                // Retry them on the scheduler's regular poll cadence instead
+                // of waiting for the next daily image-update window.
+                match gtuu::has_pending_conversions(Path::new(&config.state_dir)) {
+                    Ok(true) => match GtuuLock::acquire(&PathBuf::from(&config.state_dir)) {
+                        Ok(_lock) => match run_gtuu_recovery_once() {
+                            Ok(count) if count > 0 => println!(
+                                "gitrun-autoscaler: recovered {count} pending permanent runner conversion(s)"
+                            ),
+                            Ok(_) => {}
+                            Err(error) => eprintln!(
+                                "gitrun-autoscaler: pending GTUU conversion recovery deferred: {error}"
+                            ),
+                        },
+                        Err(error) => eprintln!(
+                            "gitrun-autoscaler: pending GTUU conversion recovery skipped: {error}"
+                        ),
+                    },
+                    Ok(false) => {}
+                    Err(error) => eprintln!(
+                        "gitrun-autoscaler: pending GTUU conversion inventory unavailable: {error}"
+                    ),
+                }
+
                 let now = chrono_like_now(config.gtuu_schedule_timezone == "local");
                 let scheduled_time = config.container_update_time.clone();
                 if config.auto_container_update
@@ -3775,6 +5270,18 @@ fn utc_now() -> SimpleNow {
 mod tests {
     use super::*;
 
+    #[test]
+    fn console_log_field_escapes_control_characters_without_losing_printable_text() {
+        let input = "workflow\nforged: \u{1b}[2J\tname\r\0";
+        let escaped = escape_console_log_field(input);
+        assert_eq!(escaped, "workflow\\nforged: \\u{1b}[2J\\tname\\r\\u{0}");
+        assert!(!escaped.contains('\n'));
+        assert!(!escaped.contains('\r'));
+        assert!(!escaped.contains('\u{1b}'));
+        assert!(escaped.contains("workflow"));
+        assert!(escaped.contains("name"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn dock_requirement_reader_rejects_symlinked_file() {
@@ -3865,7 +5372,7 @@ mod tests {
         let repo = "owner/repo";
         let files = vec![(
             "ci.yml".to_owned(),
-            "jobs:\n  build:\n    steps:\n      - run: GitDockRun --job build-cache --connect\n"
+            "jobs:\n  build:\n    steps:\n      - run: echo build\n  build-cache:\n    steps:\n      - run: echo cache\n      - run: GitDockRun --job build-cache --connect\n"
                 .to_owned(),
         )];
 
@@ -3875,6 +5382,30 @@ mod tests {
         assert_eq!(
             load_dock_target_jobs(&base, repo).unwrap(),
             vec!["build-cache".to_owned()]
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn dock_routing_metadata_ignores_unknown_targets_and_deduplicates_known_targets() {
+        let base = std::env::temp_dir().join(format!(
+            "gitrun-dock-requirements-validation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let files = vec![(
+            "ci.yml".to_owned(),
+            "jobs:\n  caller:\n    steps:\n      - run: GitDockRun --job valid-target --connect\n      - run: GitDockRun --job missing-target --connect\n      - run: GitDockRun --job valid-target --read\n  valid-target:\n    steps:\n      - run: echo ok\n"
+                .to_owned(),
+        )];
+        process_workflow_files(base.to_str().unwrap(), "owner/repo", &files, false)
+            .expect("valid workflow routing metadata should persist");
+        assert_eq!(
+            load_dock_target_jobs(&base, "owner/repo").unwrap(),
+            vec!["valid-target".to_owned()]
         );
         let _ = std::fs::remove_dir_all(base);
     }
@@ -4217,6 +5748,48 @@ mod resource_pressure_reconciliation_tests {
     }
 
     #[test]
+    fn adaptive_recovery_uses_bounded_operator_limits_without_kitty_estimates() {
+        let mut state = AdaptiveResourceBudgetState {
+            enabled: true,
+            budget: Some(AdaptiveResourceBudget {
+                capacity_cpu_cores: 4.0,
+                capacity_memory_bytes: 4 * 1024 * 1024 * 1024,
+                reserved_cpu_cores: 0.0,
+                reserved_memory_bytes: 0,
+                allocated_cpu_cores: 0.0,
+                allocated_memory_bytes: 0,
+                reservations_by_name: std::collections::HashMap::new(),
+            }),
+            unavailable_reason: None,
+        };
+        let config = Config {
+            container_cpus: "2".into(),
+            container_memory: "2g".into(),
+            ..Config::default()
+        };
+
+        let allocation = state.allocate_recovery(&config).unwrap();
+        assert_eq!(allocation.cpus, "2");
+        assert_eq!(
+            allocation.memory,
+            docker::parse_docker_bytes("2g").unwrap().to_string()
+        );
+        assert_eq!(allocation.workload_id, "recovery");
+        assert!(!allocation.learned);
+        assert!(state.budget.as_ref().unwrap().available_cpu_cores() < 2.001);
+    }
+
+    #[test]
+    fn adaptive_recovery_fails_closed_when_host_capacity_is_unavailable() {
+        let mut state = AdaptiveResourceBudgetState {
+            enabled: true,
+            budget: None,
+            unavailable_reason: Some("capacity probe failed".into()),
+        };
+        assert!(state.allocate_recovery(&Config::default()).is_err());
+    }
+
+    #[test]
     fn adaptive_allocation_is_never_applied_to_a_remote_backend() {
         let allocation = RunnerResourceAllocation {
             cpus: "1".into(),
@@ -4305,7 +5878,7 @@ mod resource_pressure_reconciliation_tests {
     }
 
     #[test]
-    fn adaptive_resource_backend_guard_defers_vm_targets() {
+    fn adaptive_resource_backend_guard_rejects_legacy_vm_targets() {
         use std::time::{SystemTime, UNIX_EPOCH};
         let path = std::env::temp_dir().join(format!(
             "gitrun-adaptive-vm-guard-{}",
@@ -4314,34 +5887,51 @@ mod resource_pressure_reconciliation_tests {
                 .unwrap()
                 .as_nanos()
         ));
+        std::fs::create_dir_all(&path).unwrap();
         let rules = vec![logic_containers::LogicRule {
-            name: "windows".into(),
-            match_labels: vec!["windows".into()],
+            name: "linux-vm".into(),
+            match_labels: vec!["linux".into()],
             backend: logic_containers::Backend::Vm {
-                vm_name: "win-host".into(),
+                vm_name: "linux-host".into(),
             },
-            image: "gitrun-runner:windows".into(),
+            image: "gitrun-runner:linux".into(),
         }];
-        logic_containers::save_rules(&path.join("logic-containers.json"), &rules).unwrap();
-        let vm_labels = vec!["self-hosted".into(), "Windows".into()];
+        let rules_path = path.join("logic-containers.json");
+        // Preserve a legacy VM rule as raw JSON: the public save/load APIs
+        // correctly reject it now, but the runtime guard must still fail
+        // closed when an old configuration is encountered on disk.
+        std::fs::write(&rules_path, serde_json::to_vec(&rules).unwrap()).unwrap();
+
+        let vm_labels = vec!["self-hosted".into(), "Linux".into()];
         let empty_profiles = std::collections::HashMap::new();
         let error = ensure_adaptive_resource_backend_is_local(&path, &vm_labels, &empty_profiles)
             .unwrap_err();
-        assert!(error.contains("per-VM resource probe"));
-        let local_labels = vec!["self-hosted".into(), "Linux".into()];
-        assert!(
-            ensure_adaptive_resource_backend_is_local(&path, &local_labels, &empty_profiles,)
-                .is_ok()
-        );
+        assert!(error.contains("could not verify Logic Containers backend"));
+        assert!(error.contains("remote VM runner routing is unsupported"));
+
         let workload_id = "wk-0123456789abcdef".to_owned();
         let routed_label = format!("gitrun-job-{workload_id}");
         let mut profiles = std::collections::HashMap::new();
-        profiles.insert(workload_id, vm_labels.clone());
-        assert!(
+        profiles.insert(workload_id, vm_labels);
+        let routed_error =
             ensure_adaptive_resource_backend_is_local(&path, &[routed_label], &profiles)
-                .unwrap_err()
-                .contains("per-VM resource probe")
+                .unwrap_err();
+        assert!(routed_error.contains("could not verify Logic Containers backend"));
+        assert!(routed_error.contains("remote VM runner routing is unsupported"));
+
+        let local_rules = vec![logic_containers::LogicRule {
+            name: "linux-local".into(),
+            match_labels: vec!["docker".into()],
+            backend: logic_containers::Backend::LocalLinux,
+            image: "gitrun-runner:linux".into(),
+        }];
+        logic_containers::save_rules(&rules_path, &local_rules).unwrap();
+        let local_labels = vec!["self-hosted".into(), "docker".into()];
+        assert!(
+            ensure_adaptive_resource_backend_is_local(&path, &local_labels, &empty_profiles)
+                .is_ok()
         );
+
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -4365,9 +5955,6 @@ mod resource_pressure_reconciliation_tests {
                 job_name: "build".into(),
                 job_labels: vec!["self-hosted".into()],
             },
-            Action::RestartUnresponsive {
-                name: "offline".into(),
-            },
             Action::RecreateOrphaned {
                 name: "orphan".into(),
                 permanent: false,
@@ -4380,14 +5967,9 @@ mod resource_pressure_reconciliation_tests {
         let filtered = actions_for_resource_pressure(actions, false);
         assert_eq!(
             filtered,
-            vec![
-                Action::RemoveExited {
-                    name: "exited".into()
-                },
-                Action::RestartUnresponsive {
-                    name: "offline".into()
-                },
-            ]
+            vec![Action::RemoveExited {
+                name: "exited".into()
+            },]
         );
     }
 
@@ -4525,7 +6107,9 @@ mod reconcile_identity_pin_tests {
     fn destructive_action_requires_id_from_original_inventory() {
         let inventory = vec![docker::ManagedContainer {
             name: "gitrun-owner-repo-1".into(),
-            id: "immutable-container-id".into(),
+            backend_id: "local".into(),
+            host: docker::DockerHost::Local,
+            id: "a".repeat(64),
             status: "running".into(),
             permanent: false,
             dock_target: false,
@@ -4539,7 +6123,7 @@ mod reconcile_identity_pin_tests {
         }];
         assert_eq!(
             expected_container_id(&inventory, "gitrun-owner-repo-1").unwrap(),
-            "immutable-container-id"
+            "a".repeat(64)
         );
         assert!(expected_container_id(&inventory, "replacement-name").is_err());
     }
@@ -4562,6 +6146,8 @@ mod reconcile_identity_pin_tests {
     fn destructive_action_rejects_empty_inventory_id() {
         let inventory = vec![docker::ManagedContainer {
             name: "runner".into(),
+            backend_id: "local".into(),
+            host: docker::DockerHost::Local,
             id: String::new(),
             status: "running".into(),
             permanent: false,
@@ -4575,6 +6161,65 @@ mod reconcile_identity_pin_tests {
             prewarm_hold_until_epoch: None,
         }];
         assert!(expected_container_id(&inventory, "runner").is_err());
+    }
+}
+
+#[cfg(test)]
+mod backend_runner_inventory_tests {
+    use super::*;
+    use crate::docker::{DockerHost, ManagedContainer};
+
+    fn container(name: &str, backend_id: &str, id: &str) -> ManagedContainer {
+        ManagedContainer {
+            name: name.into(),
+            backend_id: backend_id.into(),
+            host: match backend_id {
+                "local" => DockerHost::Local,
+                other => DockerHost::Remote(other.into()),
+            },
+            id: id.into(),
+            status: "running".into(),
+            permanent: false,
+            dock_target: false,
+            workflow_job: None,
+            workflow_run_id: None,
+            workflow_job_id: None,
+            workload_routing_id: None,
+            prewarm_workload_id: None,
+            prewarm_target_epoch: None,
+            prewarm_hold_until_epoch: None,
+        }
+    }
+
+    #[test]
+    fn backend_inventory_counts_and_preserves_remote_container_identity() {
+        let remote_id = "b".repeat(64);
+        let inventory = vec![
+            container("local-runner", "local", &"a".repeat(64)),
+            container("windows-runner", "vm:windows", &remote_id),
+        ];
+        ensure_unique_backend_runner_names(&inventory).expect("unique names and full IDs");
+        let remote =
+            expected_container(&inventory, "windows-runner").expect("remote runner in snapshot");
+        assert_eq!(remote.backend_id, "vm:windows");
+        assert_eq!(remote.id, remote_id);
+        assert_eq!(remote.host, DockerHost::Remote("vm:windows".into()));
+    }
+
+    #[test]
+    fn backend_inventory_rejects_ambiguous_names_across_hosts() {
+        let inventory = vec![
+            container("same-runner", "local", &"a".repeat(64)),
+            container("same-runner", "vm:windows", &"b".repeat(64)),
+        ];
+        assert!(ensure_unique_backend_runner_names(&inventory).is_err());
+        assert!(expected_container(&inventory, "same-runner").is_err());
+    }
+
+    #[test]
+    fn backend_inventory_rejects_missing_immutable_container_ids() {
+        let inventory = vec![container("runner", "vm:windows", "short-id")];
+        assert!(ensure_unique_backend_runner_names(&inventory).is_err());
     }
 }
 
@@ -4626,6 +6271,152 @@ mod verus_verification {
                     },
         {
         }
+    }
+}
+
+#[cfg(all(test, not(any(kani, verus))))]
+mod workflow_job_ids_regression_tests {
+    use super::{workflow_job_ids, workflow_matrix_display_names};
+
+    #[test]
+    fn accepts_deeper_indentation_quoted_keys_and_trailing_comments() {
+        let workflow = r#"
+name: routing metadata
+jobs: # workflow job mapping
+    build:
+      runs-on: [self-hosted, Linux]
+      strategy:
+        matrix:
+          os: [linux, windows]
+    "cache:runner": # quoted key with a colon
+      runs-on: [self-hosted, custom-sdk]
+    'quoted''job': # YAML single-quoted key escaping
+      steps: []
+"#;
+        let jobs = workflow_job_ids(workflow);
+        assert!(jobs.contains("build"));
+        assert!(jobs.contains("cache:runner"));
+        assert!(jobs.contains("quoted'job"));
+        assert_eq!(jobs.len(), 3);
+    }
+
+    #[test]
+    fn accepts_github_display_name_as_an_additional_job_identity() {
+        let workflow = r#"
+jobs:
+  build:
+    name: cache-display
+    runs-on: ubuntu-latest
+  deploy:
+    name: 'release display'
+    steps: []
+"#;
+        let jobs = workflow_job_ids(workflow);
+        assert!(jobs.contains("build"));
+        assert!(jobs.contains("cache-display"));
+        assert!(jobs.contains("deploy"));
+        assert!(jobs.contains("release display"));
+        assert_eq!(jobs.len(), 4);
+    }
+
+    #[test]
+    fn expands_static_matrix_values_in_display_job_names() {
+        let workflow = r#"
+jobs:
+  cache:
+    name: cache-${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [linux, windows]
+    runs-on: ubuntu-latest
+"#;
+        let jobs = workflow_job_ids(workflow);
+        assert!(jobs.contains("cache"));
+        assert!(jobs.contains("cache-${{ matrix.os }}"));
+        assert!(jobs.contains("cache-linux"));
+        assert!(jobs.contains("cache-windows"));
+    }
+
+    #[test]
+    fn expands_block_style_matrix_dimensions() {
+        let workflow = r#"
+jobs:
+  cache:
+    name: cache-${{ matrix.os }}-${{ matrix.arch }}
+    strategy:
+      matrix:
+        os:
+          - linux
+          - windows
+        arch: [x86_64, arm64]
+"#;
+        let names = workflow_matrix_display_names(workflow);
+        assert!(names.contains("cache-linux-x86_64"));
+        assert!(names.contains("cache-linux-arm64"));
+        assert!(names.contains("cache-windows-x86_64"));
+        assert!(names.contains("cache-windows-arm64"));
+        assert_eq!(names.len(), 4);
+    }
+
+    #[test]
+    fn repeated_matrix_variable_reuses_one_assignment_and_expansion_is_bounded() {
+        let workflow = r#"
+jobs:
+  cache:
+    name: ${{ matrix.os }}-${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [linux, windows]
+"#;
+        let names = workflow_matrix_display_names(workflow);
+        assert!(names.contains("linux-linux"));
+        assert!(names.contains("windows-windows"));
+        assert!(!names.contains("linux-windows"));
+        assert!(!names.contains("windows-linux"));
+
+        let oversized = format!(
+            "jobs:\n  cache:\n    name: cache-${{{{ matrix.os }}}}\n    strategy:\n      matrix:\n        os: [{}]\n",
+            (0..257).map(|index| format!("v{index}")).collect::<Vec<_>>().join(", ")
+        );
+        assert!(workflow_matrix_display_names(&oversized).is_empty());
+    }
+
+    #[test]
+    fn matrix_values_containing_expressions_are_never_recursively_expanded() {
+        let workflow = r#"
+jobs:
+  cache:
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    strategy:
+      matrix:
+        os: ["${{ matrix.arch }}", linux]
+        arch: [x86_64, arm64]
+"#;
+        let names = workflow_matrix_display_names(workflow);
+        assert!(names.contains("${{ matrix.arch }}-x86_64"));
+        assert!(names.contains("${{ matrix.arch }}-arm64"));
+        assert!(names.contains("linux-x86_64"));
+        assert!(names.contains("linux-arm64"));
+        assert!(!names.contains("x86_64-x86_64"));
+        assert!(!names.contains("arm64-arm64"));
+    }
+
+    #[test]
+    fn does_not_treat_nested_job_mapping_keys_as_jobs() {
+        let workflow = r#"
+jobs:
+  build:
+    strategy:
+      matrix:
+        test:
+          runs-on: ubuntu-latest
+  deploy:
+    runs-on: ubuntu-latest
+"#;
+        let jobs = workflow_job_ids(workflow);
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.contains("build"));
+        assert!(jobs.contains("deploy"));
     }
 }
 

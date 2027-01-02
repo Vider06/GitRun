@@ -15,6 +15,7 @@ gitrun-gsr = { path = "../gitrun-gsr" }
 gitrun-vault = { path = "../gitrun-vault" }
 gitrun-updater = { path = "../gitrun-updater" }
 gitrun-setup = { path = "../gitrun-setup" }
+aho-corasick = "1.1"
 base64 = "0.23"
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = [

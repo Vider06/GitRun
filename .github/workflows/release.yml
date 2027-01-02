@@ -672,6 +672,7 @@ jobs:
             install -m 0755 packaging/gitrun-service "$package_stage/usr/libexec/gitrun/gitrun-service"
             install -m 0755 packaging/openrc/gitrun "$package_stage/etc/init.d/gitrun"
             install -m 0755 packaging/openrc/gitrun-gsr "$package_stage/etc/init.d/gitrun-gsr"
+            install -m 0755 packaging/openrc/gitrun-control "$package_stage/etc/init.d/gitrun-control"
             init_contents="$(cat <<YAML
             - src: $package_stage/usr/libexec/gitrun/gitrun-service
               dst: /usr/libexec/gitrun/gitrun-service
@@ -683,6 +684,10 @@ jobs:
                 mode: 0755
             - src: $package_stage/etc/init.d/gitrun-gsr
               dst: /etc/init.d/gitrun-gsr
+              file_info:
+                mode: 0755
+            - src: $package_stage/etc/init.d/gitrun-control
+              dst: /etc/init.d/gitrun-control
               file_info:
                 mode: 0755
           YAML
@@ -730,10 +735,11 @@ jobs:
           # APK lifecycle scripts use nFPM's dedicated top-level APK section.
           apk:
             scripts:
+              preupgrade: packaging/apk-pre-upgrade
               postupgrade: packaging/apk-post-upgrade
           overrides:
             deb:
-              depends: [libc6, policykit-1]
+              depends: [libc6, pkexec]
               conflicts: [gitrun]
               replaces: [gitrun]
               # Debian maintainer scripts use dpkg-specific arguments.
@@ -762,7 +768,7 @@ jobs:
               apk_contents="$(tar -tzf "$produced")"
               for required in \
                 usr/libexec/gitrun/gitrun-service \
-                etc/init.d/gitrun etc/init.d/gitrun-gsr; do
+                etc/init.d/gitrun etc/init.d/gitrun-gsr etc/init.d/gitrun-control; do
                 grep -Fqx "$required" <<< "$apk_contents" || {
                   echo "APK package is missing OpenRC resource: $required" >&2
                   exit 1
@@ -791,7 +797,8 @@ jobs:
           rm -rf "$xbps_stage"
           cp -a "$stage" "$xbps_stage"
           mkdir -p "$xbps_stage/usr/libexec/gitrun" \
-            "$xbps_stage/etc/sv/gitrun/log" "$xbps_stage/etc/sv/gitrun-gsr/log"
+            "$xbps_stage/etc/sv/gitrun/log" "$xbps_stage/etc/sv/gitrun-gsr/log" \
+            "$xbps_stage/etc/sv/gitrun-control/log"
           install -m 0755 packaging/gitrun-service "$xbps_stage/usr/libexec/gitrun/gitrun-service"
           install -m 0755 packaging/xbps/INSTALL "$xbps_stage/INSTALL"
           install -m 0755 packaging/xbps/REMOVE "$xbps_stage/REMOVE"
@@ -799,6 +806,8 @@ jobs:
           install -m 0755 packaging/runit/gitrun/log/run "$xbps_stage/etc/sv/gitrun/log/run"
           install -m 0755 packaging/runit/gitrun-gsr/run "$xbps_stage/etc/sv/gitrun-gsr/run"
           install -m 0755 packaging/runit/gitrun-gsr/log/run "$xbps_stage/etc/sv/gitrun-gsr/log/run"
+          install -m 0755 packaging/runit/gitrun-control/run "$xbps_stage/etc/sv/gitrun-control/run"
+          install -m 0755 packaging/runit/gitrun-control/log/run "$xbps_stage/etc/sv/gitrun-control/log/run"
           xbps_root="$RUNNER_TEMP/xbps"
           mkdir -p "$xbps_root"
           curl --fail --silent --show-error --location \
@@ -934,7 +943,7 @@ jobs:
           maintainer: Vider06
           description: GitRun Tauri Dashboard, independently installable from the server
           license: Apache-2.0
-          depends: [libwebkit2gtk-4.1-0, policykit-1]
+          depends: [libwebkit2gtk-4.1-0, pkexec]
           overrides:
             rpm:
               depends: ["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)", polkit]
@@ -1096,8 +1105,8 @@ jobs:
         run: |
           set -euo pipefail
           chmod 0755 canonical/gitrun-x86_64-unknown-linux-gnu
-      - name: Checkout exact 1.8.23 packaging contract
-        run: git clone --quiet --depth 1 --branch v1.8.23 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/gitrun-v1.8.23-packaging"
+      - name: Checkout verified immutable 1.8.23 packaging contract
+        run: python3 scripts/ci/checkout-legacy-source.py "$RUNNER_TEMP/gitrun-v1.8.23-packaging"
       - name: Assemble legacy-layout migration package
         shell: bash
         run: |
@@ -1317,7 +1326,7 @@ jobs:
             gui_contents="$(dpkg-deb -c "$gui")"
             grep -Fq '/opt/gitrun-desktop/GitRun.AppImage' <<< "$gui_contents"
             gui_dependencies="$(dpkg-deb -f "$gui" Depends | tr ',' '\n' | sed 's/^[[:space:]]*//')"
-            grep -Fxq policykit-1 <<< "$gui_dependencies"
+            grep -Fxq pkexec <<< "$gui_dependencies"
             if grep -Eq '/usr/bin/gitrun$' <<< "$gui_contents"; then
               echo "Desktop package unexpectedly contains /usr/bin/gitrun" >&2
               exit 1
@@ -1734,7 +1743,7 @@ jobs:
         run: |
           set -euo pipefail
           old="$RUNNER_TEMP/gitrun-v1.8.23"
-          git clone --quiet --depth 1 --branch v1.8.23 "https://github.com/$GITHUB_REPOSITORY.git" "$old"
+          python3 scripts/ci/checkout-legacy-source.py "$old"
           echo "GITRUN_LEGACY_UPDATER_SOURCE=$old" >> "$GITHUB_ENV"
 
       - name: Normalize legacy Tauri PNG icons to RGBA

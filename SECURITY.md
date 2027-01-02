@@ -25,7 +25,7 @@ Direct `/var/run/docker.sock` access is **disabled by default** for GitRun-manag
 
 ## Container hardening
 
-Linux runner containers use CPU, memory and PID limits and a read-only root filesystem by default. Writable state is explicitly mounted through a per-runner Docker volume at the Actions runner home, a 256 MiB `/tmp` tmpfs, the shared cache volume, and the dedicated `/run/gitrun` tmpfs. GSR capability/no-new-privileges hardening remains in place. Workflows that need to mutate the base operating-system filesystem should use a prepared runner image; disabling the read-only root requires the explicit unsafe-runner gate.
+Linux runner containers use CPU, memory and PID limits and a read-only root filesystem by default. The Actions runner home uses a per-runner tmpfs by default, bounded by the configured `GITRUN_RUNNER_HOME_SIZE` limit; tmpfs usage is charged to the container memory limit. XFS and Btrfs runner-home backends are currently disabled; bounded tmpfs is the only accepted backend. A 256 MiB `/tmp` tmpfs, the shared cache volume, and the dedicated `/run/gitrun` tmpfs provide the other writable locations. Unbounded Docker local volumes are not used for runner homes because the local driver does not enforce per-runner capacity. GSR capability/no-new-privileges hardening remains in place. Workflows that need to mutate the base operating-system filesystem should use a prepared runner image; disabling the read-only root requires the explicit unsafe-runner gate.
 
 The Docker socket is not equivalent to an ordinary container mount. Because direct socket access is **disabled by default** and enabled only by repository policy, treat a socket-enabled repository as trusted to exercise Docker host authority. Verify repository trust before enabling this compatibility mode.
 
@@ -79,9 +79,9 @@ GSR validates the API/operation contract, effective repository policy, resource 
 
 The API socket is therefore an authorization boundary, not a sandbox. A Linux runner that has been explicitly granted host Docker socket access retains Docker host authority. Protect the socket filesystem location and keep GitRun's runtime state directory accessible only to the service/dashboard accounts that require it.
 
-## VM-backed runners
+## Runner host and VM provisioning
 
-VM-backed Logic Containers can route jobs to Docker daemons inside KVM/libvirt or VirtualBox guests. Protect the guest Docker endpoint and base disk image as trusted infrastructure. VM configuration does not remove the need to review repository trust, workflow permissions or guest credentials.
+GitRun runner routing requires a local Linux Docker daemon on the GitRun host. Remote Docker daemons, including daemons inside KVM/libvirt or VirtualBox guests, are rejected as runner targets. Virtual machines may still be provisioned and managed as separate infrastructure, but VM provisioning does not make a guest Docker daemon a supported runner-routing destination. Protect VM images and guest credentials independently.
 
 ## Hardening controls
 
@@ -89,7 +89,7 @@ GitRun now exposes explicit host-pressure thresholds. With resource-pressure pro
 
 Runner package caches default to repository isolation. Global cache sharing is an explicit configuration choice.
 
-Windows VM-backed runners require Docker TLS credentials, and dynamic Windows runners are ephemeral. Linux runners can additionally select a Docker network, seccomp profile, and AppArmor profile.
+Windows runner workloads and Windows runner routing are unsupported. Linux runners can additionally select a Docker network, seccomp profile, and AppArmor profile.
 
 Unexpected runner exits are security events: the container is quarantined and removed rather than restarted in place. GitDockRun resource operations also require an exact repository/run/job/requester binding.
 

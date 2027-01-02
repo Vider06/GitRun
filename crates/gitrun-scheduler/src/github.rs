@@ -81,6 +81,14 @@ pub struct Runner {
     pub status: String,
     #[serde(default)]
     pub busy: bool,
+    #[serde(default)]
+    pub labels: Vec<RunnerLabel>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg(not(any(kani, verus)))]
+pub struct RunnerLabel {
+    pub name: String,
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -1698,6 +1706,7 @@ mod tests {
             name: "r".into(),
             status: "online".into(),
             busy: false,
+            labels: Vec::new(),
         };
         assert!(runner.is_online());
         let offline = Runner {
@@ -1705,6 +1714,7 @@ mod tests {
             name: "r".into(),
             status: "offline".into(),
             busy: false,
+            labels: Vec::new(),
         };
         assert!(!offline.is_online());
     }

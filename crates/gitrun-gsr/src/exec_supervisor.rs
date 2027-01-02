@@ -121,7 +121,12 @@ mod linux {
     use std::os::fd::RawFd;
 
     const RUNNER_USER: &str = "runner";
-    const RUNNER_SCRIPT: &str = "/home/runner/actions-runner/run.sh";
+
+    fn debug_stage(stage: &str, pid: libc::pid_t) {
+        if std::env::var_os("GITRUN_GSR_DEBUG").is_some() {
+            eprintln!("[gsr-supervisor] {stage} pid={pid}");
+        }
+    }
 
     // libc exposes ptrace's request parameter as c_uint on GNU Linux and
     // c_int on musl Linux. Keep the request constants ABI-matched per target.
@@ -142,6 +147,7 @@ mod linux {
     const PTRACE_O_TRACEVFORK: libc::c_ulong = 0x0000_0004;
     const PTRACE_O_TRACECLONE: libc::c_ulong = 0x0000_0008;
     const PTRACE_O_TRACEEXEC: libc::c_ulong = 0x0000_0010;
+    const PTRACE_O_TRACEVFORKDONE: libc::c_ulong = 0x0000_0020;
     const PTRACE_O_TRACESECCOMP: libc::c_ulong = 0x0000_0080;
     const PTRACE_O_TRACESYSGOOD: libc::c_ulong = 0x0000_0001;
     const PTRACE_O_EXITKILL: libc::c_ulong = 0x0010_0000;
@@ -150,17 +156,22 @@ mod linux {
     const PTRACE_EVENT_VFORK: libc::c_ulong = 2;
     const PTRACE_EVENT_CLONE: libc::c_ulong = 3;
     const PTRACE_EVENT_EXEC: libc::c_ulong = 4;
+    const PTRACE_EVENT_VFORK_DONE: libc::c_ulong = 5;
     const PTRACE_EVENT_SECCOMP: libc::c_ulong = 7;
     const PTRACE_EVENT_STOP: libc::c_ulong = 128;
     const SYSCALL_STOP_SIGNAL: i32 = libc::SIGTRAP | 0x80;
 
     const SECCOMP_MODE_FILTER: libc::c_ulong = 2;
+    const SECCOMP_SET_MODE_FILTER: u32 = 1;
     const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
     const SECCOMP_RET_TRACE: u32 = 0x7ff0_0000;
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
     const CLONE_UNTRACED_FLAG: u32 = 0x0080_0000;
     const SECCOMP_DATA_ARGS_OFFSET: u32 = 16;
+    // Linux UAPI: FS_IOC_FSSETXATTR = _IOW('X', 32, struct fsxattr).
+    // Deny it so the workflow UID cannot move owned inodes out of its XFS project quota.
+    const FS_IOC_FSSETXATTR: u32 = 0x401c_5820;
     // x32 shares AUDIT_ARCH_X86_64 but sets this bit in syscall numbers.
     // Refuse that ABI rather than letting its exec syscalls bypass tracing.
     const X32_SYSCALL_BIT: u32 = 0x4000_0000;
@@ -179,7 +190,7 @@ mod linux {
     const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 
     const MAX_ARGC: usize = 256;
-    const MAX_STRING: usize = 4096;
+    const MAX_STRING: usize = 64 * 1024;
     const EXECVEAT_AT_EMPTY_PATH: u64 = 0x1000;
 
     #[derive(Clone)]
@@ -191,8 +202,15 @@ mod linux {
 
     /// Runs the Actions runner as an unprivileged tracee and supervises all
     /// descendant execs synchronously in the parent.
-    pub(super) fn run(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
+    pub(super) fn run(
+        events_path: &Path,
+        policy: &CommandPolicy,
+        executable: &str,
+        arguments: &[String],
+    ) -> Result<i32, SupervisorError> {
+        debug_stage("startup:lookup-runner", 0);
         let runner = lookup_runner()?;
+        debug_stage("startup:runner-ready", 0);
         let stopping = Arc::new(AtomicBool::new(false));
         signal_hook::flag::register(signal_hook::consts::SIGTERM, stopping.clone())
             .map_err(|error| SupervisorError::Syscall("register SIGTERM", error))?;
@@ -210,6 +228,7 @@ mod linux {
             ));
         }
 
+        debug_stage("startup:fork", 0);
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             unsafe {
@@ -224,9 +243,10 @@ mod linux {
 
         if pid == 0 {
             unsafe { libc::close(gate[1]) };
-            child_main(&runner, gate[0]);
+            child_main(&runner, gate[0], executable, arguments);
         }
 
+        debug_stage("startup:parent-after-fork", pid);
         unsafe { libc::close(gate[0]) };
         let options = ptrace_options();
         if unsafe { libc::ptrace(PTRACE_SEIZE, pid, 0, options) } == -1 {
@@ -248,6 +268,7 @@ mod linux {
                 error,
             ));
         }
+        debug_stage("startup:seized-and-interrupted", pid);
         let wait_result = match wait_for_initial_stop(pid) {
             Ok(status) => status,
             Err(error) => {
@@ -268,6 +289,7 @@ mod linux {
             ));
         }
 
+        debug_stage("startup:initial-stop", pid);
         let ready = [1u8];
         let written = unsafe { libc::write(gate[1], ready.as_ptr().cast(), ready.len()) };
         unsafe { libc::close(gate[1]) };
@@ -279,7 +301,9 @@ mod linux {
             ));
         }
 
+        debug_stage("startup:released", pid);
         continue_tracee(pid)?;
+        debug_stage("startup:enter-supervisor-loop", pid);
         supervise_parent(pid, policy, events_path, stopping)
     }
 
@@ -305,7 +329,12 @@ mod linux {
 
     /// Child-side bootstrap. Any failure uses _exit so the child does not
     /// run parent-side destructors after fork.
-    fn child_main(runner: &RunnerIdentity, gate_read: RawFd) -> ! {
+    fn child_main(
+        runner: &RunnerIdentity,
+        gate_read: RawFd,
+        executable: &str,
+        arguments: &[String],
+    ) -> ! {
         unsafe {
             if libc::setpgid(0, 0) != 0 {
                 libc::_exit(125);
@@ -342,7 +371,8 @@ mod linux {
             }
         }
 
-        let mut command = std::process::Command::new(RUNNER_SCRIPT);
+        let mut command = std::process::Command::new(executable);
+        command.args(arguments);
         command.env_clear();
         for (key, value) in std::env::vars_os() {
             command.env(key, value);
@@ -392,21 +422,86 @@ mod linux {
                 jf: 0,
                 k: SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
             },
+            // Prevent tracees from stacking filters whose higher-precedence
+            // actions (such as USER_NOTIF) could suppress this filter's TRACE.
+            // Keep non-installation seccomp operations available for introspection.
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 9,
+                jt: 0,
+                jf: 4,
+                k: libc::SYS_seccomp as u32,
+            },
+            libc::sock_filter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_DATA_ARGS_OFFSET,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 1,
+                k: SECCOMP_SET_MODE_FILTER,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ALLOW,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 3,
+                k: libc::SYS_prctl as u32,
+            },
+            libc::sock_filter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_DATA_ARGS_OFFSET,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 1,
+                k: libc::PR_SET_SECCOMP as u32,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            },
+            // The prctl argument check leaves args[0] in the accumulator.
+            // Reload the syscall number before dispatching syscall comparisons.
+            libc::sock_filter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_DATA_NR_OFFSET,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 14,
                 jf: 0,
                 k: libc::SYS_execve as u32,
             },
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 8,
+                jt: 13,
                 jf: 0,
                 k: libc::SYS_execveat as u32,
             },
             libc::sock_filter {
                 code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 2,
+                jt: 7,
                 jf: 0,
                 k: libc::SYS_clone as u32,
             },
@@ -415,9 +510,43 @@ mod linux {
                 // BPF cannot dereference. Return ENOSYS so callers can use
                 // clone instead, where CLONE_UNTRACED can be checked here.
                 code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 5,
+                jt: 10,
                 jf: 0,
                 k: libc::SYS_clone3 as u32,
+            },
+            // Workflow processes may own files in their XFS project. The VFS
+            // permits inode owners to change project IDs on supported kernels,
+            // so deny only the project-attribute setter while leaving ordinary
+            // ioctl operations available.
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 4,
+                k: libc::SYS_ioctl as u32,
+            },
+            libc::sock_filter {
+                code: BPF_LD | BPF_W | BPF_ABS,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_DATA_ARGS_OFFSET + 8,
+            },
+            libc::sock_filter {
+                code: BPF_JMP | BPF_JEQ | BPF_K,
+                jt: 0,
+                jf: 1,
+                k: FS_IOC_FSSETXATTR,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ERRNO | libc::EPERM as u32,
+            },
+            libc::sock_filter {
+                code: BPF_RET | BPF_K,
+                jt: 0,
+                jf: 0,
+                k: SECCOMP_RET_ALLOW,
             },
             libc::sock_filter {
                 code: BPF_RET | BPF_K,
@@ -488,6 +617,9 @@ mod linux {
         let mut tracees = HashSet::from([root_pid]);
         let mut root_exit: Option<i32> = None;
         let mut deferred_exits = VecDeque::<(libc::pid_t, i32)>::new();
+        // A vfork parent remains blocked in the kernel until its child execs
+        // or exits, so PTRACE_INTERRUPT cannot stop it during child inspection.
+        let mut vfork_blocked_parents = HashSet::<libc::pid_t>::new();
 
         loop {
             if stopping.load(Ordering::Relaxed) {
@@ -499,8 +631,10 @@ mod linux {
                 (pid, status)
             } else {
                 let mut status = 0;
+                debug_stage("loop:waitpid-begin", 0);
                 let waited =
                     unsafe { libc::waitpid(-1, &mut status, libc::WUNTRACED | libc::__WALL) };
+                debug_stage(&format!("loop:waitpid-return status={status:#x}"), waited);
                 if waited == -1 {
                     let error = std::io::Error::last_os_error();
                     if error.raw_os_error() == Some(libc::EINTR) {
@@ -514,6 +648,7 @@ mod linux {
 
             if is_exited(status) {
                 tracees.remove(&pid);
+                vfork_blocked_parents.remove(&pid);
                 if pid == root_pid {
                     root_exit = Some((status >> 8) & 0xff);
                     kill_process_group(root_pid);
@@ -527,6 +662,7 @@ mod linux {
 
             if is_signaled(status) {
                 tracees.remove(&pid);
+                vfork_blocked_parents.remove(&pid);
                 if pid == root_pid {
                     root_exit = Some(128 + (status & 0x7f));
                     kill_process_group(root_pid);
@@ -546,27 +682,42 @@ mod linux {
             let event = (status >> 16) & 0xffff;
 
             if event == PTRACE_EVENT_SECCOMP as i32 {
+                debug_stage("seccomp:begin", pid);
                 // Snapshot all tracees before reading path/argv, then keep them
                 // stopped until the kernel has consumed these pointers. The
                 // syscall-exit stop handles failed execve; PTRACE_EVENT_EXEC
                 // handles successful execve.
-                let mut frozen =
-                    freeze_tracees(pid, &mut tracees, &mut deferred_exits, events_path)?;
-                match inspect_exec(pid, policy, events_path)? {
+                let mut frozen = freeze_tracees(
+                    pid,
+                    &mut tracees,
+                    &mut deferred_exits,
+                    &mut vfork_blocked_parents,
+                    events_path,
+                )?;
+                debug_stage("seccomp:tracees-frozen", pid);
+                let decision = inspect_exec(pid, policy, events_path)?;
+                debug_stage(&format!("seccomp:decision={decision:?}"), pid);
+                match decision {
                     ExecDecision::Deny => {
                         deny_exec_syscall(pid)?;
+                        debug_stage("seccomp:syscall-denied", pid);
                         thaw_tracees(&mut frozen, &mut tracees)?;
+                        debug_stage("seccomp:peers-thawed", pid);
                         continue_tracee(pid)?;
+                        debug_stage("seccomp:denied-tracee-resumed", pid);
                     }
                     ExecDecision::Allow => {
+                        debug_stage("seccomp:allow-complete-exec-begin", pid);
                         match complete_inspected_exec(
                             pid,
                             &mut tracees,
                             &mut frozen,
                             &mut deferred_exits,
+                            &mut vfork_blocked_parents,
                             events_path,
                         )? {
                             ExecCompletion::SyscallReturned(returned_pid) => {
+                                debug_stage("seccomp:syscall-returned", returned_pid);
                                 thaw_tracees(&mut frozen, &mut tracees)?;
                                 resume_if_alive(returned_pid, 0)?;
                             }
@@ -574,8 +725,14 @@ mod linux {
                                 pid: exec_pid,
                                 former_tid,
                             } => {
+                                debug_stage("seccomp:exec-completed", exec_pid);
                                 if former_tid != exec_pid {
                                     tracees.remove(&former_tid);
+                                    clear_nonleader_exec_vfork_state(
+                                        former_tid,
+                                        exec_pid,
+                                        &mut vfork_blocked_parents,
+                                    );
                                     // A non-leader exec adopts the TGID as its
                                     // new PID. Do not try to resume the former
                                     // leader a second time with a stale signal.
@@ -586,6 +743,7 @@ mod linux {
                                 resume_if_alive(exec_pid, 0)?;
                             }
                             ExecCompletion::TraceeExited => {
+                                debug_stage("seccomp:tracee-exited", pid);
                                 thaw_tracees(&mut frozen, &mut tracees)?;
                             }
                         }
@@ -594,12 +752,24 @@ mod linux {
                 continue;
             }
 
+            if event == PTRACE_EVENT_VFORK_DONE as i32 {
+                complete_vfork_parent(pid, &mut vfork_blocked_parents);
+                continue_tracee(pid)?;
+                continue;
+            }
+
             if matches!(
                 event as libc::c_ulong,
                 PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE
             ) {
                 let new_pid = ptrace_event_pid(pid)?;
-                tracees.insert(new_pid);
+                register_ptrace_child_event(
+                    pid,
+                    event,
+                    new_pid,
+                    &mut tracees,
+                    &mut vfork_blocked_parents,
+                );
                 // The child has its own initial PTRACE_EVENT_STOP. We only
                 // resume it after that stop is collected and registered.
                 continue_tracee(pid)?;
@@ -633,6 +803,7 @@ mod linux {
             | PTRACE_O_TRACEVFORK
             | PTRACE_O_TRACECLONE
             | PTRACE_O_TRACEEXEC
+            | PTRACE_O_TRACEVFORKDONE
             | PTRACE_O_TRACESECCOMP
             | PTRACE_O_TRACESYSGOOD
             | PTRACE_O_EXITKILL
@@ -654,21 +825,66 @@ mod linux {
         TraceeExited,
     }
 
+    fn register_ptrace_child_event(
+        parent: libc::pid_t,
+        event: i32,
+        child: libc::pid_t,
+        tracees: &mut HashSet<libc::pid_t>,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
+    ) {
+        tracees.insert(child);
+        if event == PTRACE_EVENT_VFORK as i32 {
+            vfork_blocked_parents.insert(parent);
+        }
+    }
+
+    fn complete_vfork_parent(
+        parent: libc::pid_t,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
+    ) {
+        vfork_blocked_parents.remove(&parent);
+    }
+
+    fn clear_nonleader_exec_vfork_state(
+        former_tid: libc::pid_t,
+        exec_pid: libc::pid_t,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
+    ) {
+        // A non-leader exec adopts the thread-group PID. Clear both the old
+        // caller TID and the replacement PID: the latter may still be present
+        // from a vfork-blocked leader whose completion event is not delivered.
+        vfork_blocked_parents.remove(&former_tid);
+        vfork_blocked_parents.remove(&exec_pid);
+    }
+
+    fn pending_tracees_to_freeze(
+        target: libc::pid_t,
+        tracees: &HashSet<libc::pid_t>,
+        frozen: &FrozenTracees,
+        vfork_blocked_parents: &HashSet<libc::pid_t>,
+    ) -> Vec<libc::pid_t> {
+        let covered: HashSet<_> = frozen.resume.iter().map(|(pid, _)| *pid).collect();
+        tracees
+            .iter()
+            .copied()
+            .filter(|pid| {
+                *pid != target && !covered.contains(pid) && !vfork_blocked_parents.contains(pid)
+            })
+            .collect()
+    }
+
     fn freeze_tracees(
         target: libc::pid_t,
         tracees: &mut HashSet<libc::pid_t>,
         deferred_exits: &mut VecDeque<(libc::pid_t, i32)>,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
         events_path: &Path,
     ) -> Result<FrozenTracees, SupervisorError> {
         let mut frozen = FrozenTracees::default();
 
         loop {
-            let covered: HashSet<_> = frozen.resume.iter().map(|(pid, _)| *pid).collect();
-            let pending: Vec<_> = tracees
-                .iter()
-                .copied()
-                .filter(|pid| *pid != target && !covered.contains(pid))
-                .collect();
+            let pending =
+                pending_tracees_to_freeze(target, tracees, &frozen, vfork_blocked_parents);
             if pending.is_empty() {
                 return Ok(frozen);
             }
@@ -686,6 +902,7 @@ mod linux {
                         };
                         if waited == pid {
                             tracees.remove(&pid);
+                            vfork_blocked_parents.remove(&pid);
                             deferred_exits.push_back((pid, status));
                         } else if waited == 0 {
                             return Err(SupervisorError::Ptrace(
@@ -723,6 +940,7 @@ mod linux {
 
             if is_exited(status) || is_signaled(status) {
                 tracees.remove(&pid);
+                vfork_blocked_parents.remove(&pid);
                 deferred_exits.push_back((pid, status));
                 continue;
             }
@@ -738,6 +956,11 @@ mod linux {
             tracees.insert(pid);
             let signal = (status >> 8) & 0xff;
             let event = (status >> 16) & 0xffff;
+            if event == PTRACE_EVENT_VFORK_DONE as i32 {
+                vfork_blocked_parents.remove(&pid);
+                frozen.resume.push((pid, 0));
+                continue;
+            }
             if event == PTRACE_EVENT_SECCOMP as i32 {
                 // Two threads can reach execve's seccomp stop concurrently.
                 // Only the first inspected syscall is eligible to run while
@@ -758,7 +981,7 @@ mod linux {
                 PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE
             ) {
                 let new_pid = ptrace_event_pid(pid)?;
-                tracees.insert(new_pid);
+                register_ptrace_child_event(pid, event, new_pid, tracees, vfork_blocked_parents);
             }
 
             // PTRACE_EVENT_STOP/SIGTRAP is the expected interrupt stop.
@@ -793,6 +1016,7 @@ mod linux {
         tracees: &mut HashSet<libc::pid_t>,
         frozen: &mut FrozenTracees,
         deferred_exits: &mut VecDeque<(libc::pid_t, i32)>,
+        vfork_blocked_parents: &mut HashSet<libc::pid_t>,
         events_path: &Path,
     ) -> Result<ExecCompletion, SupervisorError> {
         let result = unsafe { libc::ptrace(PTRACE_SYSCALL, pid, 0, 0) };
@@ -818,6 +1042,7 @@ mod linux {
 
             if is_exited(status) || is_signaled(status) {
                 tracees.remove(&waited);
+                vfork_blocked_parents.remove(&waited);
                 if waited == pid {
                     deferred_exits.push_back((waited, status));
                     return Ok(ExecCompletion::TraceeExited);
@@ -843,6 +1068,9 @@ mod linux {
             }
 
             if waited != pid {
+                if event == PTRACE_EVENT_VFORK_DONE as i32 {
+                    vfork_blocked_parents.remove(&waited);
+                }
                 // A tracee that was stopped during the freeze should remain
                 // held if an external signal or exit event arrives meanwhile.
                 if event == PTRACE_EVENT_SECCOMP as i32 {
@@ -857,7 +1085,13 @@ mod linux {
                     PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK | PTRACE_EVENT_CLONE
                 ) {
                     let child = ptrace_event_pid(waited)?;
-                    tracees.insert(child);
+                    register_ptrace_child_event(
+                        waited,
+                        event,
+                        child,
+                        tracees,
+                        vfork_blocked_parents,
+                    );
                 }
                 let deliver = if event == 0
                     && signal != libc::SIGSTOP
@@ -1029,12 +1263,16 @@ mod linux {
             return Ok(ExecDecision::Deny);
         }
 
+        // argv[0] can select a different operation for multicall binaries.
+        // Keep it in blacklist inspection and require it to match the
+        // executable basename before whitelist authorization.
+        let operational_args = argv.get(1..).unwrap_or_default();
         let command_line = std::iter::once(path.as_str())
             .chain(argv.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ");
 
-        match policy.evaluate(&command_line) {
+        match policy.evaluate_execve(&path, argv.first().map(String::as_str), operational_args) {
             Decision::Allowed => Ok(ExecDecision::Allow),
             Decision::Denied { reason } => {
                 let event = crate::SecurityEvent::new(
@@ -1278,6 +1516,112 @@ mod linux {
             123
         }
 
+        #[test]
+        fn nonleader_exec_clears_the_replacement_leaders_vfork_block() {
+            let leader_pid = 100;
+            let sibling_tid = 101;
+            let vfork_child = 200;
+            let mut tracees = HashSet::from([leader_pid, sibling_tid]);
+            let mut blocked = HashSet::new();
+
+            // The thread-group leader is blocked in vfork while a sibling
+            // thread executes; Linux may report the replacement image under
+            // the leader PID without delivering a separate VFORK_DONE first.
+            register_ptrace_child_event(
+                leader_pid,
+                PTRACE_EVENT_VFORK as i32,
+                vfork_child,
+                &mut tracees,
+                &mut blocked,
+            );
+            assert!(blocked.contains(&leader_pid));
+
+            clear_nonleader_exec_vfork_state(sibling_tid, leader_pid, &mut blocked);
+
+            assert!(
+                !blocked.contains(&leader_pid),
+                "the replacement process must not remain excluded from peer freezing"
+            );
+            assert!(!blocked.contains(&sibling_tid));
+        }
+
+        #[test]
+        fn nested_vfork_parents_remain_excluded_from_exec_freeze_until_vfork_done() {
+            let outer_parent = 100;
+            let inner_parent = 200;
+            let grandchild = 300;
+            let target = 999;
+            let mut tracees = HashSet::from([outer_parent]);
+            let mut blocked = HashSet::new();
+            let mut frozen = FrozenTracees::default();
+
+            // Model two nested PTRACE_EVENT_VFORK notifications. Each parent
+            // remains blocked in the kernel until its own child execs/exits.
+            register_ptrace_child_event(
+                outer_parent,
+                PTRACE_EVENT_VFORK as i32,
+                inner_parent,
+                &mut tracees,
+                &mut blocked,
+            );
+            register_ptrace_child_event(
+                inner_parent,
+                PTRACE_EVENT_VFORK as i32,
+                grandchild,
+                &mut tracees,
+                &mut blocked,
+            );
+            assert!(blocked.contains(&outer_parent));
+            assert!(blocked.contains(&inner_parent));
+
+            // A previously stopped grandchild is already covered. Neither
+            // blocked parent may be interrupted while its vfork child runs.
+            frozen.resume.push((grandchild, 0));
+            assert!(pending_tracees_to_freeze(target, &tracees, &frozen, &blocked).is_empty());
+
+            // The inner VFORK_DONE releases only its own parent. The outer
+            // parent remains excluded until its separate completion event.
+            complete_vfork_parent(inner_parent, &mut blocked);
+            let pending = pending_tracees_to_freeze(target, &tracees, &frozen, &blocked);
+            assert_eq!(pending, vec![inner_parent]);
+            assert!(blocked.contains(&outer_parent));
+
+            complete_vfork_parent(outer_parent, &mut blocked);
+            let pending = pending_tracees_to_freeze(target, &tracees, &frozen, &blocked);
+            assert_eq!(pending.len(), 2);
+            assert!(pending.contains(&outer_parent));
+            assert!(pending.contains(&inner_parent));
+        }
+
+        #[test]
+        fn nested_vfork_event_registers_child_and_blocked_parent() {
+            let parent = 123;
+            let child = 456;
+            let mut tracees = HashSet::from([parent]);
+            let mut blocked = HashSet::new();
+
+            register_ptrace_child_event(
+                parent,
+                PTRACE_EVENT_VFORK as i32,
+                child,
+                &mut tracees,
+                &mut blocked,
+            );
+
+            assert!(tracees.contains(&child));
+            assert!(blocked.contains(&parent));
+
+            register_ptrace_child_event(
+                parent,
+                PTRACE_EVENT_FORK as i32,
+                789,
+                &mut tracees,
+                &mut blocked,
+            );
+            assert!(!blocked.contains(&789));
+            assert!(tracees.contains(&789));
+        }
+
         fn regs(syscall: u64) -> libc::user_regs_struct {
             let mut registers = unsafe { std::mem::zeroed::<libc::user_regs_struct>() };
             registers.orig_rax = syscall;
@@ -1285,7 +1629,7 @@ mod linux {
         }
 
         #[test]
-        fn seccomp_blocks_untraced_clone_and_makes_clone3_fall_back() {
+        fn seccomp_blocks_untraced_clone_and_xfs_project_id_changes() {
             let _process_test_guard = OS_PROCESS_TEST_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1340,6 +1684,26 @@ mod linux {
                     );
                     if x32_execve_result != -1 || *libc::__errno_location() != libc::ENOSYS {
                         libc::_exit(106);
+                    }
+
+                    // Workflow-owned files must not be able to change their
+                    // XFS project ID and escape the runner-home quota.
+                    let quota_probe =
+                        libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC);
+                    if quota_probe < 0 {
+                        libc::_exit(107);
+                    }
+                    let mut fsxattr = [0u64; 4];
+                    let fssetxattr_result = libc::syscall(
+                        libc::SYS_ioctl,
+                        quota_probe,
+                        FS_IOC_FSSETXATTR as libc::c_ulong,
+                        fsxattr.as_mut_ptr(),
+                    );
+                    let fssetxattr_errno = *libc::__errno_location();
+                    libc::close(quota_probe);
+                    if fssetxattr_result != -1 || fssetxattr_errno != libc::EPERM {
+                        libc::_exit(108);
                     }
                     libc::_exit(0);
                 }
@@ -1425,6 +1789,19 @@ mod linux {
                 Ok(no_nul.len())
             });
             assert!(decoded.is_err());
+        }
+
+        #[test]
+        fn c_string_reader_accepts_execute_arguments_longer_than_4096_bytes() {
+            let argument = vec![b'a'; 5_000];
+            let mut input = argument.clone();
+            input.push(0);
+            let decoded = read_c_string_with(test_pid(), 0x10, |_, out| {
+                out[..input.len()].copy_from_slice(&input);
+                Ok(input.len())
+            })
+            .expect("a bounded 5,000-byte Execute argument must be inspectable");
+            assert_eq!(decoded.as_bytes(), argument.as_slice());
         }
 
         #[test]
@@ -1631,8 +2008,14 @@ mod linux {
             assert_ne!(stop_target, -1, "could not stop target tracee");
             assert!(is_stopped(wait_for_initial_stop(child).unwrap()));
 
-            let mut frozen =
-                freeze_tracees(child, &mut tracees, &mut deferred, &event_path).unwrap();
+            let mut frozen = freeze_tracees(
+                child,
+                &mut tracees,
+                &mut deferred,
+                &mut HashSet::new(),
+                &event_path,
+            )
+            .unwrap();
             let before = unsafe { (*counter).load(Ordering::Relaxed) };
             std::thread::sleep(Duration::from_millis(25));
             let during = unsafe { (*counter).load(Ordering::Relaxed) };
@@ -1767,14 +2150,41 @@ mod linux {
 
 #[cfg(not(any(kani, verus)))]
 pub fn run_supervisor(events_path: &Path, policy: &CommandPolicy) -> Result<i32, SupervisorError> {
+    run_supervisor_command(
+        events_path,
+        policy,
+        "/home/runner/actions-runner/run.sh",
+        &[],
+    )
+}
+
+/// Runs an arbitrary command as the unprivileged runner identity while applying
+/// the same ptrace/seccomp policy to every descendant execve/execveat.
+#[cfg(not(any(kani, verus)))]
+pub fn run_supervisor_command(
+    events_path: &Path,
+    policy: &CommandPolicy,
+    executable: &str,
+    arguments: &[String],
+) -> Result<i32, SupervisorError> {
+    if executable.is_empty()
+        || executable.as_bytes().contains(&0)
+        || arguments
+            .iter()
+            .any(|argument| argument.as_bytes().contains(&0))
+    {
+        return Err(SupervisorError::Ptrace(
+            "invalid supervised command arguments",
+        ));
+    }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        linux::run(events_path, policy)
+        linux::run(events_path, policy, executable, arguments)
     }
-
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     {
-        run(events_path, policy)
+        let _ = (events_path, policy, executable, arguments);
+        Err(SupervisorError::UnsupportedPlatform)
     }
 }
 
@@ -1842,7 +2252,177 @@ mod verus_verification {
 }
 
 #[cfg(kani)]
+#[allow(dead_code)]
 fn main() {}
 
 #[cfg(verus)]
 fn main() {}
+
+#[cfg(test)]
+mod command_validation_tests {
+    use super::{run_supervisor_command, SupervisorError};
+    use gitrun_core::{CommandPolicy, PatternList};
+    use std::path::Path;
+
+    fn empty_policy() -> CommandPolicy {
+        CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::default(),
+        }
+    }
+
+    #[test]
+    fn supervised_command_rejects_nul_bytes_before_forking() {
+        let arguments = vec!["valid".to_owned(), "invalid\0argument".to_owned()];
+        let result = run_supervisor_command(
+            Path::new("/run/gitrun/gsr-events.jsonl"),
+            &empty_policy(),
+            "/usr/bin/printf",
+            &arguments,
+        );
+        assert!(matches!(
+            result,
+            Err(SupervisorError::Ptrace(
+                "invalid supervised command arguments"
+            ))
+        ));
+    }
+
+    #[test]
+    fn supervised_command_rejects_an_empty_executable() {
+        let result = run_supervisor_command(
+            Path::new("/run/gitrun/gsr-events.jsonl"),
+            &empty_policy(),
+            "",
+            &[],
+        );
+        assert!(matches!(
+            result,
+            Err(SupervisorError::Ptrace(
+                "invalid supervised command arguments"
+            ))
+        ));
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "requires root and a dedicated runner account; invoked explicitly by CI"]
+    fn supervisor_rejects_seccomp_filter_installation_through_both_interfaces() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(unsafe { libc::geteuid() }, 0, "test must run as root");
+        let directory = std::env::temp_dir().join(format!(
+            "gitrun-gsr-seccomp-install-e2e-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create isolated test directory");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
+            .expect("make isolated test directory accessible to runner");
+        let events = directory.join("gsr-events.jsonl");
+        let probe = concat!(
+            "import ctypes, errno, sys\n",
+            "libc = ctypes.CDLL(None, use_errno=True)\n",
+            "ctypes.set_errno(0)\n",
+            "prctl_result = libc.prctl(22, 2, 0, 0, 0)\n",
+            "prctl_errno = ctypes.get_errno()\n",
+            "ctypes.set_errno(0)\n",
+            "seccomp_result = libc.syscall(317, 1, 0, 0)\n",
+            "seccomp_errno = ctypes.get_errno()\n",
+            "if (prctl_result, prctl_errno) != (-1, errno.EPERM): sys.exit(1)\n",
+            "if (seccomp_result, seccomp_errno) != (-1, errno.EPERM): sys.exit(2)\n",
+        );
+        let result = run_supervisor_command(
+            &events,
+            &empty_policy(),
+            "/usr/bin/python3",
+            &["-c".to_owned(), probe.to_owned()],
+        );
+        let exit_code = result.expect("supervisor should complete seccomp installation probe");
+        assert_eq!(
+            exit_code, 0,
+            "runner installed an additional seccomp filter"
+        );
+        std::fs::remove_dir_all(&directory).expect("remove isolated test directory");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "requires root and a dedicated runner account; invoked explicitly by CI"]
+    fn supervisor_denies_blacklisted_descendant_exec() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Mutex;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _environment_guard = ENV_LOCK.lock().unwrap();
+
+        assert_eq!(
+            unsafe { libc::geteuid() },
+            0,
+            "end-to-end supervisor test must run as root"
+        );
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system clock before Unix epoch")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "gitrun-gsr-descendant-e2e-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).expect("create isolated test directory");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
+            .expect("make isolated test directory accessible to runner");
+
+        let child = directory.join("blocked-child.sh");
+        let child_marker = directory.join("child-ran");
+        let parent_marker = directory.join("parent-continued");
+        let events = directory.join("gsr-events.jsonl");
+        std::fs::write(
+            &child,
+            format!("#!/bin/sh\n/usr/bin/touch {}\n", child_marker.display()),
+        )
+        .expect("write child executable");
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755))
+            .expect("make child executable");
+
+        std::env::set_var("GITRUN_GSR_DEBUG", "1");
+        std::env::set_var("GITRUN_GSR_E2E_CHILD", &child);
+        std::env::set_var("GITRUN_GSR_E2E_PARENT_MARKER", &parent_marker);
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::new(true, vec![child.to_string_lossy().into_owned()]),
+            user_whitelist: PatternList::default(),
+        };
+        let result = run_supervisor_command(
+            &events,
+            &policy,
+            "/bin/sh",
+            &[
+                "-c".to_owned(),
+                "\"$GITRUN_GSR_E2E_CHILD\"; /usr/bin/touch \"$GITRUN_GSR_E2E_PARENT_MARKER\""
+                    .to_owned(),
+            ],
+        );
+        std::env::remove_var("GITRUN_GSR_DEBUG");
+        std::env::remove_var("GITRUN_GSR_E2E_CHILD");
+        std::env::remove_var("GITRUN_GSR_E2E_PARENT_MARKER");
+
+        let exit_code = result.expect("supervisor should complete parent command");
+        assert_eq!(
+            exit_code, 0,
+            "parent should continue after denied child exec"
+        );
+        assert!(
+            parent_marker.exists(),
+            "allowed parent did not continue after child execution was denied"
+        );
+        assert!(
+            !child_marker.exists(),
+            "blacklisted native child executed despite descendant supervision"
+        );
+
+        std::fs::remove_dir_all(&directory).expect("remove isolated test directory");
+    }
+}

@@ -244,6 +244,41 @@ pub fn supervise_runner(events_path: &std::path::Path, config: &gitrun_core::Con
     }
 }
 
+/// Supervises a one-shot command using the protected GSR policy snapshot.
+#[cfg(not(any(kani, verus)))]
+pub fn supervise_command(
+    events_path: &std::path::Path,
+    config: &gitrun_core::Config,
+    executable: &str,
+    arguments: &[String],
+) -> i32 {
+    let policy = match policy_for_config(config) {
+        Ok(policy) => policy,
+        Err(message) => {
+            eprintln!("gitrun-gsr-agent: {message}");
+            let event =
+                SecurityEvent::new("gsr-exec-supervisor", Severity::Critical, message.clone());
+            let _ = events::emit(events_path, &event);
+            return 125;
+        }
+    };
+    match crate::exec_supervisor::run_supervisor_command(
+        events_path,
+        &policy,
+        executable,
+        arguments,
+    ) {
+        Ok(code) => code,
+        Err(error) => {
+            let message = format!("GSR supervised Execute failed closed: {error}");
+            eprintln!("gitrun-gsr-agent: {message}");
+            let event = SecurityEvent::new("gsr-exec-supervisor", Severity::Critical, message);
+            let _ = events::emit(events_path, &event);
+            125
+        }
+    }
+}
+
 #[cfg(not(any(kani, verus)))]
 fn severity_for(_config: &gitrun_core::Config) -> Severity {
     Severity::Warning
@@ -397,6 +432,7 @@ mod verus_verification {
 }
 
 #[cfg(kani)]
+#[allow(dead_code)]
 fn main() {}
 
 #[cfg(verus)]

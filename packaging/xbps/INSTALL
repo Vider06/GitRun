@@ -3,19 +3,83 @@ set -eu
 
 # Never enable or start services during package installation. On an upgrade,
 # restart only runit services that were already supervised and running.
-case "${ACTION:-}" in
-    post)
-        if [ "${UPDATE:-no}" = "yes" ] && command -v sv >/dev/null 2>&1; then
-            for service in gitrun gitrun-gsr; do
-                path="/var/service/$service"
-                if [ -L "$path" ] && sv status "$path" >/dev/null 2>&1; then
-                    sv restart "$path" >/dev/null 2>&1 || {
-                        echo "gitrun XBPS: warning: failed to restart active $service" >&2
-                    }
-                fi
-            done
+action="${1:-}"
+update="${4:-no}"
+case "$action" in
+pre)
+  if [ "$update" = "yes" ]; then
+    state_dir=/var/lib/gitrun
+    if [ -d "$state_dir" ] && [ ! -L "$state_dir" ]; then
+      if [ "$(stat -c %u "$state_dir")" != "0" ]; then
+        echo "gitrun XBPS: refusing an untrusted state directory before upgrade" >&2
+        exit 1
+      fi
+      mode="$(stat -c %a "$state_dir")"
+      if [ $((0$mode & 022)) -ne 0 ]; then
+        echo "gitrun XBPS: refusing a writable state directory before upgrade" >&2
+        exit 1
+      fi
+      marker="$state_dir/control-manager-pre-upgrade-v1"
+      # Refresh every upgrade attempt so an old legacy snapshot cannot
+      # override a later administrator choice to disable the service.
+      if [ -f /etc/sv/gitrun-control/run ]; then
+        state=disabled
+        [ ! -L /var/service/gitrun-control ] || state=enabled
+      else
+        state=legacy
+      fi
+      # Keep a trusted pending legacy migration across repeated upgrades.
+      activation_marker="$state_dir/control-manager-activation-v1"
+      if [ ! -e "$activation_marker" ] && [ ! -L "$activation_marker" ] && [ -f "$marker" ] && [ ! -L "$marker" ] &&
+        [ "$(stat -c %u "$marker")" = "0" ] &&
+        [ "$(stat -c %h "$marker")" = "1" ] &&
+        [ "$(stat -c %a "$marker")" = "600" ] &&
+        [ "$(cat "$marker")" = "legacy" ]; then
+        state=legacy
+      fi
+      umask 077
+      temporary="$(mktemp "$state_dir/.control-manager-pre-upgrade.XXXXXX")"
+      (
+        trap 'rm -f "$temporary"' EXIT HUP INT TERM
+        printf '%s\n' "$state" >"$temporary"
+        chmod 600 "$temporary"
+        mv -f "$temporary" "$marker"
+      )
+    fi
+  fi
+  ;;
+post)
+  if [ "$update" = "yes" ] && command -v sv >/dev/null 2>&1; then
+    for service in gitrun-control gitrun gitrun-gsr; do
+      path="/var/service/$service"
+      if [ -L "$path" ]; then
+        status="$(sv status "$path" 2>&1 || true)"
+        case "$status" in
+        "run: "*) ;;
+        *) continue ;;
+        esac
+        # Wait for the old process to exit before asking runsv to spawn the
+        # replacement binary. A fire-and-forget restart can return while the
+        # service is still down, allowing an upgrade to report success with
+        # the Control Manager socket absent.
+        if ! sv -w 15 down "$path" >/dev/null 2>&1; then
+          # A timed-out down request remains the desired runsv state. Restore
+          # the pre-upgrade up intent before reporting failure so runsv can
+          # restart the service when the old process eventually exits.
+          if ! sv up "$path" >/dev/null 2>&1; then
+            echo "gitrun XBPS: failed to restore active $service after stop timeout" >&2
+          fi
+          echo "gitrun XBPS: failed to stop active $service for upgrade" >&2
+          exit 1
         fi
-        ;;
+        if ! sv -w 30 up "$path" >/dev/null 2>&1; then
+          echo "gitrun XBPS: failed to restart active $service after upgrade" >&2
+          exit 1
+        fi
+      fi
+    done
+  fi
+  ;;
 esac
 
 exit 0

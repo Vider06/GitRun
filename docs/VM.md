@@ -1,6 +1,8 @@
-# VM-backed runners — <!-- gitrun-version:start -->1.9.1<!-- gitrun-version:end -->
+# VM provisioning boundaries — <!-- gitrun-version:start -->1.9.1<!-- gitrun-version:end -->
 
-GitRun can route dynamic runner containers to a Docker daemon running inside a configured VM. This is primarily intended for Windows runner workloads and for Linux workloads that need a VM boundary.
+GitRun contains conditional VM lifecycle and managed-disk primitives for Linux hosts. These primitives do **not** make a VM's Docker daemon a supported runner backend. GitRun runner workloads currently require the local Linux Docker daemon.
+
+Windows is unsupported in every role, including guest workloads. The legacy `VmConfig.is_windows` field is retained only so older VM definitions can still be parsed; setting it to `true` is rejected.
 
 ## Hypervisors
 
@@ -10,11 +12,11 @@ KVM is preferred when available. GitRun uses the host `virsh` and `qemu-img` com
 
 ### VirtualBox
 
-VirtualBox is the fallback when KVM is unavailable and VirtualBox is installed. GitRun uses `VBoxManage`.
+VirtualBox is a conditional fallback when KVM is unavailable and VirtualBox is installed. GitRun uses `VBoxManage`.
 
-GitRun does not silently install a hypervisor. The scheduler exposes human-readable installation guidance instead. VM configuration and endpoint validation have unit/regression coverage, including rejection of non-private IPv4 Docker endpoints and missing or invalid TLS credentials before VM lifecycle actions.
+GitRun does not provide guest operating-system images or silently install a hypervisor. The operator supplies the hypervisor, guest image and guest configuration. Hypervisor availability is conditional on the Linux host, installed tools, permissions and device access.
 
-## VM definition
+## VM definitions
 
 Definitions are stored as a JSON array at:
 
@@ -22,86 +24,46 @@ Definitions are stored as a JSON array at:
 {GITRUN_STATE_DIR}/vm-configs.json
 ```
 
-Each VM has:
+A definition includes a unique name, hypervisor, operator-supplied base disk image, guest resource limits, Docker endpoint port, activation mode and protected TLS credential directory. The dashboard and CLI management backend share validation and persistence for these definitions.
 
-- `name` — unique logical name used by Logic Containers rules.
-- `hypervisor` — `Kvm` or `VirtualBox`.
-- `base_disk_image` — operator-supplied image to clone.
-- `memory_mb` and `cpus` — guest resources.
-- `docker_port` — guest Docker daemon port; commonly 2376.
-- `activation` — standard lifecycle, always-on experimental mode, snapshot rollback, or ephemeral-VM lifecycle selection.
-- `is_windows` — selects Windows-specific runner behavior.
+Only `Standard` and `AlwaysOnExperimental` activation modes are accepted. Snapshot rollback and per-workload VM recreation remain reserved modes and are rejected by configuration validation until their scheduler lifecycle integration is implemented.
 
-The dashboard writes the same file that the scheduler reads. Missing configuration means no VM targets.
+## Runner-routing boundary
 
-## Logic Containers routing
+Logic Containers currently supports only `LocalLinux` runner routing.
 
-A Logic Containers rule contains:
+The legacy `Backend::Vm { vm_name }` variant remains deserializable so an existing configuration can be diagnosed, but validation rejects it. The scheduler does not start a VM, inventory a remote Docker daemon or create runner containers there. Remote Linux Docker runner creation is also rejected because the mandatory GitRun API socket is not forwarded into remote guests.
 
-- a name;
-- one or more GitHub job labels that must all match;
-- a backend;
-- a runner image.
+Remove any legacy VM-backed Logic Containers rules before upgrading. The scheduler fails closed rather than silently routing those jobs to the local Docker host. VM definitions may remain on disk for operator-managed VM provisioning, but they do not authorize runner routing.
 
-Backends are:
+## Managed disk identity and migration
 
-- `LocalLinux`;
-- `Vm { vm_name }`.
+Managed VM disks live in private, service-owned storage beneath the service home. The root scheduler service receives `HOME=/root` from the systemd unit and the OpenRC/runit service launcher; root processes also have a safe `/root` fallback if `HOME` is absent.
 
-Rules are evaluated in order and the first matching rule wins. An empty label list is invalid and never acts as a catch-all.
+Each newly managed disk receives a versioned identity record binding:
 
-Example concept:
+- the VM name;
+- the configured base-image path;
+- the canonical, resolved base-image path.
 
-```text
-labels: self-hosted, windows
-backend: VM win-host
-image: gitrun-runner:windows
-```
+If a symlink or other path resolution change causes the same configured base-image string to resolve to a different file, the existing disk is rejected for automatic reuse. Older two-field identity records do not contain the resolved path and are rejected with an explicit manual-migration error. In both cases the guest disk is preserved; GitRun does not overwrite or automatically recreate it.
 
-The VM name is used instead of a raw IP so VM IP changes do not invalidate the routing rule.
+Existing VM definitions whose managed disks predate the identity record also require an explicit, reviewed migration. Back up the disk and verify the intended base image before creating a new identity record; do not copy or fabricate identity metadata without verifying the disk's origin.
 
-## Lifecycle
+The managed storage directory must be private and service-owned. Its path must be UTF-8 because libvirt's domain XML stores the managed disk path as XML text. Base-image paths passed to `qemu-img` and `VBoxManage` preserve native Unix path bytes and are not converted lossily for command execution.
 
-For a VM-backed runner:
+## Base images, networking and TLS
 
-1. The scheduler sees a job whose labels match a VM rule.
-2. The VM resolution registry checks whether that VM is already healthy.
-3. If necessary, a background worker provisions/starts the VM.
-4. GitRun waits for a usable private guest IPv4 address.
-5. The scheduler constructs a remote Docker endpoint.
-6. Runner containers are created inside that Docker daemon.
-7. Containers remain the autoscaling unit; the VM is the backend host.
+GitRun does not provide guest operating-system images. The operator must supply a compatible base disk image and configure the guest for the intended, operator-managed purpose.
 
-The Docker endpoint is health-checked for reachability, API response and daemon version before the VM is admitted as routable. This is an endpoint health check, not hardware or guest attestation.
+Every VM definition requires VM Docker endpoint credentials, held in an absolute, protected directory containing regular, non-symlink `ca.pem`, `cert.pem` and `key.pem` files. GitRun validates these credentials when a VM definition is saved or loaded, even though a healthy TLS endpoint does not make that endpoint a supported runner backend. The private key must not be group/world-accessible. A healthy TLS endpoint is not sufficient to make that endpoint a supported runner backend.
 
-## Activation modes and snapshot rollback
-
-Only `Standard` and `AlwaysOnExperimental` are currently accepted by VM configuration validation. `EphemeralSnapshotRollback` and `EphemeralVm` are reserved enum values, but configuration using either mode is rejected: snapshot rollback is not connected to an authoritative runner-idle boundary, and per-workload VM recreation is not implemented. The dashboard therefore must not offer these modes as selectable options.
-
-KVM/libvirt and VirtualBox expose snapshot create/restore primitives, but those primitives alone do not implement a safe ephemeral runner lifecycle. Do not configure either reserved mode until the scheduler lifecycle integration is implemented and validated.
-
-## Base image requirements
-
-GitRun does not provide guest OS images. The operator must supply a compatible base disk image and ensure the guest already has a Docker daemon configured to listen on the configured port.
-
-GitRun also does not automate Windows installation or silently accept hypervisor licensing terms.
-
-## Networking and TLS
-
-Every VM, regardless of guest OS or hypervisor, must configure an absolute Docker TLS credential directory containing regular, non-symlink `ca.pem`, `cert.pem` and `key.pem` files. The private key must not be group/world-accessible. GitRun validates these credentials before VM lifecycle actions and uses authenticated Docker TLS for the remote endpoint.
-
-For KVM, the Docker endpoint is constructed from the guest IP and configured Docker port. For VirtualBox, the current model uses a host-side forwarded Docker endpoint, typically `tcp://127.0.0.1:<port>`; this does not remove the TLS credential requirement.
-
-Use a protected Docker endpoint. Do not expose a guest Docker daemon to an untrusted network. Private-IP validation is applied consistently across supported hypervisors rather than only KVM.
-
-## VM security
-
-A VM can provide a stronger boundary than a host Docker runner, but it is not automatically secure merely because it is a VM. Protect the VM's Docker endpoint, guest credentials and base image, and treat the guest as part of the GitRun trusted infrastructure.
+Do not expose a guest Docker daemon to an untrusted network. A VM is not automatically secure merely because it is a VM; protect the guest, base image, endpoint credentials and hypervisor control plane.
 
 ## Verification and deployment boundaries
 
-The PR #83 source-head checks passed the VM configuration/resolution test set before merge; those results are historical and do not replace live provisioning/recovery on target machines. Validate the selected hypervisor, guest Docker endpoint, TLS material, recovery behavior and supplied base images on the actual host.
+KVM/libvirt and VirtualBox provisioning must be validated on the actual Linux host, including hypervisor permissions, disk ownership, guest lifecycle, supplied base images and recovery behavior. Unit tests for configuration or disk identity do not prove that a live hypervisor installation is operational.
 
-PR [#103](https://github.com/Vider06/GitRun/pull/103) addresses legacy host runtime recovery and canonical service units, not the VM guest lifecycle. The exact checks for the current source commit must be reviewed separately. See the [release history](RELEASE_HISTORY.md) for the historical verification and host-recovery boundaries.
+See [Platform Support](PLATFORM_SUPPORT.md) for the supported Linux architecture, ABI, service-manager and runner-image boundaries.
 
-<!-- Documentation refresh marker: 2026-11-26 -->
+<!-- Documentation refresh marker: 2026-12-29 -->

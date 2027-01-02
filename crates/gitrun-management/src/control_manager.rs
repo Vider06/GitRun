@@ -20,6 +20,16 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(not(any(kani, verus)))]
 use std::path::Path;
+#[cfg(not(any(kani, verus)))]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(not(any(kani, verus)))]
+static CONTROL_MANAGER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(not(any(kani, verus)))]
+extern "C" fn request_control_manager_shutdown(_signal: libc::c_int) {
+    CONTROL_MANAGER_SHUTDOWN.store(true, Ordering::Relaxed);
+}
 
 #[cfg(not(any(kani, verus)))]
 const SOCKET_PATH: &str = "/run/gitrun-control/manager.sock";
@@ -42,6 +52,7 @@ mod action_allowlist_spec {
                 || action@ == "repo_detail"@
                 || action@ == "repo_bootstrap"@
                 || action@ == "config"@
+                || action@ == "runner_home_storage_status"@
                 || action@ == "gitrun_settings"@
                 || action@ == "security_summary"@
                 || action@ == "vault_secrets"@
@@ -103,6 +114,7 @@ fn action_is_allowed(operation: &str, action: &str) -> bool {
             || action == "repo_detail"
             || action == "repo_bootstrap"
             || action == "config"
+            || action == "runner_home_storage_status"
             || action == "gitrun_settings"
             || action == "security_summary"
             || action == "vault_secrets"
@@ -185,22 +197,21 @@ impl Reply {
     }
 }
 
-/// Whether this installation is expected to route protected control operations
-/// through the persistent service instead of invoking pkexec from the UI.
+/// Whether this installation routes protected control operations through the
+/// persistent service instead of invoking the privileged CLI fallback.
 #[cfg(not(any(kani, verus)))]
 pub fn enabled() -> bool {
-    cfg!(target_os = "linux")
-        && gitrun_platform::detect_service_manager()
-            == Some(gitrun_platform::ServiceManager::Systemd)
-        && [
-            "/etc/systemd/system/gitrun-control.service",
-            "/usr/lib/systemd/system/gitrun-control.service",
-            "/lib/systemd/system/gitrun-control.service",
-        ]
-        .iter()
-        .any(|path| Path::new(path).is_file())
-        && Path::new("/etc/gitrun/gitrun.env").is_file()
-        && super::trusted_system_cli_path().is_some()
+    if !cfg!(target_os = "linux")
+        || !Path::new("/etc/gitrun/gitrun.env").is_file()
+        || super::trusted_system_cli_path().is_none()
+    {
+        return false;
+    }
+
+    let Some(manager) = gitrun_platform::detect_service_manager() else {
+        return false;
+    };
+    gitrun_platform::service_is_installed(manager, gitrun_platform::ManagedService::ControlManager)
 }
 
 /// Send one bounded, structured request to the system control service.
@@ -252,7 +263,7 @@ fn request_at_timed(
         let connect_started = std::time::Instant::now();
         let mut stream = UnixStream::connect(socket_path).map_err(|error| {
             format!(
-                "GitRun Control Manager is unavailable at {}: {error}. Check that gitrun-control.service is installed and active.",
+                "GitRun Control Manager is unavailable at {}: {error}. Check that the GitRun Control Manager service is installed and active.",
                 socket_path.display()
             )
         })?;
@@ -321,7 +332,7 @@ fn request_at_timed(
     }
 }
 
-/// Entry point for the internal control-manager command, normally launched by systemd.
+/// Entry point for the internal control-manager command, launched by the active Linux service manager.
 #[cfg(not(any(kani, verus)))]
 pub fn serve() -> i32 {
     #[cfg(target_os = "linux")]
@@ -334,12 +345,22 @@ pub fn serve() -> i32 {
             return 77;
         }
 
+        // Apply the same no-new-privileges and restrictive umask baseline
+        // regardless of whether systemd, OpenRC or runit launched the process.
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            eprintln!("gitrun control-manager: unable to enforce no-new-privileges");
+            return 1;
+        }
+        unsafe {
+            libc::umask(0o007);
+        }
+
         let directory = Path::new("/run/gitrun-control");
         let directory_meta = match std::fs::symlink_metadata(directory) {
             Ok(metadata) => metadata,
             Err(error) => {
                 eprintln!(
-                    "gitrun control-manager: systemd runtime directory is unavailable: {error}"
+                    "gitrun control-manager: service-manager runtime directory is unavailable: {error}"
                 );
                 return 1;
             }
@@ -395,19 +416,61 @@ pub fn serve() -> i32 {
             return 1;
         }
 
+        // Service managers stop this daemon with SIGTERM. A blocking
+        // listener.incoming() loop would be terminated immediately by the
+        // default signal action, leaving a stale socket inode in /run.
+        // Poll non-blockingly so shutdown can close the listener and unlink
+        // the endpoint before the service manager removes RuntimeDirectory.
+        CONTROL_MANAGER_SHUTDOWN.store(false, Ordering::Relaxed);
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            let previous = unsafe {
+                libc::signal(
+                    signal,
+                    request_control_manager_shutdown as *const () as libc::sighandler_t,
+                )
+            };
+            if previous == libc::SIG_ERR {
+                eprintln!("gitrun control-manager: unable to install signal handler for {signal}");
+                return 1;
+            }
+        }
+        if let Err(error) = listener.set_nonblocking(true) {
+            eprintln!("gitrun control-manager: cannot enable nonblocking IPC accept: {error}");
+            let _ = std::fs::remove_file(socket);
+            return 1;
+        }
+
         eprintln!("gitrun control-manager: listening on {SOCKET_PATH}");
-        for incoming in listener.incoming() {
-            match incoming {
-                Ok(stream) => {
+        while !CONTROL_MANAGER_SHUTDOWN.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => {
                     let _ = std::thread::spawn(move || serve_client(stream));
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => {
                     eprintln!("gitrun control-manager: failed to accept local connection: {error}");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                 }
             }
         }
-        let _ = std::fs::remove_file(socket);
-        0
+
+        drop(listener);
+        match std::fs::remove_file(socket) {
+            Ok(()) => {
+                eprintln!("gitrun control-manager: stopped and removed IPC socket");
+                0
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => {
+                eprintln!(
+                    "gitrun control-manager: cannot remove IPC socket during shutdown: {error}"
+                );
+                1
+            }
+        }
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -557,55 +620,241 @@ fn schedule_maintenance_task(task: &str) -> Result<Value, String> {
         _ => return Err("unsupported Control Manager maintenance task".into()),
     };
 
-    let active = Command::new("/usr/bin/systemctl")
-        .args(["is-active", "--quiet", "gitrun-control-maintenance.service"])
-        .status()
-        .map_err(|error| format!("unable to inspect maintenance task state: {error}"))?;
-    if active.success() {
-        return Err("another GitRun Control Manager maintenance task is already running".into());
-    }
-
-    // reset-failed clears a previous failed transient unit; it does not change
-    // any installed service or retry an earlier command.
-    let _ = Command::new("/usr/bin/systemctl")
-        .args(["reset-failed", "gitrun-control-maintenance.service"])
-        .status();
-
+    let manager = gitrun_platform::detect_service_manager()
+        .ok_or("no supported active service manager was detected")?;
     let executable = super::trusted_system_cli_path()
         .ok_or("trusted system GitRun CLI was not found; refusing maintenance task")?;
-    let output = Command::new("/usr/bin/systemd-run")
-        .args([
-            "--system",
-            "--unit=gitrun-control-maintenance",
-            "--collect",
-            "--no-block",
-            "--property=Type=oneshot",
-            "--property=TimeoutStartSec=0",
-            "--description",
-        ])
-        .arg(format!("GitRun Control Manager: {label}"))
-        .arg(executable)
+
+    match manager {
+        gitrun_platform::ServiceManager::Systemd => {
+            let manager_command = gitrun_platform::trusted_service_manager_binary(manager)
+                .ok_or("trusted systemctl executable was not found")?;
+            let active = Command::new(manager_command)
+                .args(["is-active", "--quiet", "gitrun-control-maintenance.service"])
+                .status()
+                .map_err(|error| format!("unable to inspect maintenance task state: {error}"))?;
+            if active.success() {
+                return Err(
+                    "another GitRun Control Manager maintenance task is already running".into(),
+                );
+            }
+
+            // reset-failed clears a previous failed transient unit; it does not
+            // change any installed service or retry an earlier command.
+            let manager_command = gitrun_platform::trusted_service_manager_binary(manager)
+                .ok_or("trusted systemctl executable was not found")?;
+            let _ = Command::new(manager_command)
+                .args(["reset-failed", "gitrun-control-maintenance.service"])
+                .status();
+
+            let systemd_run = Path::new("/usr/bin/systemd-run");
+            let output = Command::new(systemd_run)
+                .args([
+                    "--system",
+                    "--unit=gitrun-control-maintenance",
+                    "--collect",
+                    "--no-block",
+                    "--property=Type=oneshot",
+                    "--property=TimeoutStartSec=0",
+                    "--description",
+                ])
+                .arg(format!("GitRun Control Manager: {label}"))
+                .arg(executable)
+                .args(arguments)
+                .output()
+                .map_err(|error| format!("unable to schedule {label}: {error}"))?;
+            if !output.status.success() {
+                let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                return Err(if detail.is_empty() {
+                    format!(
+                        "systemd could not schedule {label} (status {})",
+                        output.status
+                    )
+                } else {
+                    format!("systemd could not schedule {label}: {detail}")
+                });
+            }
+
+            Ok(serde_json::json!({
+                "scheduled": true,
+                "task": task,
+                "label": label,
+                "unit": "gitrun-control-maintenance.service",
+                "message": format!("{label} was handed to systemd. Follow its journal for progress and final status.")
+            }))
+        }
+        gitrun_platform::ServiceManager::OpenRc | gitrun_platform::ServiceManager::Runit => {
+            schedule_detached_maintenance_task(task, arguments, label, &executable)
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", not(any(kani, verus))))]
+fn schedule_detached_maintenance_task(
+    task: &str,
+    arguments: &[&str],
+    label: &str,
+    executable: &Path,
+) -> Result<Value, String> {
+    use std::fs::{self, OpenOptions};
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let runtime_dir = Path::new("/run");
+    let runtime_meta = fs::symlink_metadata(runtime_dir)
+        .map_err(|error| format!("cannot inspect maintenance runtime directory: {error}"))?;
+    if runtime_meta.file_type().is_symlink()
+        || !runtime_meta.is_dir()
+        || runtime_meta.uid() != 0
+        || runtime_meta.permissions().mode() & 0o022 != 0
+    {
+        return Err("refusing an unsafe maintenance runtime directory".into());
+    }
+
+    // The inherited flock remains held by the detached task after the
+    // Control Manager returns to its IPC loop, preventing duplicate work.
+    let lock_path = Path::new("/run/gitrun-control-maintenance.lock");
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(lock_path)
+        .map_err(|error| format!("cannot open maintenance lock: {error}"))?;
+    let lock_meta = lock
+        .metadata()
+        .map_err(|error| format!("cannot inspect maintenance lock: {error}"))?;
+    if !lock_meta.is_file()
+        || lock_meta.uid() != 0
+        || lock_meta.nlink() != 1
+        || lock_meta.permissions().mode() & 0o022 != 0
+    {
+        return Err("refusing an unsafe maintenance lock file".into());
+    }
+    lock.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("cannot secure maintenance lock: {error}"))?;
+    let lock_fd = lock.as_raw_fd();
+    if unsafe { libc::flock(lock_fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::WouldBlock {
+            return Err(
+                "another GitRun Control Manager maintenance task is already running".into(),
+            );
+        }
+        return Err(format!("cannot acquire maintenance lock: {error}"));
+    }
+    // Never place privileged maintenance output in the configurable/user-owned
+    // GitRun log directory. /var/log is the trusted root-owned ancestor.
+    let log_parent = Path::new("/var/log");
+    let parent_meta = fs::symlink_metadata(log_parent)
+        .map_err(|error| format!("cannot inspect maintenance log parent: {error}"))?;
+    if parent_meta.file_type().is_symlink()
+        || !parent_meta.is_dir()
+        || parent_meta.uid() != 0
+        || parent_meta.permissions().mode() & 0o022 != 0
+    {
+        return Err("refusing an unsafe maintenance log parent".into());
+    }
+    let log_dir = log_parent.join("gitrun-control-maintenance");
+    match fs::DirBuilder::new().mode(0o700).create(&log_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("cannot create maintenance log directory: {error}")),
+    }
+    let log_dir_meta = fs::symlink_metadata(&log_dir)
+        .map_err(|error| format!("cannot inspect maintenance log directory: {error}"))?;
+    if log_dir_meta.file_type().is_symlink()
+        || !log_dir_meta.is_dir()
+        || log_dir_meta.uid() != 0
+        || log_dir_meta.permissions().mode() & 0o022 != 0
+    {
+        return Err("refusing an unsafe maintenance log directory".into());
+    }
+    fs::set_permissions(&log_dir, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("cannot secure maintenance log directory: {error}"))?;
+    let log_path = log_dir.join("maintenance.log");
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&log_path)
+        .map_err(|error| format!("cannot open maintenance log: {error}"))?;
+    let log_meta = log
+        .metadata()
+        .map_err(|error| format!("cannot inspect maintenance log: {error}"))?;
+    if !log_meta.is_file()
+        || log_meta.uid() != 0
+        || log_meta.nlink() != 1
+        || log_meta.permissions().mode() & 0o022 != 0
+    {
+        return Err("refusing an unsafe maintenance log file".into());
+    }
+    log.set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("cannot secure maintenance log: {error}"))?;
+
+    let stderr = log
+        .try_clone()
+        .map_err(|error| format!("cannot duplicate maintenance log handle: {error}"))?;
+    let mut command = Command::new(executable);
+    command
         .args(arguments)
-        .output()
-        .map_err(|error| format!("unable to schedule {label}: {error}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if detail.is_empty() {
-            format!(
-                "systemd could not schedule {label} (status {})",
-                output.status
-            )
-        } else {
-            format!("systemd could not schedule {label}: {detail}")
+        .env("GITRUN_MAINTENANCE_LOCK_FD", lock_fd.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr));
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            // Keep the descriptor close-on-exec in the parent. Only this
+            // detached child inherits it; the CLI restores CLOEXEC as soon
+            // as it starts, before launching any service or helper process.
+            let flags = libc::fcntl(lock_fd, libc::F_GETFD);
+            if flags < 0 || libc::fcntl(lock_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         });
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| format!("unable to launch detached {label}: {error}"))?;
+    let pid = child.id();
+    let child_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+    let reaper_slot = std::sync::Arc::clone(&child_slot);
+    if let Err(error) = std::thread::Builder::new()
+        .name("gitrun-maintenance-reaper".into())
+        .spawn(move || {
+            if let Ok(mut slot) = reaper_slot.lock() {
+                if let Some(mut child) = slot.take() {
+                    let _ = child.wait();
+                }
+            }
+        })
+    {
+        if let Ok(mut slot) = child_slot.lock() {
+            if let Some(mut child) = slot.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        return Err(format!("unable to start maintenance child reaper: {error}"));
     }
 
     Ok(serde_json::json!({
         "scheduled": true,
         "task": task,
         "label": label,
-        "unit": "gitrun-control-maintenance.service",
-        "message": format!("{label} was handed to systemd. Follow its journal for progress and final status.")
+        "pid": pid,
+        "unit": "detached-process",
+        "log_path": log_path.display().to_string(),
+        "message": format!("{label} was launched as a detached root process. Output is written to {}.", log_path.display())
     }))
 }
 

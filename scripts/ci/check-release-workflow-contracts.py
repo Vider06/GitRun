@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from workflow_contracts import ci_execution_contract_errors
+
 release = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
 ci = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
 ci_workflow = Path("scripts/ci/ci-workflow.py").read_text(encoding="utf-8")
@@ -17,12 +19,35 @@ checks = {
     "legacy Debian package identity": "Package: gitrun" in release
     and 'artifact="GitRun-$VERSION-linux-x86_64-deb.deb"' in release,
     "legacy updater target retained": 'artifact_for("linux-x86_64-deb")' in release,
-    "legacy updater source tag": "--branch v1.8.23" in release,
+    "legacy updater source uses verified immutable tag checkout": release.count(
+        "python3 scripts/ci/checkout-legacy-source.py"
+    )
+    == 2,
     "legacy trust anchor is matched to the release signing key": 'test "$GITRUN_UPDATE_PUBLIC_KEY_HEX" = "$legacy_key_hex"'
     in release
     and 'test "$GITRUN_UPDATE_SIGNING_KEY_ID" = "$legacy_key_id"' in release,
     "actual legacy reinstall command is executed": "--no-cat --reinstall-latest-root"
     in release,
+    "both release jobs use the verified legacy source checkout": release.count(
+        "python3 scripts/ci/checkout-legacy-source.py"
+    )
+    == 2,
+    "legacy checkout verifies the resolved tag and detached HEAD": "if resolved != APPROVED_COMMIT"
+    in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8")
+    and "if head != APPROVED_COMMIT"
+    in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8"),
+    "legacy tag commit is pinned to approved immutable commit": 'APPROVED_COMMIT = "".join(("7dd195d9853d3975", "4fd9ec8df67f8cde", "c52ff98d"))'
+    in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8")
+    and "refs/tags/{LEGACY_TAG}:refs/tags/{LEGACY_TAG}"
+    in Path("scripts/ci/checkout-legacy-source.py").read_text(encoding="utf-8"),
+    "Python migration packaging uses verified immutable tag checkout": "checkout-legacy-source.py"
+    in ci_packaging
+    and '"--branch"'
+    not in ci_packaging[
+        ci_packaging.index("def migration_checkout():") : ci_packaging.index(
+            "def migration_build():"
+        )
+    ],
     "legacy updater uses latest manifest resolution": 'latest_manifest_download_url("Vider06/GitRun")'
     in release,
     "migration preserves service state during legacy package replacement": "gitrun-v1.8.23-packaging/packaging/gitrun-postinst"
@@ -88,24 +113,9 @@ checks = {
     and "ci-formal.py verus" in ci
     and "KANI_REQUIRED" in ci_formal
     and "VERUS_SOURCES" in ci_formal,
-    "CI workflow keeps execution in Python except the initial bootstrap": all(
-        line == "run:" or line.startswith("run: python3 ") or line == "run: |"
-        for line in [
-            item.strip() for item in ci.splitlines() if item.lstrip().startswith("run:")
-        ]
-    )
-    and sum(
-        item.strip() == "run: |"
-        for item in ci.splitlines()
-        if item.lstrip().startswith("run:")
-    )
-    == 1
-    and [
-        item.strip()[:-1]
-        for item in ci.splitlines()
-        if item.startswith("  ") and not item.startswith("   ") and item.endswith(":")
-    ][-1]
-    == "summary",
+    "CI workflow execution contract is enforced by the shared strict checker": not ci_execution_contract_errors(
+        ci
+    ),
     "CI inventories every tracked Rust source file in Python": "rust-source-inventory"
     in ci
     and '"ls-files"' in ci_workflow

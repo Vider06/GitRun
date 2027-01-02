@@ -38,7 +38,7 @@ Vault resolution follows repository > group > global scope.
 
 ### GitDockRun
 
-Operations: `connect`, `disconnect`, `read`, `write`, `execute`, `melt`, `mount` and `unmount`.
+Operations: `connect`, `disconnect`, `read`, `write`, `execute`, `melt`, `mount` and `unmount`. `execute` is disabled by default and is available only when the global `GitDockRun` API policy, the target Logic Container's `execute` capability, and the requester's binding authorization all allow it.
 
 ```text
 GitDockRun --connect --job "$GITHUB_JOB"
@@ -55,7 +55,7 @@ GitDockRun --unmount MOUNT_ID --docked runner
 
 Read/write/execute/melt/mount/unmount operations must match an authorized binding. The host revalidates the immutable Docker ID before privileged operations. `melt` is a filesystem transfer into a target followed by source-container removal; it is not a live mount.
 
-`GitDockRun --execute` runs as the unprivileged `runner` account, regardless of the container entrypoint's initial root identity. The backend tokenizes the accepted command and invokes it directly with Docker exec; it does not wrap the input in a shell. The grammar is intentionally limited to one executable and plain whitespace-separated arguments. Shell operators, pipelines, separators, quoting, variable/command expansion, redirection, globs and control characters are rejected before execution. This avoids authorizing only the first token of a compound shell command while a shell executes additional unreviewed commands. For complex scripts, commit the script to the workflow/repository and run it as a normal Actions step so GSR supervises each executed program.
+`GitDockRun --execute` is disabled by default because the global API policy does not enable it until an operator explicitly opts in. When enabled, the host requires the global API policy, the target Logic Container's `execute` capability, requester binding authorization, the GSR command-policy master switch (`GITRUN_GSR_COMMAND_POLICY_ENABLED=true`), and a matching host-only command allowlist configured with `GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED=true` and a non-empty `GITRUN_GSR_EXECUTE_COMMAND_WHITELIST`. This allowlist is separate from `GITRUN_GSR_COMMAND_WHITELIST_ENABLED`, which governs commands inside runner containers; the Execute allowlist is not propagated to runner environments and does not interfere with the runner supervisor's startup. Existing installations that enabled the runner whitelist only to unlock Execute should move those intended patterns to the new `GITRUN_GSR_EXECUTE_COMMAND_WHITELIST` setting and turn the old runner whitelist back off unless that separate restriction is intentional; the old setting remains runner-only. Only an allowed invocation runs through the supervised Docker exec path. The host also requires the target image label `org.gitrun.gsr-supervisor-protocol=1`; older or unmarked images fail closed and must be rebuilt/recreated before Execute is available. Never add the runner-writable home to the trusted executable roots. The command must be one simple executable followed by plain arguments: shell operators, quoting, expansion, and compound shell syntax are rejected. Use ordinary Actions workflow steps for complex scripts; those remain the recommended path inside the runner's supervised process tree.
 
 ### Host mounts (Linux local Docker only)
 

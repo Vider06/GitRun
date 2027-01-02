@@ -39,6 +39,7 @@ pub enum ContainerHealth {
 #[cfg(not(any(kani, verus)))]
 pub struct ContainerView {
     pub name: String,
+    /// Backend and immutable container identity retained in the planner snapshot.
     pub health: ContainerHealth,
     pub permanent: bool,
 }
@@ -68,6 +69,15 @@ pub struct ReconcileInput {
     /// GitRun-managed runner containers reserved by active GitDockRun bindings.
     /// They are excluded from ordinary planning but still consume the repository's global capacity.
     pub reserved_runners: u32,
+    /// Permanent runner slots with durable GTUU conversion intents. These
+    /// count toward both the global cap and the permanent warm-pool floor
+    /// until GTUU recreates the canonical runner and clears each intent.
+    pub pending_permanent_conversions: u32,
+    /// Recovery records whose original container is already absent. They
+    /// reserve global capacity until their stable successor is registered.
+    pub pending_orphan_recoveries: u32,
+    /// Subset of pending orphan recoveries that belong to permanent runners.
+    pub pending_permanent_recoveries: u32,
     pub containers: Vec<ContainerView>,
     pub runners: Vec<RunnerView>,
     pub queued_jobs: u32,
@@ -145,12 +155,9 @@ pub enum Action {
         job_name: String,
         job_labels: Vec<String>,
     },
-    /// Runner is online in Docker but GitHub doesn't know about it anymore:
-    /// remove and recreate, preserving its permanent/dynamic role.
+    /// A non-busy runner is orphaned, offline, or stuck during startup:
+    /// remove and recreate it from clean image state, preserving its role.
     RecreateOrphaned { name: String, permanent: bool },
-    /// A non-busy managed container is transitional or its runner reports
-    /// offline: restart in place rather than replacing its identity.
-    RestartUnresponsive { name: String },
     /// Remove an idle container to scale back down toward the minimum.
     RemoveIdle { name: String },
 }
@@ -249,8 +256,12 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
                         .map(|(_, age)| *age)
                         .unwrap_or(input.recovery_cooldown);
                     if age >= input.recovery_cooldown {
-                        actions.push(Action::RestartUnresponsive {
+                        // A runner's writable Actions directory may have been
+                        // modified by a workload. Never restart that filesystem:
+                        // replace the container and obtain a fresh registration token.
+                        actions.push(Action::RecreateOrphaned {
                             name: container.name.clone(),
+                            permanent: container.permanent,
                         });
                     }
                 }
@@ -283,8 +294,13 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
     // Recreating an orphan replaces its existing container; it does not
     // consume an additional slot. Count permanent containers by their actual
     // role rather than treating every orphan as permanent.
-    let mut current = (live_containers.len() as u32).saturating_add(input.reserved_runners);
-    let mut permanent_count = live_containers.iter().filter(|c| c.permanent).count() as u32;
+    let mut current = (live_containers.len() as u32)
+        .saturating_add(input.reserved_runners)
+        .saturating_add(input.pending_permanent_conversions)
+        .saturating_add(input.pending_orphan_recoveries);
+    let mut permanent_count = (live_containers.iter().filter(|c| c.permanent).count() as u32)
+        .saturating_add(input.pending_permanent_conversions)
+        .saturating_add(input.pending_permanent_recoveries);
 
     // The permanent warm pool is a separate invariant from total demand:
     // dynamic/orphaned runners must not satisfy the configured permanent
@@ -430,6 +446,10 @@ pub fn plan(input: &ReconcileInput) -> Vec<Action> {
     // sort by (is_permanent, -age) so dynamic+oldest goes first).
     // Reserved Dock containers count against the global maximum, but they
     // must not reduce the ordinary runner pool's minimum guarantee.
+    // Pending conversions remain counted in current and permanent_count,
+    // so they still consume the global cap and permanent warm-pool guarantee.
+    // They must not pin an idle dynamic slot in the scale-down floor: freeing
+    // that slot is what lets a blocked permanent runner recreation progress.
     let minimum_total = input
         .min_runners
         .saturating_add(input.reserved_runners)
@@ -488,6 +508,9 @@ mod tests {
             min_runners: 3,
             max_runners: 8,
             reserved_runners: 0,
+            pending_permanent_conversions: 0,
+            pending_orphan_recoveries: 0,
+            pending_permanent_recoveries: 0,
             containers: Vec::new(),
             runners: Vec::new(),
             queued_jobs: 0,
@@ -506,6 +529,164 @@ mod tests {
             ephemeral: false,
             idle_timeout: Duration::from_secs(120),
         }
+    }
+
+    #[test]
+    fn inventoried_remote_backend_runner_counts_toward_global_maximum() {
+        let mut input = base_input();
+        input.min_runners = 0;
+        input.max_runners = 1;
+        // The reconcile layer supplies containers from every backend. A
+        // Windows VM runner therefore consumes the same repository cap as
+        // a local Docker runner.
+        input.containers = vec![ContainerView {
+            name: "windows-vm-runner".into(),
+            health: ContainerHealth::Running,
+            permanent: false,
+        }];
+        input.runners = vec![RunnerView {
+            name: "windows-vm-runner".into(),
+            online: true,
+            busy: false,
+        }];
+        input.queued_jobs = 1;
+
+        let actions = plan(&input);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
+            "the remote runner must consume the only repository-wide slot"
+        );
+    }
+
+    #[test]
+    fn pending_orphan_recovery_reserves_global_capacity() {
+        let mut input = base_input();
+        input.min_runners = 0;
+        input.max_runners = 1;
+        input.queued_jobs = 1;
+        input.pending_orphan_recoveries = 1;
+
+        let actions = plan(&input);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
+            "a pending orphan successor reserves the only available slot"
+        );
+    }
+
+    #[test]
+    fn pending_permanent_recovery_counts_toward_the_warm_pool_floor() {
+        let mut input = base_input();
+        input.min_runners = 1;
+        input.max_runners = 1;
+        input.pending_orphan_recoveries = 1;
+        input.pending_permanent_recoveries = 1;
+
+        let actions = plan(&input);
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::CreateRunner {
+                    permanent: true,
+                    ..
+                }
+            )),
+            "a pending permanent successor already reserves the warm-pool slot"
+        );
+    }
+
+    #[test]
+    fn pending_conversion_reserves_the_missing_permanent_slot() {
+        let mut input = base_input();
+        input.min_runners = 1;
+        input.max_runners = 1;
+        input.ephemeral = true;
+        input.pending_permanent_conversions = 1;
+
+        let actions = plan(&input);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
+            "a pending GTUU conversion must reserve the only permanent slot"
+        );
+    }
+
+    #[test]
+    fn restored_runner_capacity_and_pending_conversion_never_exceed_single_slot_maximum() {
+        let mut input = base_input();
+        input.min_runners = 1;
+        input.max_runners = 1;
+        input.ephemeral = true;
+        input.pending_permanent_conversions = 1;
+        // The old runner is gone, but reconciliation has already restored
+        // capacity under a different name. The durable conversion intent
+        // reserves the missing permanent slot; the restored runner consumes
+        // the only physical slot. The planner must not create another runner.
+        input.containers = vec![ContainerView {
+            name: "replacement-runner".into(),
+            health: ContainerHealth::Running,
+            permanent: false,
+        }];
+        input.runners = vec![RunnerView {
+            name: "replacement-runner".into(),
+            online: true,
+            busy: true,
+        }];
+
+        let actions = plan(&input);
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
+            "pending conversion plus restored capacity must not exceed max_runners=1"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::RemoveIdle { .. })),
+            "ephemeral mode must not scale down the restored capacity to force conversion"
+        );
+    }
+
+    #[test]
+    fn pending_conversion_can_free_idle_dynamic_slot_when_global_cap_is_full() {
+        let mut input = base_input();
+        input.min_runners = 1;
+        input.max_runners = 1;
+        input.pending_permanent_conversions = 1;
+        input.containers = vec![ContainerView {
+            name: "idle-dynamic".into(),
+            health: ContainerHealth::Running,
+            permanent: false,
+        }];
+        input.runners = vec![RunnerView {
+            name: "idle-dynamic".into(),
+            online: true,
+            busy: false,
+        }];
+        input.idle = vec![IdleInfo {
+            name: "idle-dynamic".into(),
+            idle_for: Duration::from_secs(999),
+        }];
+
+        let actions = plan(&input);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::RemoveIdle { name } if name == "idle-dynamic"
+            )),
+            "an idle dynamic slot must be freed so the pending permanent runner can be recreated"
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::CreateRunner { .. })),
+            "the pending conversion must continue to consume the global runner cap"
+        );
     }
 
     #[test]
@@ -1022,7 +1203,7 @@ mod tests {
         let actions = plan(&input);
         assert!(actions
             .iter()
-            .all(|a| !matches!(a, Action::RestartUnresponsive { name } if name == "busy-one")));
+            .all(|a| !matches!(a, Action::RecreateOrphaned { name, .. } if name == "busy-one")));
         assert!(actions
             .iter()
             .all(|a| !matches!(a, Action::RecreateOrphaned { name, .. } if name == "busy-one")));
@@ -1043,16 +1224,16 @@ mod tests {
         }];
         input.recovery_age = vec![("starting".into(), Duration::from_secs(59))];
         assert!(!plan(&input).iter().any(
-            |action| matches!(action, Action::RestartUnresponsive { name } if name == "starting")
+            |action| matches!(action, Action::RecreateOrphaned { name, permanent: true } if name == "starting")
         ));
         input.recovery_age = vec![("starting".into(), Duration::from_secs(60))];
         assert!(plan(&input).iter().any(
-            |action| matches!(action, Action::RestartUnresponsive { name } if name == "starting")
+            |action| matches!(action, Action::RecreateOrphaned { name, permanent: true } if name == "starting")
         ));
     }
 
     #[test]
-    fn unresponsive_runner_waits_for_cooldown_before_restart() {
+    fn unresponsive_runner_waits_for_cooldown_before_clean_recreation() {
         let mut input = base_input();
         input.containers = vec![ContainerView {
             name: "flaky".into(),
@@ -1067,14 +1248,16 @@ mod tests {
         input.queued_jobs = 1;
         input.recovery_age = vec![("flaky".into(), Duration::from_secs(10))]; // below cooldown of 60s
         let actions = plan(&input);
-        assert!(!actions.contains(&Action::RestartUnresponsive {
-            name: "flaky".into()
+        assert!(!actions.contains(&Action::RecreateOrphaned {
+            name: "flaky".into(),
+            permanent: true,
         }));
 
         input.recovery_age = vec![("flaky".into(), Duration::from_secs(90))]; // above cooldown
         let actions = plan(&input);
-        assert!(actions.contains(&Action::RestartUnresponsive {
-            name: "flaky".into()
+        assert!(actions.contains(&Action::RecreateOrphaned {
+            name: "flaky".into(),
+            permanent: true,
         }));
     }
 

@@ -1,3 +1,5 @@
+#![cfg_attr(kani, allow(unexpected_cfgs))]
+
 //! Shared, byte-oriented GitHub repository-component policy.
 //!
 //! This is the exact predicate used by CLI repository validation. Keeping it
@@ -54,6 +56,7 @@ mod kani_verification {
 }
 
 #[cfg(kani)]
+#[allow(dead_code)]
 fn main() {}
 
 #[cfg(verus)]

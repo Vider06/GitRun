@@ -3,7 +3,7 @@ name: GitRun CI
 # ─────────────────────────────────────────────────────────────────────────────
 #  Pipeline map (needs):
 #    variables-verification ─┬─► environment
-#                            └─► detect ─► cargo-lock ─┬─ static checks · audits · Docker · systemd
+#                            └─► detect ─► cargo-lock ─┬─ static checks · audits · Docker · native service managers
 #                                                       └─ rust-lint
 #    rust-lint ─► rust-test ─► rust-build ─► platform-target-check ─► Server packages
 #        ├─ Rust source inventory ─┬─ Kani proofs ─┐
@@ -41,7 +41,7 @@ env:
   CACHE_EPOCH: ${{ vars.GITRUN_CI_FRESH_CACHE == 'true' && format('e2x{0}', github.run_id) || 'e2' }}
   CACHE_BASE_EPOCH: e2
   # Cache writes are allowed on pushes; same-repository PR writes are opt-in; fork PRs are read-only.
-  CI_CACHE_WRITE_ALLOWED: ${{ (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && vars.GITRUN_CI_CACHE_SAVE_PR == 'true')) && 'true' || 'false' }}
+  CI_CACHE_WRITE_ALLOWED: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.GITRUN_CI_CACHE_SAVE_PR == 'true')) && 'true' || 'false' }}
   # Same-repository PR cache writes are opt-in; fork PRs are always read-only.
   TARGET_CACHE_MAX_MB: "4096"
   NPM_CACHE_MAX_MB: "600"
@@ -54,6 +54,7 @@ env:
   CI_GC_DRY_RUN: ${{ vars.GITRUN_CI_GC_DRY_RUN == 'true' && 'true' || 'false' }}
   CI_MAX_ANNOT: "40"
   CARGO_TERM_COLOR: always
+  CARGO_TERM_VERBOSE: "false"
   CARGO_TERM_PROGRESS_WHEN: never
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "10"
@@ -147,15 +148,7 @@ jobs:
 
       - &boot
         name: Bootstrap (helpers, diagnostics, jq)
-        run: |
-          install -m 0644 "$GITHUB_WORKSPACE/scripts/ci/ci-lib.sh" "$RUNNER_TEMP/ci-lib.sh"
-          source "$RUNNER_TEMP/ci-lib.sh"
-          date +%s > "$CI_DIR/t0"
-          date -u +'%Y-%m-%dT%H:%M:%SZ' > "$CI_DIR/started_at"
-          printf 'CI_DIR=%s\nCI_LOGS=%s\nCI_STEPS=%s\nCI_CACHES=%s\nCI_CHECKS=%s\nCI_ANNOT=%s\nCI_TAILS=%s\nCI_DETAILS=%s\n' \
-            "$CI_DIR" "$CI_LOGS" "$CI_STEPS" "$CI_CACHES" "$CI_CHECKS" "$CI_ANNOT" "$CI_TAILS" "$CI_DETAILS" >> "$GITHUB_ENV"
-          ci_diag
-          ci_ensure_jq
+        run: python3 scripts/ci/ci-workflow.py bootstrap
 
       - name: Verify runner
         env:
@@ -301,6 +294,10 @@ jobs:
         run: python3 scripts/check-version-consistency.py --cargo-only
       - name: Install YAML parser
         run: python3 scripts/ci/ci-workflow.py install-yaml-parser
+      - name: Install repository asset validators
+        run: python3 scripts/ci/ci-workflow.py repository-validation-tools
+      - name: Validate SVG, desktop entries, PNG assets and checksum manifests
+        run: python3 scripts/ci/check-repository-assets.py
       - name: Hygiene and syntax checks
         env:
           EVENT: ${{ github.event_name }}
@@ -507,7 +504,7 @@ jobs:
   rust-lint:
     name: Rust lint (fmt, clippy, docs)
     needs: [cargo-lock, python-quality, workflows]
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60
     env:
@@ -722,11 +719,11 @@ jobs:
       - *job_result
       - *logs
 
-  # ───────────────────────────────────────── standalone systemd unit gate ──
-  systemd-verify:
-    name: systemd-analyze unit verification
+  # ─────────────────────────────── native service-manager contract gate ──
+  service-manager-contracts:
+    name: Service-manager contracts · systemd / OpenRC / runit
     needs: [cargo-lock, python-quality, workflows]
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true') }}
+    if: ${{ github.event_name != 'push' || github.ref == 'refs/heads/main' }}
     runs-on: *runner
     timeout-minutes: 60
     permissions:
@@ -735,8 +732,45 @@ jobs:
     steps:
       - *checkout
       - *boot
-      - name: Verify scheduler, watchdog and Control Manager units with systemd-analyze
+      - name: Verify systemd units with systemd-analyze
         run: python3 scripts/ci/check-systemd-unit-isolated.py
+      - name: Validate shared contracts, OpenRC, runit and package lifecycle
+        run: python3 scripts/ci/ci-workflow.py native-service-contracts
+      - *report
+      - *job_result
+      - *logs
+
+  # ───────────────────────── real init/PID-1 service-manager lifecycle ──
+  service-manager-runtime-e2e:
+    name: Native service-manager runtime E2E
+    needs: [cargo-lock, rust-lint, rust-build, platform-target-check, python-quality, workflows]
+    if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' && needs.platform-target-check.result == 'success' }}
+    runs-on: *runner
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs: *job_outputs
+    steps:
+      - *checkout
+      - *boot
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Download canonical GNU/Linux Server executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: server-build-x86_64-unknown-linux-gnu
+          path: canonical/gnu
+      - name: Download canonical musl Linux Server executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: server-build-x86_64-unknown-linux-musl
+          path: canonical/musl
+      - name: Install and exercise all native service managers under real PID 1
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.RUST_VERSION }}
+        run: python3 scripts/ci/ci-workflow.py native-service-runtime-e2e
       - *report
       - *job_result
       - *logs
@@ -755,7 +789,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         target:
           - x86_64-unknown-linux-gnu
@@ -824,7 +858,7 @@ jobs:
   # ───────────────────────────────────────────── Linux platform contracts ──
   release-package-certification:
     name: Release Server package certification · ${{ matrix.target }}
-    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows]
+    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows, service-manager-runtime-e2e]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -833,7 +867,7 @@ jobs:
     outputs: *job_outputs
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
@@ -889,7 +923,7 @@ jobs:
 
   migration-package-certification:
     name: Conditional legacy migration package certification
-    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows]
+    needs: [cargo-lock, rust-lint, platform-target-check, python-quality, workflows, service-manager-runtime-e2e]
     if: ${{ needs.cargo-lock.outputs.rust == 'true' && needs.rust-lint.result == 'success' }}
     runs-on: *runner
     timeout-minutes: 60
@@ -950,6 +984,7 @@ jobs:
     outputs: *job_outputs
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         include:
           - arch: x86_64
@@ -1014,7 +1049,7 @@ jobs:
     outputs: *job_outputs
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
@@ -1100,6 +1135,7 @@ jobs:
     outputs: *job_outputs
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
@@ -1293,25 +1329,6 @@ jobs:
       - *s_reg
       - *s_tgt
       - *cache_save_report
-      - *report
-      - *job_result
-      - *logs
-
-  # ───────────────────────────────────────────── multi-distro contracts ──
-  native-service-manager-contracts:
-    name: OpenRC and runit service-manager contracts
-    needs: [cargo-lock, python-quality, workflows]
-    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.cargo-lock.outputs.rust == 'true' || needs.cargo-lock.outputs.workflows == 'true') }}
-    runs-on: *runner
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    outputs: *job_outputs
-    steps:
-      - *checkout
-      - *boot
-      - name: Validate OpenRC, runit and native package lifecycle resources
-        run: python3 scripts/ci/ci-workflow.py native-service-contracts
       - *report
       - *job_result
       - *logs
@@ -2001,8 +2018,8 @@ jobs:
       - security-hardening
       - gsr-watchdog
       - runtime-contracts
-      - systemd-verify
-      - native-service-manager-contracts
+      - service-manager-contracts
+      - service-manager-runtime-e2e
       - platform-target-check
       - release-package-certification
       - migration-package-certification
@@ -2063,8 +2080,8 @@ jobs:
       - security-hardening
       - gsr-watchdog
       - runtime-contracts
-      - systemd-verify
-      - native-service-manager-contracts
+      - service-manager-contracts
+      - service-manager-runtime-e2e
       - platform-target-check
       - release-package-certification
       - migration-package-certification

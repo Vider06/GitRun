@@ -35,7 +35,7 @@ def main() -> int:
         )[0]
         config = textwrap.dedent(source)
         if not re.search(
-            r"(?m)^apk:\n  scripts:\n    postupgrade: packaging/apk-post-upgrade$",
+            r"(?m)^apk:\n  scripts:\n    preupgrade: packaging/apk-pre-upgrade\n    postupgrade: packaging/apk-post-upgrade$",
             config,
         ):
             errors.append(

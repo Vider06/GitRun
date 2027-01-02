@@ -25,13 +25,6 @@ use std::{
     process::Command,
 };
 
-#[cfg(not(any(kani, verus)))]
-const SYSTEMD_UNIT: &str = include_str!("../../../systemd/gitrun.service");
-#[cfg(not(any(kani, verus)))]
-const GSR_SYSTEMD_UNIT: &str = include_str!("../../../systemd/gitrun-gsr.service");
-#[cfg(not(any(kani, verus)))]
-const CONTROL_SYSTEMD_UNIT: &str = include_str!("../../../systemd/gitrun-control.service");
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(any(kani, verus)), derive(Serialize, Deserialize))]
 #[cfg_attr(verus, verus_verify)]
@@ -256,7 +249,7 @@ pub fn inspect() -> RecoveryReport {
             code: "service-invalid".into(),
             severity: Severity::Warning,
             title: "GitRun system service is missing or stale".into(),
-            detail: "The scheduler, GSR, and Control Manager systemd units must all match the packaged runtime contract; use Repair service to restore them.".into(),
+            detail: "The scheduler, GSR and Control Manager definitions for the active native service manager must match the packaged runtime contract; use Repair service to restore them.".into(),
             repairable: true,
         });
     }
@@ -448,11 +441,30 @@ fn is_trusted_root_executable(_path: &Path) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn canonical_trusted_gitrun_candidate(path: &Path) -> Option<PathBuf> {
+    let canonical = fs::canonicalize(path).ok()?;
+    if canonical != Path::new("/usr/local/bin/gitrun") && canonical != Path::new("/usr/bin/gitrun")
+    {
+        return None;
+    }
+    is_trusted_root_executable(&canonical).then_some(canonical)
+}
+
+#[cfg(not(any(kani, verus)))]
 fn find_trusted_installed_gitrun_binary() -> Option<PathBuf> {
+    if let Some(invoked_path) = std::env::args_os().next().map(PathBuf::from) {
+        if invoked_path.is_absolute()
+            && (invoked_path == Path::new("/usr/local/bin/gitrun")
+                || invoked_path == Path::new("/usr/bin/gitrun"))
+        {
+            if let Some(canonical) = canonical_trusted_gitrun_candidate(&invoked_path) {
+                return Some(canonical);
+            }
+        }
+    }
     installed_gitrun_candidates()
         .into_iter()
-        .find(|path| is_trusted_root_executable(path))
-        .and_then(|path| fs::canonicalize(path).ok())
+        .find_map(|path| canonical_trusted_gitrun_candidate(&path))
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -520,20 +532,74 @@ fn unit_matches_contract(installed: &str, packaged: &str) -> bool {
 
 #[cfg(not(any(kani, verus)))]
 pub fn service_unit_is_valid() -> bool {
-    let scheduler_valid = fs::read_to_string("/etc/systemd/system/gitrun.service")
-        .map(|content| unit_matches_contract(&content, SYSTEMD_UNIT))
-        .unwrap_or(false);
-    let gsr_valid = fs::read_to_string("/etc/systemd/system/gitrun-gsr.service")
-        .map(|content| unit_matches_contract(&content, GSR_SYSTEMD_UNIT))
-        .unwrap_or(false);
-    let control_valid = fs::read_to_string("/etc/systemd/system/gitrun-control.service")
-        .map(|content| unit_matches_contract(&content, CONTROL_SYSTEMD_UNIT))
-        .unwrap_or(false);
-    scheduler_valid && gsr_valid && control_valid
+    use gitrun_platform::{ManagedService, ServiceManager};
+
+    let Some(manager) = gitrun_platform::detect_service_manager() else {
+        return false;
+    };
+    let Some(binary) = find_trusted_installed_gitrun_binary() else {
+        return false;
+    };
+    if ![
+        ManagedService::Scheduler,
+        ManagedService::Gsr,
+        ManagedService::ControlManager,
+    ]
+    .into_iter()
+    .all(|service| gitrun_platform::service_is_installed(manager, service))
+    {
+        return false;
+    }
+
+    // Ask setup for the same binary-specific and recovery/direct template
+    // selection used by installation and repair. This keeps validation aligned
+    // with the resources actually written by the privileged setup path.
+    let Ok(expected_resources) = gitrun_setup::expected_native_service_resources(manager, &binary)
+    else {
+        return false;
+    };
+    match manager {
+        ServiceManager::Systemd => expected_resources
+            .iter()
+            .all(|(path, expected)| trusted_systemd_unit_matches(path, expected)),
+        ServiceManager::OpenRc | ServiceManager::Runit => expected_resources
+            .iter()
+            .all(|(path, expected)| installed_service_resource_matches(path, expected)),
+    }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn trusted_systemd_unit_matches(path: &Path, expected: &str) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    !metadata.file_type().is_symlink()
+        && metadata.is_file()
+        && metadata.uid() == 0
+        && metadata.permissions().mode() & 0o022 == 0
+        && fs::read_to_string(path).is_ok_and(|content| unit_matches_contract(&content, expected))
+}
+
+#[cfg(not(any(kani, verus)))]
+fn installed_service_resource_matches(path: &Path, expected: &str) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    !metadata.file_type().is_symlink()
+        && metadata.is_file()
+        && metadata.uid() == 0
+        && metadata.permissions().mode() & 0o7777 == 0o755
+        && fs::read_to_string(path).is_ok_and(|content| content == expected)
 }
 
 #[cfg(not(any(kani, verus)))]
 pub fn repair_service_unit() -> Result<(), String> {
+    use gitrun_platform::ServiceManager;
+
     if !cfg!(target_os = "linux") {
         return Err("system service repair currently targets Linux".into());
     }
@@ -541,59 +607,45 @@ pub fn repair_service_unit() -> Result<(), String> {
         return Err("service repair requires root privileges".into());
     }
 
-    // Validate both privileged destinations before changing either one.
-    gitrun_setup::validate_system_state_directory(Path::new("/etc/systemd/system"))
-        .map_err(|error| format!("systemd unit directory is not trusted: {error}"))?;
+    let manager = gitrun_platform::detect_service_manager()
+        .ok_or("no supported active service manager was detected")?;
+    let mut trusted_directories: Vec<&Path> = match manager {
+        ServiceManager::Systemd => vec![Path::new("/etc/systemd/system")],
+        ServiceManager::OpenRc => vec![Path::new("/etc/init.d")],
+        ServiceManager::Runit => vec![Path::new("/etc/sv")],
+    };
+    let runlevels = Path::new("/etc/runlevels");
+    if manager == ServiceManager::OpenRc {
+        trusted_directories.push(if fs::symlink_metadata(runlevels).is_ok() {
+            runlevels
+        } else {
+            Path::new("/etc")
+        });
+    }
+    let libexec = Path::new("/usr/libexec");
+    trusted_directories.push(if fs::symlink_metadata(libexec).is_ok() {
+        libexec
+    } else {
+        Path::new("/usr")
+    });
+    for directory in trusted_directories {
+        // Do not expose trusted system paths or filesystem metadata in
+        // CLI/UI logs. The caller only needs to know that validation failed.
+        gitrun_setup::validate_system_state_directory(directory)
+            .map_err(|_| "service definition directory failed trust validation".to_owned())?;
+    }
 
-    // Older installers left the state directory desktop-user-owned and the
-    // system config writable by that account. Migrate only the directory entry
-    // and the explicit settings/config files; never recursively chown state.
+    // Migrate only the explicit runtime/configuration paths; never recursively
+    // change ownership of scheduler, runner, Vault or updater state.
     gitrun_setup::repair_installed_runtime_permissions(Path::new("/etc/gitrun/gitrun.env"))
-        .map_err(|error| format!("repair legacy runtime ownership: {error}"))?;
+        .map_err(|_| "legacy runtime ownership repair failed".to_owned())?;
 
-    let path = Path::new("/etc/systemd/system/gitrun.service");
-    let gsr_path = Path::new("/etc/systemd/system/gitrun-gsr.service");
-    let control_path = Path::new("/etc/systemd/system/gitrun-control.service");
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_nanos())
-        .unwrap_or(0);
-    let temp = path.with_file_name(format!(
-        "gitrun.service.tmp.{}.{}",
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&temp, SYSTEMD_UNIT).map_err(|error| error.to_string())?;
-    set_file_mode(&temp, 0o644)?;
-    fs::rename(&temp, path).map_err(|error| error.to_string())?;
-
-    let gsr_temp = gsr_path.with_file_name(format!(
-        "gitrun-gsr.service.tmp.{}.{}",
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&gsr_temp, GSR_SYSTEMD_UNIT).map_err(|error| error.to_string())?;
-    set_file_mode(&gsr_temp, 0o644)?;
-    fs::rename(&gsr_temp, gsr_path).map_err(|error| error.to_string())?;
-
-    let control_temp = control_path.with_file_name(format!(
-        "gitrun-control.service.tmp.{}.{}",
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&control_temp, CONTROL_SYSTEMD_UNIT).map_err(|error| error.to_string())?;
-    set_file_mode(&control_temp, 0o644)?;
-    fs::rename(&control_temp, control_path).map_err(|error| error.to_string())?;
-
-    run_systemctl("daemon-reload", "gitrun-control.service")?;
-    // The local IPC service must be active before the scheduler and UIs depend
-    // on its socket. Older installations may predate this unit entirely.
-    run_systemctl("enable", "gitrun-control.service")?;
-    run_systemctl("restart", "gitrun-control.service")?;
-    run_systemctl("enable", "gitrun.service")?;
-    run_systemctl("restart", "gitrun.service")?;
-    run_systemctl("enable", "gitrun-gsr.service")?;
-    run_systemctl("restart", "gitrun-gsr.service")
+    let binary = find_trusted_installed_gitrun_binary()
+        .ok_or("trusted installed GitRun executable was not found for service repair")?;
+    gitrun_setup::ensure_control_manager_service_with_binary(None, &binary)
+        .map_err(|_| "native GitRun service definition repair failed".to_owned())?;
+    gitrun_setup::start_gitrun_services_for_recovery()
+        .map_err(|_| "GitRun services could not be started and verified during recovery".to_owned())
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -609,38 +661,19 @@ pub fn restart_service() -> Result<(), String> {
 
     let gitrun = find_trusted_installed_gitrun_binary()
         .ok_or("trusted installed GitRun executable was not found for privileged service repair")?;
-    let pkexec = find_trusted_pkexec().ok_or("trusted /usr/bin/pkexec executable was not found")?;
-    let status = Command::new(pkexec)
+    let privilege_helper = find_trusted_pkexec()
+        .or_else(gitrun_platform::trusted_privilege_escalation_binary)
+        .ok_or("no trusted pkexec, sudo or doas privilege helper was found")?;
+    let status = Command::new(privilege_helper)
         .arg(gitrun)
         .arg("--no-cat")
         .arg("repair-service")
         .status()
-        .map_err(|error| format!("unable to request privileged service repair: {error}"))?;
+        .map_err(|_| "unable to launch privileged service repair".to_owned())?;
     if status.success() {
         Ok(())
     } else {
         Err(format!("privileged service repair exited with {status}"))
-    }
-}
-
-#[cfg(not(any(kani, verus)))]
-fn run_systemctl(action: &str, unit: &str) -> Result<(), String> {
-    let systemctl = Path::new("/usr/bin/systemctl");
-    if !is_trusted_root_executable(systemctl) {
-        return Err("trusted /usr/bin/systemctl executable was not found".into());
-    }
-    let mut command = Command::new(systemctl);
-    command.arg(action);
-    if action != "daemon-reload" {
-        command.arg(unit);
-    }
-    let output = command
-        .output()
-        .map_err(|error| format!("unable to start systemctl: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
 }
 
@@ -719,17 +752,6 @@ pub enum StartupTarget {
     Dashboard,
 }
 
-#[cfg(all(unix, not(any(kani, verus))))]
-fn set_file_mode(path: &Path, mode: u32) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|error| error.to_string())
-}
-
-#[cfg(all(not(unix), not(any(kani, verus))))]
-fn set_file_mode(_path: &Path, _mode: u32) -> Result<(), String> {
-    Ok(())
-}
-
 #[cfg(all(test, not(any(kani, verus))))]
 mod tests {
     use super::*;
@@ -784,41 +806,19 @@ mod tests {
     }
 
     #[test]
-    fn service_unit_contract_rejects_legacy_units_missing_hardening() {
-        assert!(unit_matches_contract(SYSTEMD_UNIT, SYSTEMD_UNIT));
-        assert!(unit_matches_contract(GSR_SYSTEMD_UNIT, GSR_SYSTEMD_UNIT));
-        assert!(unit_matches_contract(
-            CONTROL_SYSTEMD_UNIT,
-            CONTROL_SYSTEMD_UNIT
+    fn service_unit_contract_requires_exact_normalized_content() {
+        let expected = "[Unit]\nDescription=GitRun scheduler\n\n[Service]\nNoNewPrivileges=yes\n";
+        let equivalent_with_comments =
+            "# generated unit\n[Unit]\nDescription=GitRun scheduler\n\n[Service]\nNoNewPrivileges=yes\n";
+        let legacy = "[Unit]\nDescription=GitRun scheduler\n\n[Service]\n";
+
+        assert!(unit_matches_contract(expected, expected));
+        assert!(unit_matches_contract(equivalent_with_comments, expected));
+        assert!(!unit_matches_contract(legacy, expected));
+        assert!(!unit_matches_contract(
+            "[Unit]\nDescription=GitRun scheduler\n[Service]\nNoNewPrivileges=no\n",
+            expected
         ));
-
-        let legacy_scheduler = r#"[Unit]
-Description=GitRun Rust scheduler
-Requires=docker.service
-After=docker.service
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/gitrun scheduler
-Restart=on-failure
-RestartSec=5
-TimeoutStopSec=60
-KillMode=control-group
-EnvironmentFile=/etc/gitrun/gitrun.env
-
-[Install]
-WantedBy=multi-user.target
-"#;
-        assert!(!unit_matches_contract(legacy_scheduler, SYSTEMD_UNIT));
-        assert!(!unit_matches_contract(SYSTEMD_UNIT, GSR_SYSTEMD_UNIT));
-
-        let overridden = SYSTEMD_UNIT.replace(
-            "NoNewPrivileges=yes",
-            "NoNewPrivileges=yes\nNoNewPrivileges=no",
-        );
-        assert!(!unit_matches_contract(&overridden, SYSTEMD_UNIT));
     }
 
     #[test]

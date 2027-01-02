@@ -28,9 +28,10 @@ pub mod release_policy;
 pub mod state;
 #[cfg(not(any(kani, verus)))]
 pub use release_policy::{
-    resolve_policy_update, resolve_policy_update_for_line_transition_target,
-    resolve_policy_update_for_target, select_line_transition_releases, select_release,
-    select_releases, PolicyUpdate, ReleaseType, SelectedRelease, UpdatePolicy,
+    resolve_policy_runner_image_for_target, resolve_policy_update,
+    resolve_policy_update_for_line_transition_target, resolve_policy_update_for_target,
+    select_line_transition_releases, select_release, select_releases, PolicyUpdate, ReleaseType,
+    SelectedRelease, UpdatePolicy,
 };
 
 #[cfg(not(any(kani, verus)))]
@@ -114,6 +115,7 @@ impl PremadeDockerfile {
         if self.path.trim().is_empty()
             || self.path.starts_with('/')
             || self.path.contains(['\\', '\n', '\r'])
+            || self.path.contains('%')
             || self
                 .path
                 .split('/')
@@ -125,6 +127,50 @@ impl PremadeDockerfile {
         }
         Ok(())
     }
+}
+
+#[cfg(not(any(kani, verus)))]
+fn premade_dockerfile_url(
+    repository: &str,
+    commit: &str,
+    path: &str,
+) -> Result<reqwest::Url, UpdateError> {
+    validate_repository(repository)?;
+    if !is_full_git_commit(commit) {
+        return Err(UpdateError::InvalidManifest(
+            "Premade Dockerfile URL requires a full immutable commit SHA".into(),
+        ));
+    }
+    let mut url = reqwest::Url::parse("https://raw.githubusercontent.com/")
+        .map_err(|error| UpdateError::InvalidManifest(error.to_string()))?;
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| UpdateError::InvalidManifest("invalid raw GitHub URL base".into()))?;
+        segments.pop_if_empty();
+        for segment in repository.split('/').chain(std::iter::once(commit)) {
+            segments.push(segment);
+        }
+        for segment in path.split('/') {
+            if segment.is_empty() || segment == "." || segment == ".." || segment.contains('%') {
+                return Err(UpdateError::InvalidManifest(
+                    "invalid Premade Dockerfile path component".into(),
+                ));
+            }
+            segments.push(segment);
+        }
+    }
+
+    let expected_prefix = format!("/{repository}/{commit}/");
+    if url.scheme() != "https"
+        || url.host_str() != Some("raw.githubusercontent.com")
+        || !url.path().starts_with(&expected_prefix)
+    {
+        return Err(UpdateError::InvalidManifest(
+            "constructed Premade Dockerfile URL lost its immutable repository/commit prefix".into(),
+        ));
+    }
+    Ok(url)
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -151,11 +197,8 @@ pub fn fetch_premade_runner_dockerfile(source: &PremadeDockerfile) -> Result<Str
     } else {
         resolve_premade_branch_head(&source.repository, &source.reference)?
     };
-    let url = format!(
-        "https://raw.githubusercontent.com/{}/{}/{}",
-        source.repository, commit, source.path
-    );
-    validate_https_url(&url)?;
+    let url = premade_dockerfile_url(&source.repository, &commit, &source.path)?;
+    validate_https_url(url.as_str())?;
     let content = http_client()?.get(url).send()?.error_for_status()?.text()?;
     if content.trim().is_empty() {
         return Err(UpdateError::InvalidManifest(
@@ -702,6 +745,22 @@ pub fn install_main_library_from_manifest(
 /// known-good recovery copy for an edited or subsequently corrupted file.
 #[cfg(not(any(kani, verus)))]
 pub fn refresh_json_backups(roots: &[PathBuf]) -> Result<usize, UpdateError> {
+    refresh_json_backups_impl(roots, false)
+}
+
+/// Refresh backups only below root-owned, non-writable directory trees.
+/// Used by privileged system setup; user-controlled working directories are
+/// intentionally excluded from this trust domain.
+#[cfg(not(any(kani, verus)))]
+pub fn refresh_json_backups_protected(roots: &[PathBuf]) -> Result<usize, UpdateError> {
+    refresh_json_backups_impl(roots, true)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn refresh_json_backups_impl(
+    roots: &[PathBuf],
+    require_protected_directories: bool,
+) -> Result<usize, UpdateError> {
     let mut created = 0usize;
     let mut checked = 0usize;
     for root in roots {
@@ -717,8 +776,14 @@ pub fn refresh_json_backups(roots: &[PathBuf]) -> Result<usize, UpdateError> {
             Ok(_) => {}
         }
         reject_symlink_components(root)?;
+        if require_protected_directories {
+            validate_protected_backup_root(root)?;
+        }
         let mut pending = vec![root.clone()];
         while let Some(directory) = pending.pop() {
+            if require_protected_directories && !is_protected_backup_directory(&directory)? {
+                continue;
+            }
             for entry in fs::read_dir(&directory)? {
                 let entry = entry?;
                 let path = entry.path();
@@ -769,6 +834,73 @@ pub fn refresh_json_backups(roots: &[PathBuf]) -> Result<usize, UpdateError> {
         }
     }
     Ok(created)
+}
+
+#[cfg(all(not(any(kani, verus)), unix))]
+fn validate_protected_backup_root(root: &Path) -> Result<(), UpdateError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let absolute = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(root)
+    };
+    if !absolute.is_absolute()
+        || absolute
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(UpdateError::InvalidManifest(
+            "privileged JSON backup root must be an absolute, normalized path".into(),
+        ));
+    }
+    let mut current = PathBuf::from("/");
+    for component in absolute.components() {
+        match component {
+            std::path::Component::RootDir => continue,
+            std::path::Component::Normal(name) => current.push(name),
+            _ => {
+                return Err(UpdateError::InvalidManifest(
+                    "privileged JSON backup root contains unsupported path components".into(),
+                ))
+            }
+        }
+        let metadata = fs::symlink_metadata(&current)?;
+        if metadata.file_type().is_symlink()
+            || !metadata.is_dir()
+            || metadata.uid() != 0
+            || metadata.permissions().mode() & 0o022 != 0
+        {
+            return Err(UpdateError::InvalidManifest(format!(
+                "privileged JSON backup ancestry must be root-owned and non-writable: {}",
+                current.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(not(any(kani, verus)), unix))]
+fn is_protected_backup_directory(directory: &Path) -> Result<bool, UpdateError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let metadata = fs::symlink_metadata(directory)?;
+    Ok(metadata.is_dir()
+        && !metadata.file_type().is_symlink()
+        && metadata.uid() == 0
+        && metadata.permissions().mode() & 0o022 == 0)
+}
+
+#[cfg(all(not(any(kani, verus)), not(unix)))]
+fn validate_protected_backup_root(_root: &Path) -> Result<(), UpdateError> {
+    Err(UpdateError::InvalidManifest(
+        "protected JSON backup scans require Unix directory ownership metadata".into(),
+    ))
+}
+
+#[cfg(all(not(any(kani, verus)), not(unix)))]
+fn is_protected_backup_directory(_directory: &Path) -> Result<bool, UpdateError> {
+    Ok(false)
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -1954,16 +2086,13 @@ fn atomic_replace_installed_file(
     let temp = temporary_sibling(destination, ".gitrun-update");
     let result = (|| -> Result<(), UpdateError> {
         let mut input = fs::File::open(source)?;
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        io::copy(&mut input, &mut output)?;
+        let mut output = create_private_new_file(&temp)?;
         copy_file_owner(
             &output,
             destination_metadata.as_ref().unwrap_or(&source_meta),
         )?;
-        set_file_mode(&temp, mode)?;
+        io::copy(&mut input, &mut output)?;
+        set_open_file_mode(&output, mode)?;
         output.sync_all()?;
         drop(output);
         replace_temp_file(&temp, destination)?;
@@ -1974,6 +2103,38 @@ fn atomic_replace_installed_file(
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+#[cfg(not(any(kani, verus)))]
+fn create_private_new_file(path: &Path) -> Result<fs::File, io::Error> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Kernel applies this mode when creating the inode, before writes.
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    options.open(path)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn set_open_file_mode(file: &fs::File, mode: u32) -> Result<(), io::Error> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: file owns a valid descriptor for this call.
+        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, mode);
+    }
+    Ok(())
 }
 
 #[cfg(not(any(kani, verus)))]
@@ -2000,15 +2161,12 @@ pub fn atomic_write_installed_file(
     fs::create_dir_all(parent)?;
     let temp = temporary_sibling(destination, ".gitrun-update");
     let result = (|| -> Result<(), UpdateError> {
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        output.write_all(content)?;
+        let mut output = create_private_new_file(&temp)?;
         if let Some(metadata) = destination_metadata.as_ref() {
             copy_file_owner(&output, metadata)?;
         }
-        set_file_mode(&temp, mode)?;
+        output.write_all(content)?;
+        set_open_file_mode(&output, mode)?;
         output.sync_all()?;
         drop(output);
         replace_temp_file(&temp, destination)?;
@@ -2059,6 +2217,17 @@ fn sync_parent_directory(path: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
+#[cfg(all(unix, not(any(kani, verus))))]
+fn source_file_mode(metadata: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o7777
+}
+
+#[cfg(all(not(unix), not(any(kani, verus))))]
+fn source_file_mode(_metadata: &fs::Metadata) -> u32 {
+    0o600
+}
+
 #[cfg(not(any(kani, verus)))]
 fn copy_file_durable(source: &Path, destination: &Path) -> Result<(), UpdateError> {
     let metadata = fs::symlink_metadata(source)?;
@@ -2069,13 +2238,10 @@ fn copy_file_durable(source: &Path, destination: &Path) -> Result<(), UpdateErro
         )));
     }
     let mut input = fs::File::open(source)?;
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    io::copy(&mut input, &mut output)?;
+    let mut output = create_private_new_file(destination)?;
     copy_file_owner(&output, &metadata)?;
-    copy_permissions(&metadata, destination)?;
+    io::copy(&mut input, &mut output)?;
+    set_open_file_mode(&output, source_file_mode(&metadata))?;
     output.sync_all()?;
     drop(output);
     sync_parent_directory(destination)?;
@@ -3518,6 +3684,145 @@ fn run_command(command: &mut Command) -> Result<(), UpdateError> {
 #[cfg(test)]
 #[cfg(not(any(kani, verus)))]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn atomic_replace_restores_file_without_exposing_contents_before_publish() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-updater-atomic-restore-{}-{}",
+            std::process::id(),
+            super::SystemTime::now()
+                .duration_since(super::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("backup.json");
+        let destination = root.join("config.json");
+        std::fs::write(&source, br#"{"credential":"private"}"#).unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        super::atomic_replace_installed_file(&source, &destination, 0o600).unwrap();
+        assert_eq!(
+            std::fs::read(&destination).unwrap(),
+            std::fs::read(&source).unwrap()
+        );
+        assert_eq!(
+            std::fs::metadata(&destination)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_new_file_is_mode_0600_at_inode_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-updater-private-create-{}-{}",
+            std::process::id(),
+            super::SystemTime::now()
+                .duration_since(super::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("secret.tmp");
+        let file = super::create_private_new_file(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        drop(file);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_copy_is_private_while_created_and_preserves_final_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-updater-private-copy-{}-{}",
+            std::process::id(),
+            super::SystemTime::now()
+                .duration_since(super::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("source.json");
+        let destination = root.join("backup.json");
+        std::fs::write(&source, br#"{"credential":"private"}"#).unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o640)).unwrap();
+        super::copy_file_durable(&source, &destination).unwrap();
+        assert_eq!(
+            std::fs::read(&destination).unwrap(),
+            std::fs::read(&source).unwrap()
+        );
+        assert_eq!(
+            std::fs::metadata(&destination)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn premade_dockerfile_rejects_encoded_dot_segments_before_url_construction() {
+        let commit = concat!("0123456789abcdef", "0123456789abcdef", "01234567");
+        for path in [
+            "%2e%2e/refs/heads/main/Dockerfile",
+            "%2E%2E/refs/heads/main/Dockerfile",
+            ".%2e/refs/heads/main/Dockerfile",
+            "%2e./refs/heads/main/Dockerfile",
+            "safe/%2e%2e/Dockerfile",
+            "safe/%252e%252e/Dockerfile",
+        ] {
+            let source = super::PremadeDockerfile {
+                repository: "Vider06/GitRun".into(),
+                reference: commit.into(),
+                path: path.into(),
+            };
+            assert!(source.validate().is_err(), "accepted path: {path}");
+        }
+    }
+
+    #[test]
+    fn premade_dockerfile_url_preserves_exact_immutable_repository_commit_prefix() {
+        let commit = concat!("0123456789abcdef", "0123456789abcdef", "01234567");
+        let url = super::premade_dockerfile_url(
+            "Vider06/GitRun",
+            commit,
+            "Core/Dockers/runners/linux-x86_64/Dockerfile",
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "https://raw.githubusercontent.com/Vider06/GitRun/{commit}/Core/Dockers/runners/linux-x86_64/Dockerfile"
+            )
+        );
+        assert!(url
+            .path()
+            .starts_with(&format!("/Vider06/GitRun/{commit}/")));
+    }
+
+    #[test]
+    fn premade_dockerfile_url_rejects_invalid_commit_and_encoded_components() {
+        assert!(
+            super::premade_dockerfile_url("Vider06/GitRun", "refs/heads/main", "Dockerfile")
+                .is_err()
+        );
+        assert!(super::premade_dockerfile_url(
+            "Vider06/GitRun",
+            concat!("0123456789abcdef", "0123456789abcdef", "01234567"),
+            "%2e%2e/refs/heads/main/Dockerfile"
+        )
+        .is_err());
+    }
     use super::*;
 
     fn manifest() -> ReleaseManifest {
@@ -4485,8 +4790,12 @@ mod tests {
 #[cfg(test)]
 #[cfg(not(any(kani, verus)))]
 mod main_json_library_tests {
-    use super::{json_backup_candidate, refresh_json_backups};
-    use std::path::Path;
+    use super::{json_backup_candidate, refresh_json_backups, refresh_json_backups_protected};
+    use std::{
+        fs,
+        path::Path,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     #[test]
     fn local_json_backup_candidates_exclude_generated_state() {
@@ -4506,6 +4815,33 @@ mod main_json_library_tests {
             Path::new("/var/lib/gitrun/kitty/settings.json"),
             Path::new("/var/lib/gitrun")
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn privileged_json_backup_scan_rejects_untrusted_directory_ancestry() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "gitrun-untrusted-json-root-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        // The fixture must be untrusted even when the test process runs as
+        // root and TMPDIR itself has a trusted, non-writable ancestry.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        fs::write(root.join("settings.json"), br#"{"schema_version":1}"#).unwrap();
+
+        assert!(refresh_json_backups_protected(std::slice::from_ref(&root)).is_err());
+        assert!(!root.join("settings.json.Back").exists());
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

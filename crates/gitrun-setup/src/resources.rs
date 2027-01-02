@@ -166,6 +166,15 @@ pub(crate) const OPENRC_GITRUN: &str = include_str!("../../../packaging/openrc/g
 #[cfg(not(any(kani, verus)))]
 pub(crate) const OPENRC_GITRUN_GSR: &str = include_str!("../../../packaging/openrc/gitrun-gsr");
 #[cfg(not(any(kani, verus)))]
+pub(crate) const OPENRC_GITRUN_CONTROL: &str =
+    include_str!("../../../packaging/openrc/gitrun-control");
+#[cfg(not(any(kani, verus)))]
+pub(crate) const RUNIT_GITRUN_CONTROL_RUN: &str =
+    include_str!("../../../packaging/runit/gitrun-control/run");
+#[cfg(not(any(kani, verus)))]
+pub(crate) const RUNIT_GITRUN_CONTROL_LOG_RUN: &str =
+    include_str!("../../../packaging/runit/gitrun-control/log/run");
+#[cfg(not(any(kani, verus)))]
 pub(crate) const RUNIT_GITRUN_RUN: &str = include_str!("../../../packaging/runit/gitrun/run");
 #[cfg(not(any(kani, verus)))]
 pub(crate) const RUNIT_GITRUN_LOG_RUN: &str =
@@ -204,6 +213,7 @@ LockPersonality=yes
 SystemCallArchitectures=native
 UMask=0077
 EnvironmentFile=/etc/gitrun/gitrun.env
+Environment=HOME=/root
 
 [Install]
 WantedBy=multi-user.target
@@ -418,6 +428,70 @@ mod tests {
             "gitrun-gsr",
             include_str!("../../../crates/gitrun-gsr/src/lib.rs"),
         );
+    }
+
+    fn assert_toolchain_roots_are_protected(dockerfile: &str, image: &str) {
+        assert!(
+            dockerfile.contains("chown -R root:root /opt/rustup /opt/cargo"),
+            "{image} must keep both Rust toolchain roots owned by root"
+        );
+        assert!(
+            dockerfile.contains("chmod -R go-w /opt/rustup /opt/cargo"),
+            "{image} must remove group/other write permission from toolchain trees"
+        );
+        assert!(
+            dockerfile.contains("! -user root"),
+            "{image} must audit ownership throughout both toolchain trees"
+        );
+        assert!(
+            dockerfile.contains("! -type l -a -perm /022"),
+            "{image} must audit write bits on non-symlink toolchain entries"
+        );
+        assert!(
+            !dockerfile.contains(
+                "chown -R runner:runner /home/runner /var/lib/gitrun/shared /opt/rustup /opt/cargo"
+            ),
+            "{image} must never transfer toolchain ownership to runner"
+        );
+    }
+
+    #[test]
+    fn every_catalogued_runner_image_protects_executable_toolchain_roots() {
+        let catalogued_workbench =
+            include_str!("../../../Core/Dockers/runners/linux-x86_64/workbench/Dockerfile");
+        let bootstrap_workbench = include_str!("../../../docker/runner/Dockerfile");
+        let minimum = include_str!("../../../Core/Dockers/runners/linux-x86_64/minimum/Dockerfile");
+
+        assert_toolchain_roots_are_protected(catalogued_workbench, "catalogued Workbench");
+        assert_toolchain_roots_are_protected(bootstrap_workbench, "bootstrap Workbench");
+
+        // Minimum deliberately ships no Rust toolchain and therefore must not
+        // advertise toolchain directories as executable roots.
+        assert!(!minimum.contains("RUSTUP_HOME=/opt/rustup"));
+        assert!(!minimum.contains("CARGO_HOME=/opt/cargo"));
+        assert!(!minimum.contains("PATH=/opt/cargo/bin"));
+    }
+
+    #[test]
+    fn runner_entrypoint_uses_trusted_path_before_privileged_stat() {
+        let entrypoint = RUNNER_ENTRYPOINT;
+        let trusted_path = entrypoint
+            .find("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .expect("trusted bootstrap PATH must be set");
+        let first_stat = entrypoint
+            .find("stat -c")
+            .expect("control validation must inspect metadata");
+        let runner_path = entrypoint
+            .find(
+                "PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
+            .expect("toolchain PATH must be restored for the runner workload");
+        let supervisor = entrypoint
+            .find("exec /usr/local/bin/gitrun-gsr-agent --supervise-runner")
+            .expect("GSR supervisor must remain the final process");
+        assert!(trusted_path < first_stat);
+        assert!(first_stat < runner_path);
+        assert!(runner_path < supervisor);
     }
 
     #[test]

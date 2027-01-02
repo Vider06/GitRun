@@ -259,7 +259,7 @@ def server_build():
         service = pkgstage / "usr/libexec/gitrun/gitrun-service"
         service.parent.mkdir(parents=True)
         install(ROOT / "packaging/gitrun-service", service, 0o755)
-        for name in ("gitrun", "gitrun-gsr"):
+        for name in ("gitrun", "gitrun-gsr", "gitrun-control"):
             dest = pkgstage / "etc/init.d" / name
             install(ROOT / "packaging/openrc" / name, dest, 0o755)
         init_contents = [
@@ -269,7 +269,7 @@ def server_build():
                 "file_info": {"mode": 0o755},
             }
         ]
-        for name in ("gitrun", "gitrun-gsr"):
+        for name in ("gitrun", "gitrun-gsr", "gitrun-control"):
             init_contents.append(
                 {
                     "src": str(pkgstage / "etc/init.d" / name),
@@ -308,10 +308,15 @@ def server_build():
         + init_contents,
         "depends": [base_dep],
         "scripts": {"preremove": packaging_script("apk-pre-remove")},
-        "apk": {"scripts": {"postupgrade": packaging_script("apk-post-upgrade")}},
+        "apk": {
+            "scripts": {
+                "preupgrade": packaging_script("apk-pre-upgrade"),
+                "postupgrade": packaging_script("apk-post-upgrade"),
+            }
+        },
         "overrides": {
             "deb": {
-                "depends": ["libc6", "policykit-1"],
+                "depends": ["libc6", "pkexec"],
                 "conflicts": ["gitrun"],
                 "replaces": ["gitrun"],
                 "scripts": {
@@ -356,6 +361,7 @@ def server_build():
                 "usr/libexec/gitrun/gitrun-service",
                 "etc/init.d/gitrun",
                 "etc/init.d/gitrun-gsr",
+                "etc/init.d/gitrun-control",
             ):
                 if required not in listing:
                     raise RuntimeError(
@@ -363,6 +369,8 @@ def server_build():
                     )
             if not archive_has_entry(listing, ".pre-deinstall"):
                 raise RuntimeError("APK package missing pre-deinstall hook")
+            if not archive_has_entry(listing, ".pre-upgrade"):
+                raise RuntimeError("APK package missing pre-upgrade hook")
             if not archive_has_entry(listing, ".post-upgrade"):
                 raise RuntimeError("APK package missing post-upgrade hook")
             if any(re.search(r"(^|/)(etc|usr/lib)/systemd/", x) for x in listing):
@@ -375,7 +383,15 @@ def server_build():
     xbps_stage = TEMP / "xbps-stage"
     shutil.rmtree(xbps_stage, ignore_errors=True)
     shutil.copytree(stage, xbps_stage)
-    for d in ("usr/libexec/gitrun", "etc/sv/gitrun/log", "etc/sv/gitrun-gsr/log"):
+    for d in (
+        "usr/libexec/gitrun",
+        "etc/sv/gitrun",
+        "etc/sv/gitrun/log",
+        "etc/sv/gitrun-gsr",
+        "etc/sv/gitrun-gsr/log",
+        "etc/sv/gitrun-control",
+        "etc/sv/gitrun-control/log",
+    ):
         (xbps_stage / d).mkdir(parents=True, exist_ok=True)
     for source, dest in (
         ("packaging/gitrun-service", "usr/libexec/gitrun/gitrun-service"),
@@ -385,6 +401,8 @@ def server_build():
         ("packaging/runit/gitrun/log/run", "etc/sv/gitrun/log/run"),
         ("packaging/runit/gitrun-gsr/run", "etc/sv/gitrun-gsr/run"),
         ("packaging/runit/gitrun-gsr/log/run", "etc/sv/gitrun-gsr/log/run"),
+        ("packaging/runit/gitrun-control/run", "etc/sv/gitrun-control/run"),
+        ("packaging/runit/gitrun-control/log/run", "etc/sv/gitrun-control/log/run"),
     ):
         install(ROOT / source, xbps_stage / dest, 0o755)
     xroot = TEMP / "xbps"
@@ -505,6 +523,7 @@ def server_audit():
             ".PKGINFO" not in contents
             or "etc/init.d/gitrun" not in contents
             or "etc/init.d/gitrun-gsr" not in contents
+            or "etc/init.d/gitrun-control" not in contents
         ):
             raise RuntimeError("APK package missing metadata or OpenRC resources")
         info = run(["tar", "-xOzf", str(apk), ".PKGINFO"], capture=True).stdout
@@ -530,14 +549,8 @@ def migration_checkout():
     shutil.rmtree(dest, ignore_errors=True)
     run(
         [
-            "git",
-            "clone",
-            "--quiet",
-            "--depth",
-            "1",
-            "--branch",
-            "v1.8.23",
-            f"https://github.com/{os.environ['GITHUB_REPOSITORY']}.git",
+            sys.executable,
+            str(ROOT / "scripts/ci/checkout-legacy-source.py"),
             str(dest),
         ]
     )
@@ -717,7 +730,7 @@ def dashboard_gnu_packages():
         "maintainer": "Vider06",
         "description": "GitRun Tauri Dashboard, independently installable from the server",
         "license": "Apache-2.0",
-        "depends": ["libwebkit2gtk-4.1-0", "policykit-1"],
+        "depends": ["libwebkit2gtk-4.1-0", "pkexec"],
         "overrides": {
             "rpm": {"depends": ["(webkit2gtk4.1 or libwebkit2gtk-4_1-0)", "polkit"]},
             "archlinux": {"depends": ["webkit2gtk-4.1", "polkit"]},

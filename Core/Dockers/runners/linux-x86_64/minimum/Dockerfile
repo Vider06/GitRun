@@ -38,7 +38,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       ca-certificates curl git jq tar gzip sudo python3 unzip xz-utils \
+        ca-certificates curl git jq tar gzip sudo python3 unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --shell /bin/bash runner \
@@ -48,13 +48,17 @@ RUN useradd --create-home --shell /bin/bash runner \
 WORKDIR /home/runner/actions-runner
 
 RUN curl -fsSL --proto '=https' --tlsv1.2 \
-      -o runner.tar.gz \
-      "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz" \
+    -o runner.tar.gz \
+    "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz" \
     && echo "${RUNNER_SHA256}  runner.tar.gz" | sha256sum -c - \
     && tar xzf runner.tar.gz \
     && rm runner.tar.gz \
     && ./bin/installdependencies.sh \
-    && chown -R runner:runner /home/runner/actions-runner
+    && chown -R runner:runner /home/runner/actions-runner \
+    && install -d -o root -g root -m 0555 /opt/gitrun/runner-home-seed \
+    && cp -a /home/runner/actions-runner/. /opt/gitrun/runner-home-seed/ \
+    && chown -R root:root /opt/gitrun/runner-home-seed \
+    && chmod -R a-w /opt/gitrun/runner-home-seed
 
 COPY --from=gsr-builder /usr/src/gitrun/gitrun-gsr-agent /usr/local/bin/gitrun-gsr-agent
 COPY --from=gsr-builder /usr/src/gitrun/gitrun-api /usr/local/bin/gitrun-api
@@ -68,14 +72,14 @@ RUN chmod 0755 /entrypoint.sh \
     && bash -n /entrypoint.sh \
     && install -d -o root -g root -m 0755 /run/gitrun \
     && printf '%s\n' \
-       'GITRUN_GSR_COMMAND_POLICY_ENABLED=true' \
-       'GITRUN_GSR_COMMAND_BASELINE_BLACKLIST_ENABLED=true' \
-       'GITRUN_GSR_COMMAND_BLACKLIST_ENABLED=false' \
-       'GITRUN_GSR_COMMAND_BLACKLIST=' \
-       'GITRUN_GSR_COMMAND_WHITELIST_ENABLED=false' \
-       'GITRUN_GSR_COMMAND_WHITELIST=' \
-       'GITRUN_GSR_VIOLATION_ACTION=kill' \
-       > /run/gitrun/gsr-policy.env \
+        'GITRUN_GSR_COMMAND_POLICY_ENABLED=true' \
+        'GITRUN_GSR_COMMAND_BASELINE_BLACKLIST_ENABLED=true' \
+        'GITRUN_GSR_COMMAND_BLACKLIST_ENABLED=false' \
+        'GITRUN_GSR_COMMAND_BLACKLIST=' \
+        'GITRUN_GSR_COMMAND_WHITELIST_ENABLED=false' \
+        'GITRUN_GSR_COMMAND_WHITELIST=' \
+        'GITRUN_GSR_VIOLATION_ACTION=kill' \
+        >/run/gitrun/gsr-policy.env \
     && chown root:root /run/gitrun/gsr-policy.env \
     && chmod 0444 /run/gitrun/gsr-policy.env
 
@@ -99,7 +103,8 @@ RUN mv /bin/sh /bin/sh.gitrun-real \
     && /usr/bin/bash -c 'test "$(printf bash)" = bash'
 
 LABEL org.opencontainers.image.title="GitRun Minimum Actions runner" \
-      org.opencontainers.image.description="Minimal GitHub Actions runner with mandatory GitSecureRun enforcement" \
-      org.opencontainers.image.source="https://github.com/Vider06/GitRun"
+    org.opencontainers.image.description="Minimal GitHub Actions runner with mandatory GitSecureRun enforcement" \
+    org.opencontainers.image.source="https://github.com/Vider06/GitRun" \
+    org.gitrun.gsr-supervisor-protocol="1"
 
 ENTRYPOINT ["/bin/bash.gitrun-real", "/entrypoint.sh"]

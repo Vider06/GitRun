@@ -5,171 +5,34 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: repository-format-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   format:
-    name: Detect and format repository languages
+    name: Format, restore executable modes, and push
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Detect tracked languages and formats
-        id: detect
-        shell: bash
-        run: |
-          set -euo pipefail
-          python=false
-          rust=false
-          prettier=false
-          shell=false
-          toml=false
-          powershell=false
-
-          while IFS= read -r -d '' file; do
-            case "${file##*.}" in
-              py) python=true ;;
-              rs) rust=true ;;
-              js|jsx|mjs|cjs|ts|tsx|mts|cts|json|jsonc|yml|yaml|md|mdx|css|scss|less|html|htm|graphql|gql) prettier=true ;;
-              sh|bash) shell=true ;;
-              toml) toml=true ;;
-              ps1|psm1|psd1) powershell=true ;;
-            esac
-          done < <(git ls-files -z)
-
-          {
-            echo "python=$python"
-            echo "rust=$rust"
-            echo "prettier=$prettier"
-            echo "shell=$shell"
-            echo "toml=$toml"
-            echo "powershell=$powershell"
-          } >> "$GITHUB_OUTPUT"
-
-          echo "Detected formatter targets:"
-          echo "  Prettier: $prettier"
-          echo "  Python/Ruff: $python"
-          echo "  Rust/rustfmt: $rust"
-          echo "  Shell/shfmt: $shell"
-          echo "  TOML/Taplo: $toml"
-          echo "  PowerShell/PSScriptAnalyzer: $powershell"
-
-      - name: Verify Node.js for Prettier
-        if: steps.detect.outputs.prettier == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          node --version
-          npm --version
-
-      - name: Apply Prettier outside GitHub workflows
-        if: steps.detect.outputs.prettier == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git ls-files -z -- . ':(exclude).github/workflows/**' |
-            xargs -0 -r npm exec --yes --package=prettier@3.6.2 -- prettier --write --ignore-unknown
-
-      - name: Prepare Python formatter
-        if: steps.detect.outputs.python == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/format-venv"
-          "$RUNNER_TEMP/format-venv/bin/python" -m pip install --disable-pip-version-check ruff==0.17.3
-          "$RUNNER_TEMP/format-venv/bin/ruff" --version
-
-      - name: Apply Ruff format
-        if: steps.detect.outputs.python == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -d '' files < <(git ls-files -z '*.py')
-          if (("${#files[@]}" > 0)); then
-            "$RUNNER_TEMP/format-venv/bin/ruff" format "${files[@]}"
-          fi
-
-      - name: Install Rust formatter
-        if: steps.detect.outputs.rust == 'true'
+          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+      - name: Install pinned Rust formatter
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with:
           toolchain: 1.99.0
           components: rustfmt
-
-      - name: Apply rustfmt
-        if: steps.detect.outputs.rust == 'true'
-        shell: bash
-        run: cargo fmt --all
-
-      - name: Install Shell formatter
-        if: steps.detect.outputs.shell == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install --yes shfmt
-
-      - name: Apply shfmt
-        if: steps.detect.outputs.shell == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -d '' files < <(git ls-files -z '*.sh' '*.bash')
-          if (("${#files[@]}" > 0)); then
-            shfmt -w -i 2 "${files[@]}"
-          fi
-
-      - name: Install TOML formatter
-        if: steps.detect.outputs.toml == 'true'
-        shell: bash
-        run: cargo install taplo-cli --version 0.9.3 --locked
-
-      - name: Apply Taplo
-        if: steps.detect.outputs.toml == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -d '' files < <(git ls-files -z '*.toml')
-          if (("${#files[@]}" > 0)); then
-            taplo fmt "${files[@]}"
-          fi
-
-      - name: Apply PowerShell formatting
-        if: steps.detect.outputs.powershell == 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not (Get-Command pwsh -ErrorAction SilentlyContinue)) {
-            throw 'PowerShell is required to format tracked PowerShell files.'
-          }
-          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force -AllowClobber
-          $files = git ls-files '*.ps1' '*.psm1' '*.psd1'
-          foreach ($file in $files) {
-            $source = Get-Content -LiteralPath $file -Raw
-            $formatted = Invoke-Formatter -ScriptDefinition $source
-            if ($null -ne $formatted -and $formatted -cne $source) {
-              Set-Content -LiteralPath $file -Value $formatted -NoNewline
-            }
-          }
-
-      - name: Commit and push formatting changes
-        shell: bash
-        env:
-          PUSH_BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: |
-          set -euo pipefail
-          git add -u
-          if git diff --cached --quiet --exit-code; then
-            echo "No formatting changes detected; skipping commit and push."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "style: format repository sources"
-          git push origin "HEAD:$PUSH_BRANCH"
+      - name: Format tracked repository sources and publish changes
+        run: python3 scripts/ci/repository-formatter.py

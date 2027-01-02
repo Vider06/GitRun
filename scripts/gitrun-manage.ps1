@@ -13,18 +13,50 @@ $ErrorActionPreference = 'Stop'
 $MaximumLogBytes = 32 * 1024 * 1024
 
 function Read-ProtocolLine {
-    param([System.Net.Sockets.NetworkStream]$Stream)
+    param(
+        [System.Net.Sockets.NetworkStream]$Stream,
+        [int]$MaxBytes = 512,
+        [int]$DeadlineMilliseconds = 0
+    )
+    if ($MaxBytes -lt 1) { throw 'GitRun protocol line limit must be positive.' }
+    if ($DeadlineMilliseconds -lt 0) { throw 'GitRun protocol deadline cannot be negative.' }
+
     $bytes = New-Object 'System.Collections.Generic.List[byte]'
-    while ($true) {
-        $value = $Stream.ReadByte()
-        if ($value -lt 0) { return $null }
-        if ($value -eq 10) { break }
-        if ($value -ne 13) {
-            if ($bytes.Count -ge 512) { throw 'GitRun protocol line is too long.' }
-            [void]$bytes.Add([byte]$value)
-        }
+    $wireBytes = 0
+    $clock = $null
+    if ($DeadlineMilliseconds -gt 0) {
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
     }
-    return [System.Text.Encoding]::ASCII.GetString($bytes.ToArray())
+    try {
+        while ($true) {
+            if ($null -ne $clock) {
+                # Poll before each synchronous read: socket read timeouts can be
+                # rounded by the host OS, while this monotonic deadline cannot.
+                while (-not $Stream.DataAvailable) {
+                    $remaining = $DeadlineMilliseconds - [int][Math]::Ceiling($clock.Elapsed.TotalMilliseconds)
+                    if ($remaining -le 0) { throw 'GitRun protocol handshake deadline exceeded.' }
+                    Start-Sleep -Milliseconds ([Math]::Min(10, $remaining))
+                }
+                if (($DeadlineMilliseconds - [int][Math]::Ceiling($clock.Elapsed.TotalMilliseconds)) -le 0) {
+                    throw 'GitRun protocol handshake deadline exceeded.'
+                }
+            }
+
+            $value = $Stream.ReadByte()
+            if ($value -lt 0) { return $null }
+            # Account for every wire byte, including CR and the terminating LF.
+            $wireBytes++
+            if ($wireBytes -gt $MaxBytes) {
+                throw 'GitRun protocol line is too long.'
+            }
+            if ($value -eq 10) { break }
+            if ($value -ne 13) { [void]$bytes.Add([byte]$value) }
+        }
+        return [System.Text.Encoding]::ASCII.GetString($bytes.ToArray())
+    }
+    finally {
+        if ($null -ne $clock) { $clock.Stop() }
+    }
 }
 function Write-ProtocolLine {
     param([System.Net.Sockets.NetworkStream]$Stream, [string]$Line)
@@ -155,7 +187,7 @@ function Handle-LogExportClient {
     $stream.ReadTimeout = 5000
     $stream.WriteTimeout = 5000
     try {
-        $hello = Read-ProtocolLine -Stream $stream
+        $hello = Read-ProtocolLine -Stream $stream -MaxBytes 512 -DeadlineMilliseconds 5000
         if ($hello -cne ('GITRUN_LOGS_V1 ' + $ExpectedToken)) { Write-ProtocolLine $stream 'DENIED'; return }
         Write-ProtocolLine $stream 'READY'
         $header = Read-ProtocolLine -Stream $stream
@@ -229,7 +261,7 @@ $startInfo = New-Object System.Diagnostics.ProcessStartInfo
 $startInfo.FileName = $ssh.Source
 $startInfo.UseShellExecute = $false
 $startInfo.CreateNoWindow = $false
-$startInfo.Arguments = @('-o', 'ExitOnForwardFailure=no', '-R', $forward, '-tt', $Target, $remoteCommand) -join ' '
+$startInfo.Arguments = @('-o', 'ExitOnForwardFailure=yes', '-R', $forward, '-tt', $Target, $remoteCommand) -join ' '
 $sshProcess = $null
 try {
     $sshProcess = [System.Diagnostics.Process]::Start($startInfo)
@@ -242,13 +274,40 @@ try {
         $sshProcess.Refresh()
     }
     $sshProcess.WaitForExit()
-    if ($sshProcess.ExitCode -ne 0) { Write-Warning "SSH exited with code $($sshProcess.ExitCode). Confirm that remote port forwarding is allowed." }
+    if ($sshProcess.ExitCode -ne 0) {
+        throw "SSH management session failed with exit code $($sshProcess.ExitCode). Check reverse-forward establishment and remote command completion."
+    }
     return
 }
 finally {
     if ($null -ne $sshProcess) {
         try { if (-not $sshProcess.HasExited) { $sshProcess.Kill(); $sshProcess.WaitForExit() } } catch {}
         $sshProcess.Dispose()
+    }
+    # The remote EXIT trap handles normal sessions. This also removes the
+    # private token file when SSH aborts before executing the remote command
+    # (for example, because ExitOnForwardFailure rejected an occupied port).
+    $cleanupInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $cleanupInfo.FileName = $ssh.Source
+    $cleanupInfo.UseShellExecute = $false
+    $cleanupInfo.CreateNoWindow = $true
+    $cleanupInfo.Arguments = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-T', $Target, ('rm -f -- {0}' -f $tokenFilePath)) -join ' '
+    $cleanupProcess = $null
+    try {
+        $cleanupProcess = [System.Diagnostics.Process]::Start($cleanupInfo)
+        if (-not $cleanupProcess.WaitForExit(12000)) {
+            try { $cleanupProcess.Kill(); $cleanupProcess.WaitForExit() } catch {}
+            Write-Warning "Timed out removing the temporary remote log-export token file: $tokenFilePath"
+        }
+        elseif ($cleanupProcess.ExitCode -ne 0) {
+            Write-Warning "Could not remove the temporary remote log-export token file (SSH exit code $($cleanupProcess.ExitCode)): $tokenFilePath"
+        }
+    }
+    catch {
+        Write-Warning 'Could not confirm removal of the temporary remote log-export token file.'
+    }
+    finally {
+        if ($null -ne $cleanupProcess) { $cleanupProcess.Dispose() }
     }
     $listener.Stop()
 }

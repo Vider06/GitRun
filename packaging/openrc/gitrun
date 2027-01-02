@@ -11,9 +11,9 @@ output_log="/var/log/gitrun/scheduler.log"
 error_log="/var/log/gitrun/scheduler.log"
 
 start_pre() {
-    mkdir -p /var/log/gitrun
+  mkdir -p /var/log/gitrun
 }
 
 depend() {
-    need net docker
+  need net docker
 }

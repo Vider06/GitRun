@@ -47,7 +47,7 @@ fn select_update_config_path(
 ) -> Option<PathBuf> {
     if system_install {
         // Installed system updates must never write to an environment-selected
-        // path. systemd's canonical EnvironmentFile is /etc/gitrun/gitrun.env.
+        // path. system installation's canonical environment file is /etc/gitrun/gitrun.env.
         Some(PathBuf::from(TRUSTED_SYSTEM_CONFIG_FILE))
     } else {
         configured_path
@@ -833,6 +833,7 @@ fn update_command(
             destination: gitrun_binary.clone(),
             required: true,
         }];
+        let native_service_state = capture_native_service_state()?;
         let backup = apply_installed_update(
             &archive,
             &target,
@@ -851,7 +852,7 @@ fn update_command(
 
         // Stop the scheduler while holding the lifecycle lock, even when no
         // image refresh is needed, so a new reconcile cycle cannot race the
-        // executable replacement or subsequent systemd reconciliation.
+        // executable replacement or subsequent native service-manager reconciliation.
         println!("GitRun update: stopping scheduler before completing the system update");
         if let Err(error) = stop_scheduler_service_for_update() {
             let rollback_error = rollback_installed_update_with_config(
@@ -865,11 +866,11 @@ fn update_command(
             // Release the lock only after rolling back, before attempting to
             // bring the previous scheduler process back.
             drop(gtuu_lock.take());
-            let restart_error = restart_scheduler_service().err();
+            let service_restore_error = restore_native_service_state(&native_service_state).err();
             return Err(format!(
-                "unable to stop scheduler before completing the system update: {error}; rollback: {}; scheduler recovery: {}",
+                "unable to stop scheduler before completing the system update: {error}; rollback: {}; native service recovery: {}",
                 rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                restart_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
             ).into());
         }
 
@@ -907,19 +908,20 @@ fn update_command(
                     &backup_root,
                 )
                 .err();
-                let restart_error = restart_scheduler_service().err();
+                let service_restore_error =
+                    restore_native_service_state(&native_service_state).err();
                 return Err(format!(
-                    "runner image refresh / GTUU reconciliation failed: {error}; GitRun rollback: {}; scheduler recovery: {}",
+                    "runner image refresh / GTUU reconciliation failed: {error}; GitRun rollback: {}; native service recovery: {}",
                     rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                    restart_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+                    service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
                 ).into());
             }
         }
 
-        // Reconcile systemd only after the target-version GTUU process has
+        // Reconcile the active native service manager only after the target-version GTUU process has
         // completed. This restarts and verifies the scheduler after the runner
         // image has been validated and permanent containers have been handled.
-        println!("GitRun update: reconciling systemd units, control group and GitRun services");
+        println!("GitRun update: reconciling native service definitions, control group and GitRun services");
         if let Err(error) =
             gitrun_setup::ensure_control_manager_service_with_binary(desktop_uid, &gitrun_binary)
         {
@@ -931,11 +933,42 @@ fn update_command(
                 &backup_root,
             )
             .err();
-            let restart_error = restart_scheduler_service().err();
+            let definition_restore_error =
+                gitrun_setup::ensure_control_manager_service_with_binary(
+                    desktop_uid,
+                    &gitrun_binary,
+                )
+                .err();
+            let service_restore_error = restore_native_service_state(&native_service_state).err();
             return Err(format!(
-                "Control Manager installation failed: {error}; rollback: {}; scheduler recovery: {}",
+                "Control Manager installation failed: {error}; rollback: {}; native service definition recovery: {}; original service-state recovery: {}",
                 rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
-                restart_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+                definition_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
+                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
+            ).into());
+        }
+
+        if let Err(error) = restart_scheduler_service() {
+            let rollback_error = rollback_installed_update_with_config(
+                &backup,
+                &artifacts,
+                &version_file,
+                config_path.as_deref(),
+                &backup_root,
+            )
+            .err();
+            let definition_restore_error =
+                gitrun_setup::ensure_control_manager_service_with_binary(
+                    desktop_uid,
+                    &gitrun_binary,
+                )
+                .err();
+            let service_restore_error = restore_native_service_state(&native_service_state).err();
+            return Err(format!(
+                "updater-stopped scheduler could not be restarted: {error}; rollback: {}; service definition recovery: {}; original service-state recovery: {}",
+                rollback_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
+                definition_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string()),
+                service_restore_error.map_or_else(|| "not needed".to_owned(), |e| e.to_string())
             ).into());
         }
 
@@ -943,7 +976,7 @@ fn update_command(
         println!("GitRun update: scheduler and control services restarted and verified");
         if force {
             eprintln!(
-                "GitRun update: WARNING — --force requested; skipping only the post-update doctor gate. Manifest signature, artifact SHA-256, executable validation, systemd reconciliation, GTUU reconciliation and scheduler restart checks remain enforced."
+                "GitRun update: WARNING — --force requested; skipping only the post-update doctor gate. Manifest signature, artifact SHA-256, executable validation, native service-manager reconciliation, GTUU reconciliation and scheduler restart checks remain enforced."
             );
         } else if let Err(error) = verify_post_update_doctor(&gitrun_binary) {
             let rollback_result = rollback_installed_update_with_config(
@@ -953,21 +986,32 @@ fn update_command(
                 config_path.as_deref(),
                 &backup_root,
             );
-            let restore_result = restart_scheduler_service();
-            return match (rollback_result, restore_result) {
-                (Ok(()), Ok(())) => Err(format!(
-                    "post-update doctor failed; GitRun was rolled back and the previous service restarted: {error}"
-                ).into()),
-                (Err(rollback_error), Ok(())) => Err(format!(
-                    "post-update doctor failed: {error}; rollback also failed: {rollback_error}"
-                ).into()),
-                (Ok(()), Err(restore_error)) => Err(format!(
-                    "post-update doctor failed and the rolled-back service could not restart: {error}; restore restart failed: {restore_error}"
-                ).into()),
-                (Err(rollback_error), Err(restore_error)) => Err(format!(
-                    "post-update doctor failed: {error}; rollback failed: {rollback_error}; previous service restart failed: {restore_error}"
-                ).into()),
+            let service_definition_restore_result =
+                gitrun_setup::ensure_control_manager_service_with_binary(
+                    desktop_uid,
+                    &gitrun_binary,
+                );
+            let service_state_restore_result = restore_native_service_state(&native_service_state);
+            let mut recovery_errors = Vec::new();
+            if let Err(rollback_error) = rollback_result {
+                recovery_errors.push(format!("rollback failed: {rollback_error}"));
+            }
+            if let Err(restore_error) = service_definition_restore_result {
+                recovery_errors.push(format!(
+                    "native service definition restore failed: {restore_error}"
+                ));
+            }
+            if let Err(service_error) = service_state_restore_result {
+                recovery_errors.push(format!(
+                    "original native service state restore failed: {service_error}"
+                ));
+            }
+            let recovery = if recovery_errors.is_empty() {
+                "rollback and scheduler recovery succeeded".to_owned()
+            } else {
+                recovery_errors.join("; ")
             };
+            return Err(format!("post-update doctor failed: {error}; {recovery}").into());
         }
 
         presenter.transition(presenter::ValidationState::Success);
@@ -1122,11 +1166,198 @@ fn run_managed_service_action(
         .map_err(Into::into)
 }
 
+fn doctor_service_status_is_transitional(
+    manager: gitrun_platform::ServiceManager,
+    command_succeeded: bool,
+    stdout: &[u8],
+) -> Option<NativeServiceState> {
+    if manager.as_str() != "systemd" || !command_succeeded {
+        return None;
+    }
+    match String::from_utf8_lossy(stdout)
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "activating" => Some(NativeServiceState::Starting),
+        "reloading" => Some(NativeServiceState::Reloading),
+        "deactivating" => Some(NativeServiceState::Stopping),
+        _ => None,
+    }
+}
+
+fn doctor_service_status_is_inactive(
+    manager: gitrun_platform::ServiceManager,
+    command_succeeded: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> bool {
+    let output = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    )
+    .to_ascii_lowercase();
+    match manager.as_str() {
+        // systemctl show succeeds for a loaded but stopped unit. Require
+        // a successful query as well as an explicit terminal inactive state;
+        // never turn a failed systemctl invocation into a rollback snapshot.
+        "systemd" => command_succeeded && matches!(output.trim(), "inactive" | "failed"),
+        "OpenRC" => output.contains("status: stopped") || output.contains("status: crashed"),
+        "runit" => output
+            .lines()
+            .any(|line| line.trim_start().starts_with("down: ")),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NativeServiceState {
+    Active,
+    Inactive,
+    Starting,
+    Reloading,
+    Stopping,
+    Unsupervised,
+}
+
+fn capture_native_service_state(
+) -> Result<Vec<(gitrun_platform::ManagedService, NativeServiceState)>, Box<dyn std::error::Error>>
+{
+    let Some(manager) = gitrun_platform::detect_service_manager() else {
+        return Ok(Vec::new());
+    };
+    let mut snapshot = Vec::new();
+    for service in [
+        gitrun_platform::ManagedService::ControlManager,
+        gitrun_platform::ManagedService::Scheduler,
+        gitrun_platform::ManagedService::Gsr,
+    ] {
+        if !gitrun_platform::service_is_installed(manager, service) {
+            continue;
+        }
+        if !gitrun_platform::service_is_supervised(manager, service)
+            .map_err(std::io::Error::other)?
+        {
+            snapshot.push((service, NativeServiceState::Unsupervised));
+            continue;
+        }
+        let output = run_managed_service_action(service, gitrun_platform::ServiceAction::Status)?;
+        let active =
+            doctor_service_status_is_active(manager, output.status.success(), &output.stdout);
+        let transitional =
+            doctor_service_status_is_transitional(manager, output.status.success(), &output.stdout);
+        if !active
+            && !doctor_service_status_is_inactive(
+                manager,
+                output.status.success(),
+                &output.stdout,
+                &output.stderr,
+            )
+            && transitional.is_none()
+        {
+            return Err(std::io::Error::other(format!(
+                "cannot safely snapshot the original {:?} service state for rollback",
+                service
+            ))
+            .into());
+        }
+        snapshot.push((
+            service,
+            if active {
+                NativeServiceState::Active
+            } else if let Some(state) = transitional {
+                state
+            } else {
+                NativeServiceState::Inactive
+            },
+        ));
+    }
+    Ok(snapshot)
+}
+
+fn restore_native_service_state(
+    snapshot: &[(gitrun_platform::ManagedService, NativeServiceState)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let manager = gitrun_platform::detect_service_manager().ok_or_else(|| {
+        std::io::Error::other("native service manager disappeared during rollback")
+    })?;
+    let mut failures = Vec::new();
+    for (service, original_state) in snapshot {
+        let was_active = match original_state {
+            NativeServiceState::Active
+            | NativeServiceState::Starting
+            | NativeServiceState::Reloading => true,
+            NativeServiceState::Inactive | NativeServiceState::Stopping => false,
+            // Do not create a runit supervision link that was absent before
+            // the update. That absence is a real, user-controlled state.
+            NativeServiceState::Unsupervised => continue,
+        };
+        let action = if was_active {
+            gitrun_platform::ServiceAction::Restart
+        } else {
+            gitrun_platform::ServiceAction::Stop
+        };
+        // Attempt every service even if one command or status check fails.
+        let action_output = match run_managed_service_action(*service, action) {
+            Ok(output) => output,
+            Err(error) => {
+                failures.push(format!("{service:?}: action failed: {error}"));
+                continue;
+            }
+        };
+        if !action_output.status.success() {
+            failures.push(format!(
+                "{service:?}: rollback action exited unsuccessfully ({})",
+                action_output.status
+            ));
+            continue;
+        }
+        let status =
+            match run_managed_service_action(*service, gitrun_platform::ServiceAction::Status) {
+                Ok(status) => status,
+                Err(error) => {
+                    failures.push(format!("{service:?}: status query failed: {error}"));
+                    continue;
+                }
+            };
+        let active =
+            doctor_service_status_is_active(manager, status.status.success(), &status.stdout);
+        if active != was_active
+            || (!active
+                && !doctor_service_status_is_inactive(
+                    manager,
+                    status.status.success(),
+                    &status.stdout,
+                    &status.stderr,
+                ))
+        {
+            failures.push(format!(
+                "{service:?}: rollback did not restore expected active={was_active}"
+            ));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "one or more native services could not be restored: {}",
+            failures.join("; ")
+        ))
+        .into())
+    }
+}
+
 fn stop_scheduler_service_for_update() -> Result<(), Box<dyn std::error::Error>> {
     let Some(manager) = gitrun_platform::detect_service_manager() else {
         return Ok(());
     };
     if !gitrun_platform::service_is_installed(manager, gitrun_platform::ManagedService::Scheduler) {
+        return Ok(());
+    }
+    if !gitrun_platform::service_is_supervised(manager, gitrun_platform::ManagedService::Scheduler)
+        .map_err(std::io::Error::other)?
+    {
         return Ok(());
     }
     let output = run_managed_service_action(
@@ -1150,6 +1381,11 @@ fn restart_scheduler_service() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     if !gitrun_platform::service_is_installed(manager, gitrun_platform::ManagedService::Scheduler) {
+        return Ok(());
+    }
+    if !gitrun_platform::service_is_supervised(manager, gitrun_platform::ManagedService::Scheduler)
+        .map_err(std::io::Error::other)?
+    {
         return Ok(());
     }
     let output = run_managed_service_action(
@@ -1297,6 +1533,15 @@ fn install_root_command(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn parse_setup_request(
     raw: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, Box<dyn std::error::Error>> {
+    let allowed = [
+        "AUTH_MODE",
+        "GITHUB_TOKEN",
+        "GITRUN_GITHUB_APP_ID",
+        "GITRUN_GITHUB_APP_INSTALLATION_ID",
+        "GITRUN_GITHUB_APP_PRIVATE_KEY_PATH",
+        "GITRUN_REPOSITORIES",
+        "RUNNER_PROFILE",
+    ];
     let mut values = std::collections::BTreeMap::new();
     for line in raw.lines() {
         let line = line.trim();
@@ -1306,10 +1551,44 @@ fn parse_setup_request(
         let (key, value) = line
             .split_once('=')
             .ok_or_else(|| format!("invalid setup request line: {line}"))?;
-        if key.trim().is_empty() {
+        let key = key.trim();
+        if key.is_empty() {
             return Err("setup request contains an empty key".into());
         }
-        values.insert(key.trim().to_owned(), value.to_owned());
+        if !allowed.contains(&key) {
+            return Err(format!("setup request contains unknown field {key}").into());
+        }
+        if values.insert(key.to_owned(), value.to_owned()).is_some() {
+            return Err(format!("setup request contains duplicate field {key}").into());
+        }
+    }
+    let auth_mode = values
+        .get("AUTH_MODE")
+        .ok_or("setup request is missing AUTH_MODE")?;
+    let allowed_for_mode: &[&str] = match auth_mode.as_str() {
+        "pat" => &[
+            "AUTH_MODE",
+            "GITHUB_TOKEN",
+            "GITRUN_REPOSITORIES",
+            "RUNNER_PROFILE",
+        ],
+        "app" => &[
+            "AUTH_MODE",
+            "GITRUN_GITHUB_APP_ID",
+            "GITRUN_GITHUB_APP_INSTALLATION_ID",
+            "GITRUN_GITHUB_APP_PRIVATE_KEY_PATH",
+            "GITRUN_REPOSITORIES",
+            "RUNNER_PROFILE",
+        ],
+        _ => return Err("setup request has an unsupported AUTH_MODE".into()),
+    };
+    if let Some(key) = values
+        .keys()
+        .find(|key| !allowed_for_mode.contains(&key.as_str()))
+    {
+        return Err(
+            format!("setup request field {key} is not valid for this authentication mode").into(),
+        );
     }
     Ok(values)
 }
@@ -1865,18 +2144,87 @@ fn is_interactive_terminal_setup(command: &Command) -> bool {
     matches!(command, Command::Setup { terminal: true })
 }
 
+#[cfg(all(unix, not(any(kani, verus))))]
+fn mark_descriptor_close_on_exec(fd: std::os::fd::RawFd) -> Result<(), std::io::Error> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(any(kani, verus))))]
+fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
+    use std::os::fd::RawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(value) = std::env::var_os("GITRUN_MAINTENANCE_LOCK_FD") else {
+        return Ok(());
+    };
+    let fd = match value.to_string_lossy().parse::<RawFd>() {
+        Ok(fd) => fd,
+        Err(_) => {
+            std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+            return Ok(());
+        }
+    };
+    // Do not let an externally supplied environment variable change the
+    // close-on-exec flag on an unrelated descriptor. Only accept the exact
+    // root-owned maintenance lock opened by the Control Manager.
+    let lock_path = Path::new("/run/gitrun-control-maintenance.lock");
+    let Ok(path_metadata) = std::fs::symlink_metadata(lock_path) else {
+        std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+        return Ok(());
+    };
+    let mut fd_metadata = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    if unsafe { libc::fstat(fd, fd_metadata.as_mut_ptr()) } != 0 {
+        std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+        return Ok(());
+    }
+    let fd_metadata = unsafe { fd_metadata.assume_init() };
+    if path_metadata.file_type().is_symlink()
+        || !path_metadata.is_file()
+        || path_metadata.uid() != 0
+        || fd_metadata.st_uid != 0
+        || fd_metadata.st_mode & libc::S_IFMT != libc::S_IFREG
+        || fd_metadata.st_nlink != 1
+        || fd_metadata.st_dev != path_metadata.dev()
+        || fd_metadata.st_ino != path_metadata.ino()
+    {
+        std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+        return Ok(());
+    }
+    mark_descriptor_close_on_exec(fd)?;
+    std::env::remove_var("GITRUN_MAINTENANCE_LOCK_FD");
+    Ok(())
+}
+
+#[cfg(all(not(unix), not(any(kani, verus))))]
+fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
+    Ok(())
+}
+
+#[cfg(any(kani, verus))]
+fn restore_maintenance_lock_close_on_exec() -> Result<(), std::io::Error> {
+    Ok(())
+}
+
 fn main() {
-    // This guard runs before internal subcommand dispatch so Android cannot
-    // enter watchdog, privileged-control or normal CLI code paths.
+    // Reject unsupported Android runtimes before any CLI initialization or
+    // internal subcommand dispatch.
     if let Err(reason) = gitrun_platform::ensure_supported_runtime() {
         std::eprintln!("GitRun: {reason}");
+        std::process::exit(2);
+    }
+    if let Err(error) = restore_maintenance_lock_close_on_exec() {
+        std::eprintln!("GitRun: unable to secure inherited maintenance lock descriptor: {error}");
         std::process::exit(2);
     }
 
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("gsr-watchdog")) {
         std::process::exit(run_gsr_watchdog());
     }
-    // The persistent Control Manager is a systemd-only internal entry point. It
+    // The persistent Control Manager is a shared Linux service-manager entry point. It
     // bypasses the interactive presenter and refuses to run without root.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("control-manager")) {
         std::process::exit(gitrun_management::run_control_manager());
@@ -3101,14 +3449,20 @@ fn refresh_json_setup_assets(
     system_install: bool,
 ) -> Result<(usize, usize), String> {
     let mut roots = vec![PathBuf::from(config.state_dir.as_str())];
-    if Path::new("config").is_dir() {
+    if system_install {
+        // Never scan the caller's current-directory config tree from a
+        // privileged setup process. Only administrator-owned system roots
+        // are eligible for privileged backup publication.
+        roots.push(PathBuf::from("/etc/gitrun"));
+    } else if Path::new("config").is_dir() {
         roots.push(PathBuf::from("config"));
     }
-    if system_install {
-        roots.push(PathBuf::from("/etc/gitrun"));
+    let backups = if system_install {
+        gitrun_updater::refresh_json_backups_protected(&roots)
+    } else {
+        gitrun_updater::refresh_json_backups(&roots)
     }
-    let backups = gitrun_updater::refresh_json_backups(&roots)
-        .map_err(|error| format!("create missing JSON.Back snapshots: {error}"))?;
+    .map_err(|error| format!("create missing JSON.Back snapshots: {error}"))?;
 
     let can_write_system_library = !system_install || running_as_root();
     let library_root = if system_install {
@@ -3205,10 +3559,62 @@ fn doctor_command_status(program: &str, args: &[&str]) -> Result<String, String>
     }
 }
 
+fn doctor_control_group_gid() -> Result<u32, String> {
+    let groups = std::fs::read_to_string("/etc/group")
+        .map_err(|error| format!("cannot read /etc/group: {error}"))?;
+    groups
+        .lines()
+        .filter_map(|line| {
+            let fields = line.split(':').collect::<Vec<_>>();
+            (fields.len() >= 3 && fields[0] == "gitrun-control")
+                .then(|| fields[2].parse::<u32>().ok())
+                .flatten()
+        })
+        .next()
+        .ok_or_else(|| {
+            "gitrun-control group is missing or has an invalid GID; run gitrun fix-update as root"
+                .into()
+        })
+}
+
+fn doctor_control_runtime_check(expected_gid: u32) -> Result<String, String> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+
+    let directory = Path::new("/run/gitrun-control");
+    let directory_meta = std::fs::symlink_metadata(directory)
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    if directory_meta.file_type().is_symlink()
+        || !directory_meta.is_dir()
+        || directory_meta.uid() != 0
+        || directory_meta.gid() != expected_gid
+        || directory_meta.permissions().mode() & 0o7777 != 0o2750
+    {
+        return Err(
+            "runtime directory must be a root-owned gitrun-control directory with mode 2750".into(),
+        );
+    }
+
+    let socket = Path::new("/run/gitrun-control/manager.sock");
+    let socket_meta = std::fs::symlink_metadata(socket)
+        .map_err(|error| format!("{}: {error}", socket.display()))?;
+    if !socket_meta.file_type().is_socket()
+        || socket_meta.uid() != 0
+        || socket_meta.gid() != expected_gid
+        || socket_meta.permissions().mode() & 0o777 != 0o660
+    {
+        return Err(
+            "Control Manager socket must be a root-owned gitrun-control socket with mode 0660"
+                .into(),
+        );
+    }
+    Ok("runtime directory and Unix socket ownership/modes are correct".into())
+}
+
 fn doctor_service_check(service: &str) -> Result<String, String> {
     let managed = match service {
         "gitrun.service" => gitrun_platform::ManagedService::Scheduler,
         "gitrun-gsr.service" => gitrun_platform::ManagedService::Gsr,
+        "gitrun-control.service" => gitrun_platform::ManagedService::ControlManager,
         _ => return Err(format!("unsupported GitRun service name: {service}")),
     };
     let manager = gitrun_platform::detect_service_manager()
@@ -3221,7 +3627,7 @@ fn doctor_service_check(service: &str) -> Result<String, String> {
     }
     let output = run_managed_service_action(managed, gitrun_platform::ServiceAction::Status)
         .map_err(|error| error.to_string())?;
-    if output.status.success() {
+    if doctor_service_status_is_active(manager, output.status.success(), &output.stdout) {
         Ok("active".into())
     } else {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -3231,6 +3637,25 @@ fn doctor_service_check(service: &str) -> Result<String, String> {
             detail
         })
     }
+}
+
+fn doctor_service_status_is_active(
+    manager: gitrun_platform::ServiceManager,
+    command_succeeded: bool,
+    stdout: &[u8],
+) -> bool {
+    command_succeeded
+        && match manager {
+            gitrun_platform::ServiceManager::Systemd => {
+                String::from_utf8_lossy(stdout).trim() == "active"
+            }
+            gitrun_platform::ServiceManager::OpenRc => String::from_utf8_lossy(stdout)
+                .to_ascii_lowercase()
+                .contains("status: started"),
+            gitrun_platform::ServiceManager::Runit => String::from_utf8_lossy(stdout)
+                .lines()
+                .any(|line| line.starts_with("run: ")),
+        }
 }
 
 fn doctor_expected_protected_json_permissions() -> bool {
@@ -3530,9 +3955,6 @@ fn run_platform() -> i32 {
 }
 
 fn run_doctor() -> i32 {
-    #[cfg(unix)]
-    use std::os::unix::fs::FileTypeExt;
-
     println!("GitRun doctor: checking installation, configuration and runtime health");
     let mut failures = 0usize;
     let mut warnings = 0usize;
@@ -3727,118 +4149,93 @@ fn run_doctor() -> i32 {
                 &mut warnings,
             ),
         }
-        doctor_check(
-            "Control Manager group",
-            doctor_command_status("/usr/bin/getent", &["group", "gitrun-control"])
-                .map(|_| "gitrun-control exists".into())
-                .map_err(|_| "missing gitrun-control group; run gitrun fix-update as root".into()),
-            &mut failures,
-            &mut warnings,
-        );
-        let control_unit = [
-            "/etc/systemd/system/gitrun-control.service",
-            "/usr/lib/systemd/system/gitrun-control.service",
-            "/lib/systemd/system/gitrun-control.service",
-        ]
-        .iter()
-        .find(|path| Path::new(path).is_file());
-        let systemd_dir = doctor_file_check("/etc/systemd/system", true)
-            .map(|_| "/etc/systemd/system is present and root-owned".to_owned());
-        doctor_check(
-            "Systemd unit directory",
-            systemd_dir,
-            &mut failures,
-            &mut warnings,
-        );
-        doctor_check(
-            "Control Manager systemd unit",
-            control_unit
-                .map(|path| Ok((*path).to_owned()))
-                .unwrap_or_else(|| {
-                    Err("missing gitrun-control.service; run gitrun fix-update as root".into())
-                }),
-            &mut failures,
-            &mut warnings,
-        );
-        doctor_check(
-            "Control Manager service",
-            doctor_service_check("gitrun-control.service"),
-            &mut failures,
-            &mut warnings,
-        );
-        doctor_check(
-            "GSR service",
-            doctor_service_check("gitrun-gsr.service"),
-            &mut failures,
-            &mut warnings,
-        );
-        let socket_path = Path::new("/run/gitrun-control/manager.sock");
-        match std::fs::symlink_metadata(socket_path) {
-            Ok(metadata) if metadata.file_type().is_socket() => doctor_check(
-                "Control Manager socket",
-                Ok(socket_path.display().to_string()),
-                &mut failures,
-                &mut warnings,
-            ),
-            Ok(_) => doctor_check(
-                "Control Manager socket",
-                Err(format!(
-                    "{} exists but is not a socket",
-                    socket_path.display()
-                )),
-                &mut failures,
-                &mut warnings,
-            ),
-            Err(error) => doctor_check(
-                "Control Manager socket",
-                Err(format!("{}: {error}", socket_path.display())),
+
+        let control_gid = match doctor_control_group_gid() {
+            Ok(gid) => {
+                doctor_check(
+                    "Control Manager group",
+                    Ok("gitrun-control exists".into()),
+                    &mut failures,
+                    &mut warnings,
+                );
+                Some(gid)
+            }
+            Err(error) => {
+                doctor_check(
+                    "Control Manager group",
+                    Err(error),
+                    &mut failures,
+                    &mut warnings,
+                );
+                None
+            }
+        };
+
+        match gitrun_platform::detect_service_manager() {
+            Some(manager) => {
+                doctor_check(
+                    "Native service manager",
+                    Ok(format!("{} is active", manager.as_str())),
+                    &mut failures,
+                    &mut warnings,
+                );
+
+                for (label, service) in [
+                    (
+                        "Control Manager",
+                        gitrun_platform::ManagedService::ControlManager,
+                    ),
+                    ("Scheduler", gitrun_platform::ManagedService::Scheduler),
+                    ("GSR", gitrun_platform::ManagedService::Gsr),
+                ] {
+                    let installed = gitrun_platform::service_is_installed(manager, service);
+                    doctor_check(
+                        &format!("{label} service definition"),
+                        if installed {
+                            Ok(format!("installed for {}", manager.as_str()))
+                        } else {
+                            Err(format!(
+                                "{label} service definition is missing for {}",
+                                manager.as_str()
+                            ))
+                        },
+                        &mut failures,
+                        &mut warnings,
+                    );
+                    if installed {
+                        let service_name = match service {
+                            gitrun_platform::ManagedService::ControlManager => {
+                                "gitrun-control.service"
+                            }
+                            gitrun_platform::ManagedService::Scheduler => "gitrun.service",
+                            gitrun_platform::ManagedService::Gsr => "gitrun-gsr.service",
+                        };
+                        doctor_check(
+                            &format!("{label} service"),
+                            doctor_service_check(service_name),
+                            &mut failures,
+                            &mut warnings,
+                        );
+                    }
+                }
+            }
+            None => doctor_check(
+                "Native service manager",
+                Err("no supported active service manager was detected".into()),
                 &mut failures,
                 &mut warnings,
             ),
         }
-        let scheduler_unit = [
-            "/etc/systemd/system/gitrun.service",
-            "/usr/lib/systemd/system/gitrun.service",
-            "/lib/systemd/system/gitrun.service",
-        ]
-        .iter()
-        .find(|path| Path::new(path).is_file());
-        let gsr_unit = [
-            "/etc/systemd/system/gitrun-gsr.service",
-            "/usr/lib/systemd/system/gitrun-gsr.service",
-            "/lib/systemd/system/gitrun-gsr.service",
-        ]
-        .iter()
-        .find(|path| Path::new(path).is_file());
-        doctor_check(
-            "GSR systemd unit",
-            gsr_unit
-                .map(|path| Ok((*path).to_owned()))
-                .unwrap_or_else(|| {
-                    Err("gitrun-gsr.service unit is missing; run sudo gitrun fix-update".into())
-                }),
-            &mut failures,
-            &mut warnings,
-        );
-        doctor_check(
-            "Scheduler systemd unit",
-            scheduler_unit
-                .map(|path| Ok((*path).to_owned()))
-                .unwrap_or_else(|| Err("gitrun.service unit is missing".into())),
-            &mut failures,
-            &mut warnings,
-        );
-        if scheduler_unit.is_some() {
+
+        if let Some(gid) = control_gid {
             doctor_check(
-                "Scheduler service",
-                doctor_service_check("gitrun.service"),
+                "Control Manager runtime and IPC",
+                doctor_control_runtime_check(gid),
                 &mut failures,
                 &mut warnings,
             );
-        } else {
-            warnings += 1;
-            println!("[WARN] Scheduler service: no systemd unit found; this may be a CLI-only installation");
         }
+
         match gitrun_setup::installation_state() {
             gitrun_setup::InstallationState::Complete => doctor_check(
                 "Setup state",
@@ -4103,7 +4500,7 @@ fn run_fix_update(presenter: &mut presenter::CatPresenter) -> i32 {
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|uid| *uid != 0);
 
-    println!("GitRun fix-update: reconciling systemd units, control group and GitRun services");
+    println!("GitRun fix-update: reconciling native service definitions, control group and GitRun services");
     if let Err(error) =
         gitrun_setup::ensure_control_manager_service_with_binary(desktop_uid, &installed_binary)
     {
@@ -4135,7 +4532,9 @@ fn run_fix_update(presenter: &mut presenter::CatPresenter) -> i32 {
             eprintln!("GitRun fix-update: final doctor verification failed: {error}");
             1
         } else {
-            println!("GitRun fix-update: PASS (systemd integration and doctor verified)");
+            println!(
+                "GitRun fix-update: PASS (native service-manager integration and doctor verified)"
+            );
             0
         };
     };
@@ -4172,7 +4571,7 @@ fn run_fix_update(presenter: &mut presenter::CatPresenter) -> i32 {
         eprintln!("GitRun fix-update: final doctor verification failed: {error}");
         return 1;
     }
-    println!("GitRun fix-update: PASS (systemd integration and doctor verified)");
+    println!("GitRun fix-update: PASS (native service-manager integration and doctor verified)");
     0
 }
 
@@ -4844,8 +5243,8 @@ fn reinstall_latest_root_command() -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
 
-        // systemd units use /usr/local/bin/gitrun, while the Server .deb owns
-        // /usr/bin/gitrun. Atomically refresh the service entrypoint as well.
+        // Native service definitions and wrappers use the canonical CLI path, while
+        // the Server .deb owns /usr/bin/gitrun. Refresh the service entrypoint.
         install_debian_cli_as_service_binary()?;
 
         if Path::new("/etc/gitrun/gitrun.env").is_file() {
@@ -5485,6 +5884,34 @@ fn record_updater_operation_root_command(
     Err("protected updater history is Linux-only".into())
 }
 
+#[cfg(target_os = "linux")]
+fn lock_system_config_updates(parent: &Path) -> Result<std::fs::File, Box<dyn std::error::Error>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let path = parent.join(".gitrun.env.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.uid() != 0
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err("system config update lock is not a private root-owned regular file".into());
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(file)
+}
+
 fn save_config_root_command(input_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !running_as_root() {
         return Err("saving system settings requires administrator privileges".into());
@@ -5499,18 +5926,26 @@ fn save_config_root_command(input_path: &str) -> Result<(), Box<dyn std::error::
     let config: Config = serde_json::from_slice(&bytes)?;
     config.validate()?;
     let system_config = Path::new(TRUSTED_SYSTEM_CONFIG_FILE);
-    let config_metadata = std::fs::symlink_metadata(system_config)?;
     let config_parent = system_config
         .parent()
         .ok_or("system config has no parent directory")?;
     let parent_metadata = std::fs::symlink_metadata(config_parent)?;
-    if config_metadata.file_type().is_symlink()
-        || !config_metadata.is_file()
-        || config_metadata.uid() != 0
-        || config_metadata.permissions().mode() & 0o022 != 0
-        || !parent_metadata.is_dir()
+    if !parent_metadata.is_dir()
+        || parent_metadata.file_type().is_symlink()
         || parent_metadata.uid() != 0
         || parent_metadata.permissions().mode() & 0o022 != 0
+    {
+        return Err("trusted system GitRun config parent is missing or unsafe".into());
+    }
+    // Serialize the entire read/validate/replace/secure sequence so two
+    // administrator-authorized saves cannot overwrite each other's updates.
+    let _config_lock = lock_system_config_updates(config_parent)?;
+    let config_metadata = std::fs::symlink_metadata(system_config)?;
+    if config_metadata.file_type().is_symlink()
+        || !config_metadata.is_file()
+        || config_metadata.nlink() != 1
+        || config_metadata.uid() != 0
+        || config_metadata.permissions().mode() & 0o022 != 0
     {
         return Err("trusted system GitRun config path is missing or unsafe".into());
     }
@@ -5788,7 +6223,7 @@ fn save_kitty_settings_root_command(input_path: &str) -> Result<(), Box<dyn std:
 
         // This performs the existing root:desktop-primary-group chown + 0640
         // update and validates the postconditions before the active file moves.
-        gitrun_setup::secure_system_settings_file(&staged, Some(requester_uid))?;
+        gitrun_setup::secure_staged_system_settings_file(&staged, Some(requester_uid))?;
         promote_staged_kitty_settings(&staged, &destination, 0)?;
         Ok(())
     })();
@@ -6009,6 +6444,71 @@ mod privileged_payload_tests {
         let uid = std::fs::metadata(&path).unwrap().uid();
         assert!(read_privileged_user_payload(&path, uid, "test").is_err());
         std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod native_service_transitional_state_tests {
+    use super::{doctor_service_status_is_transitional, NativeServiceState};
+    use gitrun_platform::ServiceManager;
+
+    #[test]
+    fn systemd_transitional_states_are_preserved_for_rollback() {
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"activating\n"),
+            Some(NativeServiceState::Starting)
+        );
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"reloading\n"),
+            Some(NativeServiceState::Reloading)
+        );
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::Systemd, true, b"deactivating\n"),
+            Some(NativeServiceState::Stopping)
+        );
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::Systemd, false, b"activating\n"),
+            None
+        );
+        assert_eq!(
+            doctor_service_status_is_transitional(ServiceManager::OpenRc, true, b"activating\n"),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod privileged_setup_request_parser_tests {
+    use super::parse_setup_request;
+
+    #[test]
+    fn setup_request_parser_rejects_duplicate_fields_instead_of_overwriting() {
+        let request = "AUTH_MODE=app\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/selected.pem\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/etc/shadow\nGITRUN_REPOSITORIES=owner/repo\n";
+        let error = parse_setup_request(request).expect_err("duplicate fields must be rejected");
+        assert!(error
+            .to_string()
+            .contains("duplicate field GITRUN_GITHUB_APP_PRIVATE_KEY_PATH"));
+    }
+
+    #[test]
+    fn setup_request_parser_rejects_unknown_fields() {
+        let request = "AUTH_MODE=app\nGITRUN_GITHUB_APP_ID=1\nGITRUN_GITHUB_APP_INSTALLATION_ID=2\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/key.pem\nGITRUN_REPOSITORIES=owner/repo\nINJECTED=1\n";
+        let error = parse_setup_request(request).expect_err("unknown fields must be rejected");
+        assert!(error.to_string().contains("unknown field INJECTED"));
+    }
+
+    #[test]
+    fn setup_request_parser_rejects_pat_fields_in_app_mode() {
+        let request = "AUTH_MODE=app\nGITHUB_TOKEN=secret\nGITRUN_GITHUB_APP_ID=1\nGITRUN_GITHUB_APP_INSTALLATION_ID=2\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/key.pem\nGITRUN_REPOSITORIES=owner/repo\n";
+        assert!(parse_setup_request(request).is_err());
+    }
+
+    #[test]
+    fn setup_request_parser_accepts_valid_app_and_pat_requests() {
+        let app = "AUTH_MODE=app\nGITRUN_GITHUB_APP_ID=1\nGITRUN_GITHUB_APP_INSTALLATION_ID=2\nGITRUN_GITHUB_APP_PRIVATE_KEY_PATH=/tmp/key.pem\nGITRUN_REPOSITORIES=owner/repo\nRUNNER_PROFILE=minimum\n";
+        let pat = "AUTH_MODE=pat\nGITHUB_TOKEN=token-value\nGITRUN_REPOSITORIES=owner/repo\n";
+        assert!(parse_setup_request(app).is_ok());
+        assert!(parse_setup_request(pat).is_ok());
     }
 }
 
@@ -6640,5 +7140,170 @@ mod debian_reinstall_artifact_tests {
             "GitRun-Server-v1.9.0-aarch64-unknown-linux-gnu-server.tar.gz",
         )]);
         assert!(select_reinstall_debian_artifact(&release).is_err());
+    }
+}
+
+#[cfg(all(test, unix, not(any(kani, verus))))]
+mod maintenance_lock_fd_tests {
+    use super::mark_descriptor_close_on_exec;
+    use std::os::fd::RawFd;
+
+    #[test]
+    fn detached_maintenance_lock_descriptor_is_close_on_exec() {
+        let mut descriptors: [RawFd; 2] = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(descriptors.as_mut_ptr()) }, 0);
+        let fd = descriptors[0];
+        let initial_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(initial_flags >= 0);
+        assert_eq!(initial_flags & libc::FD_CLOEXEC, 0);
+
+        mark_descriptor_close_on_exec(fd).unwrap();
+        let secured_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(secured_flags >= 0);
+        assert_ne!(secured_flags & libc::FD_CLOEXEC, 0);
+
+        unsafe {
+            libc::close(descriptors[0]);
+            libc::close(descriptors[1]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod doctor_service_status_tests {
+    use super::{doctor_service_status_is_active, doctor_service_status_is_inactive};
+    use gitrun_platform::ServiceManager;
+
+    #[test]
+    fn runit_doctor_requires_the_running_status_prefix() {
+        assert!(doctor_service_status_is_active(
+            ServiceManager::Runit,
+            true,
+            b"run: /etc/sv/gitrun-gsr: (pid 123) 10s\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::Runit,
+            true,
+            b"down: /etc/sv/gitrun-gsr: 10s, normally up\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::Runit,
+            false,
+            b"run: /etc/sv/gitrun-gsr: (pid 123) 10s\n",
+        ));
+    }
+
+    #[test]
+    fn systemd_and_openrc_require_explicit_active_status_output() {
+        assert!(doctor_service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"active\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::Systemd,
+            true,
+            b"inactive\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::Systemd,
+            false,
+            b"active\n",
+        ));
+        assert!(doctor_service_status_is_active(
+            ServiceManager::OpenRc,
+            true,
+            b" * status: started\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::OpenRc,
+            true,
+            b" * status: stopped\n",
+        ));
+        assert!(!doctor_service_status_is_active(
+            ServiceManager::OpenRc,
+            false,
+            b" * status: started\n",
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_snapshot_recognizes_a_real_loaded_stopped_unit() {
+        use std::fs;
+        use std::process::Command;
+
+        // This is an integration check, not a mock: create a transiently
+        // installed unit definition and ask the host systemd manager for its
+        // actual ActiveState while the unit has never been started.
+        let systemd_dir = std::path::Path::new("/run/systemd/system");
+        if !systemd_dir.is_dir()
+            || !Command::new("systemctl")
+                .arg("show")
+                .arg("--property=Version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let unit = format!("gitrun-snapshot-stopped-{}.service", std::process::id());
+        let unit_path = systemd_dir.join(&unit);
+        let definition = "[Unit]\nDescription=GitRun stopped snapshot test\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n";
+        if fs::write(&unit_path, definition).is_err() {
+            return;
+        }
+        let reload = Command::new("systemctl").arg("daemon-reload").output();
+        if !reload.is_ok_and(|output| output.status.success()) {
+            let _ = fs::remove_file(&unit_path);
+            return;
+        }
+        let query = Command::new("systemctl")
+            .args(["show", "--property=ActiveState", "--value", &unit])
+            .output()
+            .expect("systemctl is available after daemon-reload");
+        let load_state = Command::new("systemctl")
+            .args(["show", "--property=LoadState", "--value", &unit])
+            .output()
+            .expect("systemctl is available after daemon-reload");
+        assert!(load_state.status.success());
+        assert_eq!(String::from_utf8_lossy(&load_state.stdout).trim(), "loaded");
+        assert!(query.status.success());
+        assert_eq!(String::from_utf8_lossy(&query.stdout).trim(), "inactive");
+        assert!(doctor_service_status_is_inactive(
+            ServiceManager::Systemd,
+            query.status.success(),
+            &query.stdout,
+            &query.stderr,
+        ));
+        let _ = fs::remove_file(&unit_path);
+        let _ = Command::new("systemctl").arg("daemon-reload").output();
+    }
+
+    #[test]
+    fn rollback_snapshot_recognizes_stopped_services_for_each_manager() {
+        assert!(doctor_service_status_is_inactive(
+            ServiceManager::Systemd,
+            true,
+            b"inactive\n",
+            b"",
+        ));
+        assert!(!doctor_service_status_is_inactive(
+            ServiceManager::Systemd,
+            false,
+            b"inactive\n",
+            b"systemctl: connection failed",
+        ));
+        assert!(doctor_service_status_is_inactive(
+            ServiceManager::OpenRc,
+            false,
+            b" * status: stopped\n",
+            b"",
+        ));
+        assert!(doctor_service_status_is_inactive(
+            ServiceManager::Runit,
+            false,
+            b"down: /var/service/gitrun-control: 0s\n",
+            b"",
+        ));
     }
 }

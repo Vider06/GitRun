@@ -1193,12 +1193,11 @@ dependencies = [
 
 [[package]]
 name = "field-offset"
-version = "0.3.6"
+version = "0.3.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38e2275cc4e4fc009b0669731a1e5ab7ebf11f469eaede2bab9309a5b4d6057f"
+checksum = "ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c"
 dependencies = [
  "memoffset",
- "rustc_version",
 ]
 
 [[package]]
@@ -1688,6 +1687,7 @@ dependencies = [
 name = "gitrun-scheduler"
 version = "0.11.17"
 dependencies = [
+ "aho-corasick",
  "base64 0.23.1",
  "gitrun-core",
  "gitrun-exe",
@@ -6154,28 +6154,3 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
-
-[[patch.unused]]
-name = "gio-sys"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"
-
-[[patch.unused]]
-name = "glib"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"
-
-[[patch.unused]]
-name = "glib-macros"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"
-
-[[patch.unused]]
-name = "glib-sys"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"
-
-[[patch.unused]]
-name = "gobject-sys"
-version = "0.18.5"
-source = "git+https://github.com/jcfs/gtk-rs-core?rev=ea720152f28e293ef4362ee844ee5cc499f32d2a#ea720152f28e293ef4362ee844ee5cc499f32d2a"

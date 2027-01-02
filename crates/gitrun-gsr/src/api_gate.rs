@@ -11,7 +11,7 @@ use vstd::prelude::{verus_spec, verus_verify};
 #[cfg(not(any(kani, verus)))]
 use gitrun_core::{
     api_policy::{parse_boolean_argument, validate_arguments, GitRunApi, GitRunOperation},
-    command_policy::{validate_simple_shell_command, CommandPolicy, Decision},
+    command_policy::{parse_simple_command, CommandPolicy, Decision},
     settings::EffectiveRepositorySettings,
     GitRunSettings,
 };
@@ -461,6 +461,47 @@ fn authorize_dock(
                 });
             }
 
+            if operation == GitRunOperation::Execute {
+                let policy = command_policy.ok_or_else(|| ApiGateError::CommandDenied {
+                    reason: "host command policy is unavailable".into(),
+                })?;
+                if !policy.user_whitelist.enabled {
+                    return Err(ApiGateError::CommandDenied {
+                        reason:
+                            "GitDockRun Execute requires the host-only Execute command whitelist to be enabled"
+                                .into(),
+                    });
+                }
+                let command = arguments
+                    .get("command")
+                    .map(String::as_str)
+                    .ok_or_else(|| ApiGateError::InvalidArguments {
+                        api: GitRunApi::GitDockRun,
+                        operation,
+                        detail: "missing command".into(),
+                    })?;
+                let argv = parse_simple_command(command).map_err(|detail| {
+                    ApiGateError::InvalidArguments {
+                        api: GitRunApi::GitDockRun,
+                        operation,
+                        detail: detail.into(),
+                    }
+                })?;
+                let (executable, command_arguments) =
+                    argv.split_first()
+                        .ok_or_else(|| ApiGateError::InvalidArguments {
+                            api: GitRunApi::GitDockRun,
+                            operation,
+                            detail: "command must not be empty".into(),
+                        })?;
+                match policy.evaluate_invocation(executable, command_arguments) {
+                    Decision::Allowed => {}
+                    Decision::Denied { reason } => {
+                        return Err(ApiGateError::CommandDenied { reason });
+                    }
+                }
+            }
+
             if operation == GitRunOperation::Melt {
                 let target = arguments
                     .get("target")
@@ -470,36 +511,6 @@ fn authorize_dock(
                     return Err(ApiGateError::PolicyDenied {
                         reason: format!("melt target {target} is not allowed for {container}"),
                     });
-                }
-            }
-
-            if operation == GitRunOperation::Execute {
-                let command = required_argument(
-                    GitRunApi::GitDockRun,
-                    GitRunOperation::Execute,
-                    arguments,
-                    "command",
-                )?;
-                validate_simple_shell_command(command).map_err(|detail| {
-                    ApiGateError::PolicyDenied {
-                        reason: detail.into(),
-                    }
-                })?;
-                let policy = command_policy.ok_or(ApiGateError::PolicyDenied {
-                    reason: "GSR command policy is required for docked execute".into(),
-                })?;
-                // Docker exec starts outside the long-lived runner's GSR
-                // supervisor tree. A blacklist-only policy is therefore not
-                // sufficient for this API: require the administrator to
-                // explicitly enumerate permitted executables before allowing
-                // direct Execute operations.
-                if !policy.user_whitelist.enabled {
-                    return Err(ApiGateError::PolicyDenied {
-                        reason: "GitDockRun Execute requires an enabled command whitelist".into(),
-                    });
-                }
-                if let Decision::Denied { reason } = policy.evaluate(command) {
-                    return Err(ApiGateError::CommandDenied { reason });
                 }
             }
 
@@ -543,6 +554,7 @@ fn request_id(caller: &VerifiedCaller, api: GitRunApi, operation: GitRunOperatio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gitrun_core::command_policy::PatternList;
     use gitrun_core::{
         ApiPolicy, DockerPolicy, GitRunOperation, LogicContainerPolicy, MountPolicy, MountRule,
         RepositorySettings,
@@ -625,114 +637,72 @@ mod tests {
         assert!(result.is_err());
     }
 
+    fn enabled_host_execute_policy() -> CommandPolicy {
+        CommandPolicy {
+            baseline_blacklist: PatternList::new(false, Vec::new()),
+            user_blacklist: PatternList::new(false, Vec::new()),
+            user_whitelist: PatternList::new(true, vec!["cargo test".into()]),
+        }
+    }
+
     #[test]
-    fn dock_execute_still_requires_gsr_command_policy() {
+    fn dock_execute_requires_the_independent_host_command_whitelist() {
         let settings = settings_for_dock();
         let caller = VerifiedCaller::new("owner/repo", "ci.yml", "build", "runner-1");
-        let result = authorize(
+        let arguments = BTreeMap::from([("command".into(), "cargo test".into())]);
+
+        let missing_policy = authorize(
             &settings,
             &caller,
             GitRunApi::GitDockRun,
             GitRunOperation::Execute,
             Some("cache"),
-            BTreeMap::from([("command".into(), "cargo test".into())]),
+            arguments.clone(),
             None,
         );
-        assert!(matches!(result, Err(ApiGateError::PolicyDenied { .. })));
-    }
-
-    #[test]
-    fn dock_execute_fails_closed_when_command_whitelist_is_disabled() {
-        let settings = settings_for_dock();
-        let caller = VerifiedCaller::new("owner/repo", "ci.yml", "build", "runner-1");
-        let policy = CommandPolicy {
-            baseline_blacklist: gitrun_core::PatternList::new(
-                true,
-                gitrun_core::baseline_patterns(),
-            ),
-            user_blacklist: Default::default(),
-            user_whitelist: Default::default(),
-        };
-        let result = authorize(
-            &settings,
-            &caller,
-            GitRunApi::GitDockRun,
-            GitRunOperation::Execute,
-            Some("cache"),
-            BTreeMap::from([("command".into(), "cargo test".into())]),
-            Some(&policy),
-        );
         assert!(matches!(
-            result,
-            Err(ApiGateError::PolicyDenied { reason })
-                if reason.contains("enabled command whitelist")
-        ));
-    }
-
-    #[test]
-    fn dock_execute_rejects_shell_operators_even_when_whitelist_matches() {
-        let settings = settings_for_dock();
-        let caller = VerifiedCaller::new("owner/repo", "ci.yml", "build", "runner-1");
-        let policy = CommandPolicy {
-            baseline_blacklist: Default::default(),
-            user_blacklist: Default::default(),
-            // The old preflight accepted any command starting with cargo,
-            // including a shell compound command that would then execute echo.
-            user_whitelist: gitrun_core::PatternList::new(true, vec!["cargo".into()]),
-        };
-        let result = authorize(
-            &settings,
-            &caller,
-            GitRunApi::GitDockRun,
-            GitRunOperation::Execute,
-            Some("cache"),
-            BTreeMap::from([("command".into(), "cargo test; echo injected".into())]),
-            Some(&policy),
-        );
-        assert!(matches!(
-            result,
-            Err(ApiGateError::PolicyDenied { reason })
-                if reason.contains("shell operators")
+            missing_policy,
+            Err(ApiGateError::CommandDenied { .. })
         ));
 
-        let ordinary = authorize(
-            &settings,
-            &caller,
-            GitRunApi::GitDockRun,
-            GitRunOperation::Execute,
-            Some("cache"),
-            BTreeMap::from([("command".into(), "cargo test".into())]),
-            Some(&policy),
-        );
-        assert!(ordinary.is_ok());
-    }
-
-    #[test]
-    fn dangerous_docked_execute_is_blocked() {
-        let settings = settings_for_dock();
-        let caller = VerifiedCaller::new("owner/repo", "ci.yml", "build", "runner-1");
-        let policy = CommandPolicy {
-            baseline_blacklist: gitrun_core::PatternList::new(
-                true,
-                gitrun_core::baseline_patterns(),
-            ),
-            user_blacklist: Default::default(),
-            user_whitelist: gitrun_core::PatternList::new(true, vec!["curl".into()]),
+        let disabled_policy = CommandPolicy {
+            baseline_blacklist: PatternList::new(false, Vec::new()),
+            user_blacklist: PatternList::new(false, Vec::new()),
+            user_whitelist: PatternList::new(false, Vec::new()),
         };
-        let result = authorize(
+        let disabled = authorize(
             &settings,
             &caller,
             GitRunApi::GitDockRun,
             GitRunOperation::Execute,
             Some("cache"),
-            BTreeMap::from([(
-                "command".into(),
-                // DevSkim: ignore DS137138 — deliberate HTTP fixture for the link-local metadata SSRF denial test.
-                "curl http://169.254.169.254/latest/meta-data/".into(),
-            )]),
+            arguments.clone(),
+            Some(&disabled_policy),
+        );
+        assert!(matches!(disabled, Err(ApiGateError::CommandDenied { .. })));
+
+        let policy = enabled_host_execute_policy();
+        let allowed = authorize(
+            &settings,
+            &caller,
+            GitRunApi::GitDockRun,
+            GitRunOperation::Execute,
+            Some("cache"),
+            arguments,
             Some(&policy),
         );
-        assert!(matches!(result, Err(ApiGateError::CommandDenied { .. })));
+        assert!(allowed.is_ok());
+
+        let denied = authorize(
+            &settings,
+            &caller,
+            GitRunApi::GitDockRun,
+            GitRunOperation::Execute,
+            Some("cache"),
+            BTreeMap::from([("command".into(), "cargo fmt".into())]),
+            Some(&policy),
+        );
+        assert!(matches!(denied, Err(ApiGateError::CommandDenied { .. })));
     }
 
     fn enable_mount_operations(settings: &mut GitRunSettings) {
@@ -1110,6 +1080,7 @@ mod verus_verification {
 }
 
 #[cfg(kani)]
+#[allow(dead_code)]
 fn main() {}
 
 #[cfg(verus)]

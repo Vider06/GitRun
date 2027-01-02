@@ -40,12 +40,9 @@ The public API deliberately has no arbitrary shell-operation variant.
 
 ## Runner backends
 
-The scheduler can resolve a dynamic runner to:
+Runner containers are created only through the local Linux Docker daemon. Logic Containers rules that select a VM backend are rejected; named VM Docker daemons are not runner backends.
 
-- the local Linux Docker daemon; or
-- a named VM Docker daemon.
-
-VM routing is driven by Logic Containers rules matching GitHub job labels. VM resolution runs asynchronously so a KVM/VirtualBox decision never stalls reconciliation for unrelated repositories.
+VM provisioning through KVM/libvirt or VirtualBox remains a separate host-management capability. VM definitions and provisioning state are not used to route runner creation.
 
 ## Persistent state
 
@@ -80,7 +77,7 @@ The major trust boundaries are:
 4. Identity -> authoritative GitHub workflow/run/job lookup.
 5. API request -> GSR authorization and repository/resource policy.
 6. Authorized operation -> internal executor.
-7. Executor -> Docker host or VM Docker daemon.
+7. Executor -> local Linux Docker daemon.
 8. GitVault ciphertext -> master/root key.
 
 Runner caches default to per-runner isolation. Repository/global scopes are explicit broader trust decisions. Managed Linux runners use a dedicated GitRun Docker network; the network itself is a segregation point for deployment firewall/proxy policy, not an egress firewall.
@@ -97,6 +94,6 @@ Future Mapping projects the next hour into twelve five-minute buckets, with an o
 
 ## Shared management backend
 
-The management API, policy checks, persistence operations, typed command dispatcher and privileged Control Manager live in the `gitrun-management` crate. The crate's default feature set is headless: CLI, system services and the Control Manager do not link Tauri or require GTK/WebKit. The separately packaged Dashboard is a thin Tauri adapter that enables the optional `desktop` feature and exposes the backend's UI commands. Both the terminal management console and the Dashboard invoke the same management handlers; protected system operations are routed through the allowlisted Unix-domain-socket Control Manager. The CLI launches the Dashboard executable as a separate process and has no direct dependency on the Dashboard crate.
+The management API, policy checks, persistence operations, typed command dispatcher and privileged Control Manager live in the `gitrun-management` crate. The crate's default feature set is headless: CLI, system services and the Control Manager do not link Tauri or require GTK/WebKit. The separately packaged Dashboard is a thin Tauri adapter that enables the optional `desktop` feature and exposes the backend's UI commands. Both the terminal management console and the Dashboard invoke the same management handlers; protected system operations are routed through the same allowlisted Unix-domain-socket Control Manager on systemd, OpenRC and runit. The CLI launches the Dashboard executable as a separate process and has no direct dependency on the Dashboard crate.
 
 <!-- Documentation refresh marker: 2026-11-26 -->

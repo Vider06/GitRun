@@ -342,12 +342,32 @@ pub fn poll_once(
     action: ViolationAction,
     ban_store: &mut BanStore,
 ) -> docker::Result<Vec<PolledViolation>> {
+    poll_once_inner(None, host, policy, action, ban_store)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn poll_once_with_lifecycle_lock(
+    state_dir: &Path,
+    host: &DockerHost,
+    policy: &CommandPolicy,
+    action: ViolationAction,
+    ban_store: &mut BanStore,
+) -> docker::Result<Vec<PolledViolation>> {
+    poll_once_inner(Some(state_dir), host, policy, action, ban_store)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn poll_once_inner(
+    lifecycle_state_dir: Option<&Path>,
+    host: &DockerHost,
+    policy: &CommandPolicy,
+    action: ViolationAction,
+    ban_store: &mut BanStore,
+) -> docker::Result<Vec<PolledViolation>> {
     let mut violations = Vec::new();
     for container_name in docker::all_managed_container_names_on(host)? {
-        // Pin the Docker object identity before inspecting its processes. Every
-        // subsequent read and enforcement action uses this ID, never the
-        // mutable name: a container recreated under the same name between
-        // inspection and enforcement must not be killed as the original.
+        // Pin the Docker object identity before inspecting its processes. The
+        // read-only inspection never waits for GTUU's lifecycle lock.
         let container_id = match docker::container_id_on(host, &container_name) {
             Ok(Some(id)) => id,
             Ok(None) => continue,
@@ -373,7 +393,44 @@ pub fn poll_once(
                           repo: Option<&str>,
                           action: ViolationAction,
                           store: &mut BanStore| {
-                    apply_violation_action(host, target, repo, action, store)
+                    // Persist KillAndBan immediately, even while GTUU owns the
+                    // lifecycle lock. This prevents a concurrent GTUU pass from
+                    // treating the repository as eligible for later creation.
+                    let ban_error = if action == ViolationAction::KillAndBan {
+                        match repo {
+                            Some(repo) => store.ban(repo, DEFAULT_BAN_DURATION).err()
+                                .map(|error| format!("repository ban persistence failed: {error}")),
+                            None => Some("repository label was unavailable; repository ban was not applied".to_owned()),
+                        }
+                    } else {
+                        None
+                    };
+
+                    let _lifecycle_lock = if let Some(state_dir) = lifecycle_state_dir.filter(|_| action != ViolationAction::LogOnly) {
+                        match crate::gtuu::GtuuLock::acquire(state_dir) {
+                            Ok(lock) => Some(lock),
+                            Err(error) => {
+                                let deferred = format!("host-side container termination deferred until the lifecycle lock is available: {error}");
+                                return Some(match ban_error {
+                                    Some(ban) => format!("{ban}; {deferred}"),
+                                    None => deferred,
+                                });
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
+                    let kill_error = if action == ViolationAction::KillAndBan {
+                        apply_violation_action(host, target, repo, ViolationAction::Kill, store)
+                    } else {
+                        apply_violation_action(host, target, repo, action, store)
+                    };
+                    match (ban_error, kill_error) {
+                        (Some(ban), Some(kill)) => Some(format!("{ban}; {kill}")),
+                        (Some(error), None) | (None, Some(error)) => Some(error),
+                        (None, None) => None,
+                    }
                 },
             },
         ));
@@ -586,8 +643,11 @@ pub fn run_with_hosts(
     };
 
     while !should_stop() {
+        // Keep host-side process inspection independent of GTUU's lifecycle
+        // lock. Only the destructive action acquires that lock and is deferred
+        // if GTUU is currently replacing a runner.
         for host in host_provider() {
-            match poll_once(&host, &policy, action, &mut ban_store) {
+            match poll_once_with_lifecycle_lock(state_dir, &host, &policy, action, &mut ban_store) {
                 Ok(violations) => {
                     for violation in &violations {
                         on_violation(violation);

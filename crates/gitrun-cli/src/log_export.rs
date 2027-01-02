@@ -95,7 +95,7 @@ mod linux {
         }
     }
 
-    fn read_line(stream: &mut TcpStream, limit: usize) -> io::Result<String> {
+    pub(super) fn read_line(stream: &mut impl Read, limit: usize) -> io::Result<String> {
         let mut bytes = Vec::with_capacity(64);
         loop {
             let mut byte = [0_u8; 1];
@@ -120,7 +120,7 @@ mod linux {
         stream.write_all(b"\n")
     }
 
-    fn read_payload(stream: &mut TcpStream, header: &str) -> io::Result<Vec<u8>> {
+    pub(super) fn read_payload(stream: &mut impl Read, header: &str) -> io::Result<Vec<u8>> {
         let Some(length_text) = header.strip_prefix("LOGS ") else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -245,7 +245,7 @@ mod linux {
         })
     }
 
-    fn save_dialog(default_name: &str) -> (Option<PathBuf>, bool) {
+    fn save_dialog(default_name: &str) -> io::Result<(Option<PathBuf>, bool, bool)> {
         if desktop_available() {
             let proposed = dirs_downloads().join(default_name);
             if command_exists("zenity") {
@@ -258,17 +258,17 @@ mod linux {
                     ])
                     .arg(format!("--filename={}", proposed.display()))
                     .output();
-                return match result {
+                return Ok(match result {
                     Ok(output) if output.status.success() => {
                         let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                         if value.is_empty() {
-                            (None, true)
+                            (None, true, false)
                         } else {
-                            (Some(PathBuf::from(value)), false)
+                            (Some(PathBuf::from(value)), false, false)
                         }
                     }
-                    _ => (None, true),
-                };
+                    _ => (None, true, false),
+                });
             }
             if command_exists("kdialog") {
                 let result = Command::new("kdialog")
@@ -276,25 +276,108 @@ mod linux {
                     .arg(&proposed)
                     .args(["*.txt|Text files", "--title", "Save GitRun logs"])
                     .output();
-                return match result {
+                return Ok(match result {
                     Ok(output) if output.status.success() => {
                         let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
                         if value.is_empty() {
-                            (None, true)
+                            (None, true, false)
                         } else {
-                            (Some(PathBuf::from(value)), false)
+                            (Some(PathBuf::from(value)), false, false)
                         }
                     }
-                    _ => (None, true),
-                };
+                    _ => (None, true, false),
+                });
             }
         }
-        let downloads = dirs_downloads();
-        if fs::create_dir_all(&downloads).is_ok() {
-            (Some(downloads.join(default_name)), false)
-        } else {
-            (Some(home_dir().join(default_name)), false)
+        let downloads = automatic_download_dir()?;
+        Ok((Some(downloads.join(default_name)), false, true))
+    }
+
+    fn automatic_download_dir() -> io::Result<PathBuf> {
+        let home = env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from);
+        automatic_download_dir_for(home)
+    }
+
+    pub(super) fn automatic_download_dir_for(home: Option<PathBuf>) -> io::Result<PathBuf> {
+        if let Some(home) = home {
+            let downloads = home.join("Downloads");
+            match fs::create_dir_all(&downloads) {
+                Ok(()) => return Ok(downloads),
+                Err(_) => return private_temporary_export_dir(),
+            }
         }
+
+        private_temporary_export_dir()
+    }
+
+    fn private_temporary_export_dir() -> io::Result<PathBuf> {
+        // mkdir is atomic and mode 0700 is applied at creation.
+        use std::os::unix::fs::DirBuilderExt;
+        for _ in 0..16 {
+            let directory = env::temp_dir().join(format!(
+                "gitrun-logs-{}-{}",
+                std::process::id(),
+                random_hex(16)?
+            ));
+            let mut builder = fs::DirBuilder::new();
+            builder.mode(0o700);
+            match builder.create(&directory) {
+                Ok(()) => return Ok(directory),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a private log-export directory",
+        ))
+    }
+
+    pub(super) fn create_automatic_export(
+        directory: &std::path::Path,
+        default_name: &str,
+        payload: &[u8],
+    ) -> io::Result<PathBuf> {
+        let path = std::path::Path::new(default_name);
+        let stem = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("GitRun-logs");
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("txt");
+
+        for attempt in 0..16 {
+            let name = if attempt == 0 {
+                default_name.to_owned()
+            } else {
+                format!("{stem}-{}.{extension}", random_hex(8)?)
+            };
+            let destination = directory.join(name);
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&destination) {
+                Ok(mut file) => {
+                    file.write_all(payload)?;
+                    file.sync_all()?;
+                    return Ok(destination);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a unique log-export filename",
+        ))
     }
 
     fn home_dir() -> PathBuf {
@@ -320,7 +403,7 @@ mod linux {
             .unwrap_or_default()
             .as_secs();
         let default_name = format!("GitRun-logs-{stamp}.txt");
-        let (selected, cancelled) = save_dialog(&default_name);
+        let (selected, cancelled, automatic) = save_dialog(&default_name)?;
         if cancelled {
             return Ok(None);
         }
@@ -332,6 +415,32 @@ mod linux {
         } else {
             path
         };
+        if automatic {
+            let parent = path.parent().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "automatic export has no parent directory",
+                )
+            })?;
+            let saved = create_automatic_export(parent, &default_name, payload)?;
+            if desktop_available() {
+                if command_exists("xdg-open") {
+                    let _ = Command::new("xdg-open")
+                        .arg(&saved)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                } else if command_exists("gio") {
+                    let _ = Command::new("gio")
+                        .arg("open")
+                        .arg(&saved)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                }
+            }
+            return Ok(Some(saved));
+        }
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -618,7 +727,88 @@ pub(crate) fn run(_target: Option<&str>, _source: Option<&str>) -> io::Result<i3
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::linux::{valid_source, valid_target};
+    use super::linux::{read_line, read_payload, valid_source, valid_target};
+    use std::{io::Write, os::unix::net::UnixStream};
+
+    fn stream_with_bytes(bytes: &'static [u8]) -> UnixStream {
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(bytes).unwrap();
+        drop(writer);
+        reader
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn automatic_export_does_not_follow_or_truncate_existing_symlinks() {
+        use std::{
+            fs,
+            os::unix::fs::symlink,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("gitrun-export-test-{unique}"));
+        fs::create_dir(&directory).unwrap();
+        let target = directory.join("target.txt");
+        let link = directory.join("GitRun-logs-123.txt");
+        fs::write(&target, b"preserve me").unwrap();
+        symlink(&target, &link).unwrap();
+
+        let saved =
+            super::linux::create_automatic_export(&directory, "GitRun-logs-123.txt", b"new export")
+                .unwrap();
+
+        assert_ne!(saved, link);
+        assert_eq!(fs::read(&target).unwrap(), b"preserve me");
+        assert_eq!(fs::read(&saved).unwrap(), b"new export");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn automatic_export_falls_back_when_downloads_is_not_a_directory() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let home = std::env::temp_dir().join(format!(
+            "gitrun-export-home-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&home).unwrap();
+        fs::write(home.join("Downloads"), b"not a directory").unwrap();
+
+        let directory = super::linux::automatic_download_dir_for(Some(home.clone())).unwrap();
+        assert_ne!(directory, home.join("Downloads"));
+        assert!(directory.is_dir());
+        assert_eq!(
+            fs::metadata(&directory).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert_eq!(
+            fs::read(home.join("Downloads")).unwrap(),
+            b"not a directory"
+        );
+        fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn automatic_export_directory_is_private_without_home() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let directory = super::linux::automatic_download_dir_for(None).unwrap();
+        let mode = fs::metadata(&directory).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "temporary export directory must not be accessible to group/other"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn ssh_targets_reject_options_and_shell_metacharacters() {
@@ -644,5 +834,41 @@ mod tests {
             "-oProxyCommand@host:/tmp/GitRun-logs-0123456789abcdef0123456789abcdef.txt"
         )
         .is_none());
+    }
+
+    #[test]
+    fn protocol_line_reader_accepts_crlf_and_rejects_oversized_or_invalid_utf8() {
+        let mut valid = stream_with_bytes(b"READY\r\n");
+        assert_eq!(read_line(&mut valid, 5).unwrap(), "READY");
+
+        let mut oversized = stream_with_bytes(b"ABCD\n");
+        assert!(read_line(&mut oversized, 3).is_err());
+
+        let mut invalid_utf8 = stream_with_bytes(b"\xff\n");
+        assert!(read_line(&mut invalid_utf8, 8).is_err());
+    }
+
+    #[test]
+    fn payload_reader_enforces_header_and_size_before_allocating() {
+        let mut invalid_header = stream_with_bytes(b"DATA 3\n");
+        assert!(read_payload(&mut invalid_header, "DATA 3").is_err());
+
+        let mut invalid_length = stream_with_bytes(b"unused");
+        assert!(read_payload(&mut invalid_length, "LOGS 12x").is_err());
+
+        let mut oversized = stream_with_bytes(b"unused");
+        assert!(read_payload(&mut oversized, "LOGS 33554433").is_err());
+
+        let mut too_many_digits = stream_with_bytes(b"unused");
+        assert!(read_payload(&mut too_many_digits, "LOGS 123456789").is_err());
+    }
+
+    #[test]
+    fn payload_reader_returns_exactly_the_declared_bytes() {
+        let mut stream = stream_with_bytes(b"hello");
+        assert_eq!(read_payload(&mut stream, "LOGS 5").unwrap(), b"hello");
+
+        let mut empty = stream_with_bytes(b"");
+        assert!(read_payload(&mut empty, "LOGS 0").unwrap().is_empty());
     }
 }

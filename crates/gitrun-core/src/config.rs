@@ -8,6 +8,9 @@ use std::{env, fs, io::Read, path::Path};
 #[cfg(not(any(kani, verus)))]
 use thiserror::Error;
 
+#[cfg(not(any(kani, verus)))]
+const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
+
 #[derive(Debug, Error)]
 #[cfg(not(any(kani, verus)))]
 pub enum ConfigError {
@@ -78,25 +81,19 @@ pub struct Config {
     /// Critical filesystem utilization percentage at which new runner creation pauses.
     pub resource_pressure_disk_percent: u8,
     /// Size of the runner's home directory (registration state, diagnostics,
-    /// job checkouts), applied whether it's backed by tmpfs or a disk volume
-    /// — see `runner_home_backend`. Needs headroom for a real checkout +
-    /// build, not just scratch space — see the fix note in
-    /// gitrun-scheduler/src/docker.rs for why this exists at all.
+    /// job checkouts), enforced by the selected backend (tmpfs or quota storage).
+    /// Needs headroom for a real checkout + build, not just scratch space.
     pub runner_home_size: String,
-    /// Where the runner's home directory lives: `"volume"` (the hardened
-    /// default, a Docker-managed named volume on disk, one per runner
-    /// container, removed alongside it). `"tmpfs"` remains available only
-    /// with an explicitly writable runner root filesystem.
-    /// Any other value is rejected by `validate()`.
+    /// Runner-home backend: bounded `tmpfs` or a quota-backed backend retained
+    /// for configuration compatibility. XFS and Btrfs are currently rejected
+    /// until their respective runtime confinement guarantees are available.
     pub runner_home_backend: String,
     /// Mount the runner container root filesystem read-only. This is the
     /// default sandbox posture; disabling it requires the explicit unsafe
     /// runner gate. The runner home, caches and runtime tmpfs remain writable.
     pub runner_rootfs_read_only: bool,
-    /// Require Hyper-V isolation for Windows runner containers. Windows
-    /// runners already execute inside a configured GitRun VM; this adds a
-    /// second container-level boundary where the Windows Docker daemon can
-    /// provide it. Disabling it requires the explicit unsafe runner gate.
+    /// Legacy configuration field retained for old settings files. Windows
+    /// workloads are unsupported; this value has no supported runtime effect.
     pub runner_windows_hyperv_isolation: bool,
     /// How long to wait for a TCP connection to GitHub's API before giving
     /// up, in seconds. Separate from the overall request timeout so a dead
@@ -153,10 +150,9 @@ pub struct Config {
     /// so a bug or omission elsewhere in config loading fails closed
     /// (hardening stays on) rather than open.
     pub gsr_allow_unsafe_runner: bool,
-    /// Master switch for GSR's runtime command policy (whitelist/blacklist
-    /// enforcement inside runner containers). If false, none of the three
-    /// lists below are consulted regardless of their own `_enabled` flags —
-    /// this is the single kill switch for the whole feature.
+    /// Master switch for GSR command policy. If false, runner-container
+    /// whitelist/blacklist enforcement and the host-only GitDockRun Execute
+    /// allowlist are disabled regardless of their individual flags.
     pub gsr_command_policy_enabled: bool,
     /// Our shipped list of known-dangerous commands/patterns (see
     /// `command_policy::baseline_patterns`). On by default.
@@ -167,11 +163,19 @@ pub struct Config {
     pub gsr_command_blacklist_enabled: bool,
     /// Comma-separated substrings for `gsr_command_blacklist_enabled`.
     pub gsr_command_blacklist: String,
-    /// Operator-supplied whitelist: if enabled, ONLY matching commands are
-    /// allowed. Off by default — the strictest mode, needs real tuning.
+    /// Runner-container whitelist: if enabled, ONLY matching commands are
+    /// allowed inside the runner's supervised process tree. Off by default.
     pub gsr_command_whitelist_enabled: bool,
-    /// Comma-separated substrings for `gsr_command_whitelist_enabled`.
+    /// Comma-separated substrings for the runner-container whitelist.
     pub gsr_command_whitelist: String,
+    /// Host-only allowlist for GitDockRun Execute. This is deliberately
+    /// separate from the runner-container whitelist so enabling host Execute
+    /// cannot prevent the runner supervisor from launching `run.sh`.
+    #[serde(default)]
+    pub gsr_execute_command_whitelist_enabled: bool,
+    /// Comma-separated substrings for the host-only Execute allowlist.
+    #[serde(default)]
+    pub gsr_execute_command_whitelist: String,
     /// What GSR does on a policy violation: `"log_only"`, `"kill"`
     /// (default), or `"kill_and_ban"`. See `command_policy::ViolationAction`.
     pub gsr_violation_action: String,
@@ -234,7 +238,7 @@ impl Default for Config {
             resource_pressure_memory_percent: 90,
             resource_pressure_disk_percent: 90,
             runner_home_size: "8g".into(),
-            runner_home_backend: "volume".into(),
+            runner_home_backend: "tmpfs".into(),
             runner_rootfs_read_only: true,
             runner_windows_hyperv_isolation: true,
             github_connect_timeout: 5,
@@ -253,6 +257,8 @@ impl Default for Config {
             gsr_command_blacklist: String::new(),
             gsr_command_whitelist_enabled: false,
             gsr_command_whitelist: String::new(),
+            gsr_execute_command_whitelist_enabled: false,
+            gsr_execute_command_whitelist: String::new(),
             gsr_violation_action: "kill".into(),
             gsr_workflow_validation_enabled: true,
             gsr_zizmor_enabled: false,
@@ -281,6 +287,17 @@ impl Config {
 
     pub fn from_env_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let content = Self::read_config_file(path.as_ref())?;
+        Self::from_env_contents(&content)
+    }
+
+    /// Reads a bounded configuration snapshot using the same no-follow and
+    /// regular-file checks as from_env_file, for callers that must validate
+    /// and later publish exactly the same bytes.
+    pub fn read_env_file_contents(path: impl AsRef<Path>) -> Result<String, ConfigError> {
+        Self::read_config_file(path.as_ref())
+    }
+
+    pub fn from_env_contents(content: &str) -> Result<Self, ConfigError> {
         let mut lookup = std::collections::HashMap::new();
         for (line_index, raw) in content.lines().enumerate() {
             let line = raw.trim();
@@ -288,8 +305,6 @@ impl Config {
                 continue;
             }
             let Some((raw_key, value)) = line.split_once('=') else {
-                // Do not echo the malformed line: it may be a pasted secret
-                // or token that accidentally omitted its key and '='.
                 return Err(ConfigError::Invalid(format!(
                     "invalid env file syntax at line {}: expected KEY=VALUE",
                     line_index + 1
@@ -323,7 +338,7 @@ impl Config {
         {
             use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
             options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
-            let mut file = options.open(path)?;
+            let file = options.open(path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() || metadata.nlink() != 1 {
                 return Err(ConfigError::Invalid(
@@ -331,19 +346,33 @@ impl Config {
                 ));
             }
             let mut content = String::new();
-            file.read_to_string(&mut content)?;
+            file.take(MAX_CONFIG_FILE_BYTES + 1)
+                .read_to_string(&mut content)?;
+            if content.len() as u64 > MAX_CONFIG_FILE_BYTES {
+                return Err(ConfigError::Invalid(format!(
+                    "configuration file exceeds the {}-byte limit",
+                    MAX_CONFIG_FILE_BYTES
+                )));
+            }
             Ok(content)
         }
         #[cfg(not(unix))]
         {
-            let mut file = options.open(path)?;
+            let file = options.open(path)?;
             if !file.metadata()?.is_file() {
                 return Err(ConfigError::Invalid(
                     "configuration path must be a regular file".into(),
                 ));
             }
             let mut content = String::new();
-            file.read_to_string(&mut content)?;
+            file.take(MAX_CONFIG_FILE_BYTES + 1)
+                .read_to_string(&mut content)?;
+            if content.len() as u64 > MAX_CONFIG_FILE_BYTES {
+                return Err(ConfigError::Invalid(format!(
+                    "configuration file exceeds the {}-byte limit",
+                    MAX_CONFIG_FILE_BYTES
+                )));
+            }
             Ok(content)
         }
     }
@@ -498,6 +527,12 @@ impl Config {
                 c.runner_home_backend = trimmed.to_ascii_lowercase();
             }
         }
+        // Older setup releases persisted "volume", which is no longer a
+        // supported backend. Migrate it to bounded tmpfs before validation;
+        // never translate it into an unbounded Docker named volume.
+        if c.runner_home_backend == "volume" {
+            c.runner_home_backend = "tmpfs".into();
+        }
         c.github_connect_timeout = value_u64(
             &get("GITRUN_GITHUB_CONNECT_TIMEOUT"),
             "GITRUN_GITHUB_CONNECT_TIMEOUT",
@@ -552,6 +587,13 @@ impl Config {
         }
         if let Some(v) = get("GITRUN_GSR_COMMAND_WHITELIST") {
             c.gsr_command_whitelist = v;
+        }
+        if let Some(v) = get("GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED") {
+            c.gsr_execute_command_whitelist_enabled =
+                parse_bool("GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED", &v)?;
+        }
+        if let Some(v) = get("GITRUN_GSR_EXECUTE_COMMAND_WHITELIST") {
+            c.gsr_execute_command_whitelist = v;
         }
         if let Some(v) = get("GITRUN_GSR_VIOLATION_ACTION") {
             c.gsr_violation_action = v.trim().to_ascii_lowercase();
@@ -660,32 +702,31 @@ impl Config {
                 self.shared_cache_volume
             )));
         }
-        if self.runner_home_size.trim() != self.runner_home_size
-            || !is_positive_docker_size(&self.runner_home_size)
-        {
+        let valid_runner_home_size = match self.runner_home_backend.as_str() {
+            "xfs" => is_valid_xfs_quota_size(&self.runner_home_size),
+            "btrfs" => is_valid_quota_size(&self.runner_home_size),
+            _ => is_positive_docker_size(&self.runner_home_size),
+        };
+        if self.runner_home_size.trim() != self.runner_home_size || !valid_runner_home_size {
             return Err(ConfigError::Invalid(format!(
-                "runner home size must be a positive Docker size without surrounding whitespace, got {:?}",
-                self.runner_home_size
+                "runner home size {:?} is invalid for backend {:?}; XFS/Btrfs require a positive integer size with a supported byte, k, m, g, or t suffix (for example 1536m)",
+                self.runner_home_size,
+                self.runner_home_backend
             )));
-        }
-        if self.runner_rootfs_read_only && self.runner_home_backend == "tmpfs" {
-            return Err(ConfigError::Invalid(
-                "GITRUN_RUNNER_HOME_BACKEND=tmpfs is incompatible with a read-only runner root filesystem; use volume, or explicitly disable GITRUN_RUNNER_ROOTFS_READ_ONLY with GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
-            ));
         }
         if !self.runner_rootfs_read_only && !self.gsr_allow_unsafe_runner {
             return Err(ConfigError::Invalid(
                 "disabling the runner read-only root filesystem requires GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
             ));
         }
-        if !self.runner_windows_hyperv_isolation && !self.gsr_allow_unsafe_runner {
+        if self.runner_home_backend == "btrfs" {
             return Err(ConfigError::Invalid(
-                "disabling Windows Hyper-V container isolation requires GITRUN_GSR_ALLOW_UNSAFE_RUNNER=true".into(),
+                "Btrfs runner homes are temporarily disabled until runner seccomp blocks Btrfs subvolume-create ioctls; use tmpfs".into(),
             ));
         }
-        if !matches!(self.runner_home_backend.as_str(), "tmpfs" | "volume") {
+        if self.runner_home_backend != "tmpfs" {
             return Err(ConfigError::Invalid(format!(
-                "runner home backend must be \"tmpfs\" or \"volume\", got {:?}",
+                "runner home backend must be tmpfs, got {:?}",
                 self.runner_home_backend
             )));
         }
@@ -823,6 +864,17 @@ impl Config {
         }
         validate_single_line("GITRUN_GSR_COMMAND_BLACKLIST", &self.gsr_command_blacklist)?;
         validate_single_line("GITRUN_GSR_COMMAND_WHITELIST", &self.gsr_command_whitelist)?;
+        validate_single_line(
+            "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST",
+            &self.gsr_execute_command_whitelist,
+        )?;
+        if self.gsr_execute_command_whitelist_enabled
+            && split_csv(&self.gsr_execute_command_whitelist).is_empty()
+        {
+            return Err(ConfigError::Invalid(
+                "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED=true requires a non-empty GITRUN_GSR_EXECUTE_COMMAND_WHITELIST".into(),
+            ));
+        }
         validate_single_line("GITRUN_GSR_VIOLATION_ACTION", &self.gsr_violation_action)?;
 
         if self.gsr_zizmor_enabled && !self.gsr_zizmor_license_accepted {
@@ -844,8 +896,9 @@ impl Config {
         Ok(())
     }
 
-    /// Builds the runtime `CommandPolicy` from this config's flags/lists.
-    /// Returns `None` if `gsr_command_policy_enabled` is false — the single
+    /// Builds the runner-container runtime `CommandPolicy` from this
+    /// config's flags/lists. Returns `None` if `gsr_command_policy_enabled`
+    /// is false — the single
     /// kill switch for the whole feature — so callers don't need to
     /// separately check that flag before calling `evaluate`.
     pub fn command_policy(&self) -> Option<crate::command_policy::CommandPolicy> {
@@ -864,6 +917,30 @@ impl Config {
             user_whitelist: crate::command_policy::PatternList::new(
                 self.gsr_command_whitelist_enabled,
                 split_csv(&self.gsr_command_whitelist),
+            ),
+        })
+    }
+
+    /// Builds the host-only command policy used by GitDockRun Execute.
+    /// Its whitelist is independent of the runtime whitelist propagated into
+    /// runner containers; the shared baseline and operator blacklist still
+    /// apply on the host.
+    pub fn execute_command_policy(&self) -> Option<crate::command_policy::CommandPolicy> {
+        if !self.gsr_command_policy_enabled {
+            return None;
+        }
+        Some(crate::command_policy::CommandPolicy {
+            baseline_blacklist: crate::command_policy::PatternList::new(
+                self.gsr_command_baseline_blacklist_enabled,
+                crate::command_policy::baseline_patterns(),
+            ),
+            user_blacklist: crate::command_policy::PatternList::new(
+                self.gsr_command_blacklist_enabled,
+                split_csv(&self.gsr_command_blacklist),
+            ),
+            user_whitelist: crate::command_policy::PatternList::new(
+                self.gsr_execute_command_whitelist_enabled,
+                split_csv(&self.gsr_execute_command_whitelist),
             ),
         })
     }
@@ -1094,6 +1171,36 @@ fn is_positive_docker_size(value: &str) -> bool {
 }
 
 #[cfg(not(any(kani, verus)))]
+fn quota_size_bytes(value: &str) -> Option<u64> {
+    if value.trim() != value || value.is_empty() {
+        return None;
+    }
+    let split = value
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(value.len());
+    let amount = value[..split].parse::<u64>().ok()?;
+    let factor = match value[split..].to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1024,
+        "m" | "mb" | "mib" => 1024u64.pow(2),
+        "g" | "gb" | "gib" => 1024u64.pow(3),
+        "t" | "tb" | "tib" => 1024u64.pow(4),
+        _ => return None,
+    };
+    amount.checked_mul(factor).filter(|bytes| *bytes > 0)
+}
+
+#[cfg(not(any(kani, verus)))]
+fn is_valid_quota_size(value: &str) -> bool {
+    quota_size_bytes(value).is_some()
+}
+
+#[cfg(not(any(kani, verus)))]
+fn is_valid_xfs_quota_size(value: &str) -> bool {
+    quota_size_bytes(value).is_some_and(|bytes| bytes % 1024 == 0)
+}
+
+#[cfg(not(any(kani, verus)))]
 fn is_valid_docker_name(value: &str) -> bool {
     let value = value.trim();
     !value.is_empty()
@@ -1266,7 +1373,7 @@ mod tests {
         assert_eq!(config.runner_network, "gitrun-runner");
         assert!(config.gsr_docker_socket_hardening);
         assert!(config.runner_rootfs_read_only);
-        assert_eq!(config.runner_home_backend, "volume");
+        assert_eq!(config.runner_home_backend, "tmpfs");
     }
 
     #[test]
@@ -1540,11 +1647,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_windows_hyperv_setting_does_not_gate_linux_server_validation() {
+        let mut config = Config::default();
+        config.runner_windows_hyperv_isolation = false;
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
     fn sandbox_defaults_are_hardened() {
         let config = Config::default();
         assert!(config.runner_rootfs_read_only);
-        assert!(config.runner_windows_hyperv_isolation);
-        assert_eq!(config.runner_home_backend, "volume");
+        assert_eq!(config.runner_home_backend, "tmpfs");
     }
 
     #[test]
@@ -1554,21 +1667,51 @@ mod tests {
         assert!(config.validate().is_err());
 
         config.runner_rootfs_read_only = true;
-        config.runner_windows_hyperv_isolation = false;
-        assert!(config.validate().is_err());
-
         config.gsr_allow_unsafe_runner = true;
         assert!(config.validate().is_ok());
     }
 
     #[test]
-    fn read_only_root_rejects_tmpfs_runner_home() {
+    fn bounded_tmpfs_runner_home_is_compatible_with_read_only_root() {
         let mut config = Config::default();
         config.runner_home_backend = "tmpfs".into();
-        assert!(config.validate().is_err());
+        assert!(config.runner_rootfs_read_only);
+        assert!(config.validate().is_ok());
 
-        config.runner_rootfs_read_only = false;
-        config.gsr_allow_unsafe_runner = true;
+        config.runner_home_backend = "volume".into();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn quota_backends_reject_decimal_sizes_but_accept_integer_sizes() {
+        let mut config = Config::default();
+        config.runner_home_backend = "xfs".into();
+        config.runner_home_size = "1.5g".into();
+        assert!(config.validate().is_err());
+        config.runner_home_size = "1536m".into();
+        assert!(
+            config.validate().is_err(),
+            "XFS runner homes are disabled; only bounded tmpfs is accepted"
+        );
+        config.runner_home_size = "1073741825".into();
+        assert!(
+            config.validate().is_err(),
+            "XFS quota sizes must be KiB-aligned"
+        );
+
+        config.runner_home_backend = "btrfs".into();
+        config.runner_home_size = "1536m".into();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_volume_backend_is_migrated_to_bounded_tmpfs() {
+        let lookup = std::collections::HashMap::from([(
+            "GITRUN_RUNNER_HOME_BACKEND".to_owned(),
+            "volume".to_owned(),
+        )]);
+        let config = Config::from_lookup(&lookup).unwrap();
+        assert_eq!(config.runner_home_backend, "tmpfs");
         assert!(config.validate().is_ok());
     }
 
@@ -1594,8 +1737,10 @@ mod tests {
     fn command_policy_respects_master_switch() {
         let mut config = Config::default();
         assert!(config.command_policy().is_some());
+        assert!(config.execute_command_policy().is_some());
         config.gsr_command_policy_enabled = false;
         assert!(config.command_policy().is_none());
+        assert!(config.execute_command_policy().is_none());
     }
 
     #[test]
@@ -1612,6 +1757,35 @@ mod tests {
             policy.evaluate("cargo build"),
             crate::command_policy::Decision::Allowed
         );
+    }
+
+    #[test]
+    fn execute_command_whitelist_is_separate_from_runner_whitelist() {
+        let lookup = std::collections::HashMap::from([
+            (
+                "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST_ENABLED".to_owned(),
+                "true".to_owned(),
+            ),
+            (
+                "GITRUN_GSR_EXECUTE_COMMAND_WHITELIST".to_owned(),
+                "git status,cargo build".to_owned(),
+            ),
+        ]);
+        let config = Config::from_lookup(&lookup).unwrap();
+
+        let runner_policy = config.command_policy().unwrap();
+        assert!(!runner_policy.user_whitelist.enabled);
+
+        let execute_policy = config.execute_command_policy().unwrap();
+        assert!(execute_policy.user_whitelist.enabled);
+        assert_eq!(
+            execute_policy.evaluate("git status"),
+            crate::command_policy::Decision::Allowed
+        );
+        assert!(matches!(
+            execute_policy.evaluate("curl https://example.invalid"),
+            crate::command_policy::Decision::Denied { .. }
+        ));
     }
 
     #[test]

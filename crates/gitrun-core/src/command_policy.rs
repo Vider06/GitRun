@@ -378,9 +378,76 @@ pub struct CommandPolicy {
 
 #[cfg(not(any(kani, verus)))]
 impl CommandPolicy {
+    /// Evaluate a conventional command string whose first token is the
+    /// executable and whose remaining tokens are its operational arguments.
+    /// Callers that already have an argv vector should use
+    /// `evaluate_invocation` instead of reconstructing this representation.
     pub fn evaluate(&self, command: &str) -> Decision {
-        let normalized = normalize_command(command);
+        let tokens = normalize_command_whitespace(command)
+            .split(' ')
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let Some(executable) = tokens.first() else {
+            return self.evaluate_invocation("", &[]);
+        };
+        self.evaluate_invocation(executable, &tokens[1..])
+    }
 
+    /// Evaluate one exec operation without flattening executable identity,
+    /// `argv[0]`, and operational arguments into an ambiguous command string.
+    /// `executable` comes from the exec pathname; `arguments` contains only
+    /// `argv[1..]`. In particular, tracee-controlled `argv[0]` is never consulted
+    /// for whitelist authorization.
+    pub fn evaluate_invocation(&self, executable: &str, arguments: &[String]) -> Decision {
+        let command = std::iter::once(executable)
+            .chain(arguments.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let blacklist_command = normalize_command(&command);
+
+        if let Some(pattern) = self.baseline_blacklist.matches(&blacklist_command) {
+            return Decision::Denied {
+                reason: format!("matched baseline blacklist pattern {pattern:?}"),
+            };
+        }
+        if let Some(pattern) = self.user_blacklist.matches(&blacklist_command) {
+            return Decision::Denied {
+                reason: format!("matched user blacklist pattern {pattern:?}"),
+            };
+        }
+        if self.user_whitelist.enabled {
+            let allowed = self
+                .user_whitelist
+                .patterns
+                .iter()
+                .any(|pattern| whitelist_invocation_matches(pattern, executable, arguments));
+            if !allowed {
+                return Decision::Denied {
+                    reason: "command not present in whitelist".into(),
+                };
+            }
+        }
+        Decision::Allowed
+    }
+
+    /// Evaluate an execve call while retaining the tracee-controlled `argv[0]`.
+    /// Multicall dispatchers can change behavior based on `argv[0]`, so it is
+    /// included in blacklist inspection and must identify the same executable
+    /// basename before a whitelist can authorize the invocation.
+    pub fn evaluate_execve(
+        &self,
+        executable: &str,
+        argv0: Option<&str>,
+        arguments: &[String],
+    ) -> Decision {
+        let argv0 = argv0.unwrap_or_default();
+        let full_command = std::iter::once(executable)
+            .chain(std::iter::once(argv0))
+            .chain(arguments.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let normalized = normalize_command(&full_command);
         if let Some(pattern) = self.baseline_blacklist.matches(&normalized) {
             return Decision::Denied {
                 reason: format!("matched baseline blacklist pattern {pattern:?}"),
@@ -391,17 +458,23 @@ impl CommandPolicy {
                 reason: format!("matched user blacklist pattern {pattern:?}"),
             };
         }
-        if self.user_whitelist.enabled {
-            let allowed = self
+        let executable_name = executable.rsplit('/').next().unwrap_or(executable);
+        let argv0_name = argv0.rsplit('/').next().unwrap_or(argv0);
+        if self.user_whitelist.enabled && argv0_name != executable_name {
+            return Decision::Denied {
+                reason: "argv[0] changes executable dispatch identity".into(),
+            };
+        }
+        if self.user_whitelist.enabled
+            && !self
                 .user_whitelist
                 .patterns
                 .iter()
-                .any(|pattern| whitelist_pattern_matches(pattern, &normalized));
-            if !allowed {
-                return Decision::Denied {
-                    reason: "command not present in whitelist".into(),
-                };
-            }
+                .any(|pattern| whitelist_invocation_matches(pattern, executable, arguments))
+        {
+            return Decision::Denied {
+                reason: "command not present in whitelist".into(),
+            };
         }
         Decision::Allowed
     }
@@ -443,12 +516,15 @@ fn contains_pattern_at_token_boundaries(haystack: &str, needle: &str) -> bool {
 
 /// Canonicalize shell whitespace without attempting to parse shell syntax.
 #[cfg(not(any(kani, verus)))]
+fn normalize_command_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Normalize ASCII case only for blacklist matching, whose documented
+/// semantics are intentionally case-insensitive.
+#[cfg(not(any(kani, verus)))]
 fn normalize_command(value: &str) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
+    normalize_command_whitespace(value).to_ascii_lowercase()
 }
 
 /// A whitelist entry must describe the executable and, when present,
@@ -503,54 +579,30 @@ fn whitelist_executable_name(executable: &str) -> Option<&str> {
 }
 
 #[cfg(not(any(kani, verus)))]
-fn whitelist_pattern_matches(pattern: &str, command_normalized: &str) -> bool {
-    let pattern = normalize_command(pattern);
+fn whitelist_invocation_matches(pattern: &str, executable: &str, arguments: &[String]) -> bool {
+    let pattern = normalize_command_whitespace(pattern);
     if pattern.is_empty() {
         return false;
     }
 
     let pattern_tokens = pattern.split(' ').collect::<Vec<_>>();
-    let command_tokens = command_normalized.split(' ').collect::<Vec<_>>();
-
-    // A single-token whitelist entry authorizes the executable only.
-    // Searching every argument would let an unrelated command smuggle an
-    // allowed word later in argv (for example, `python evil.py cargo`).
-    // Wrapper commands must be explicitly allowlisted as the executable.
-    if pattern_tokens.len() == 1 {
-        let Some(executable) = command_tokens.first() else {
-            return false;
-        };
-        return whitelist_executable_name(executable) == Some(pattern_tokens[0]);
-    }
-
-    let Some(command_executable) = command_tokens.first() else {
-        return false;
-    };
-    let Some(executable_name) = whitelist_executable_name(command_executable) else {
+    let Some(executable_name) = whitelist_executable_name(executable) else {
         return false;
     };
     if executable_name != pattern_tokens[0] {
         return false;
     }
 
-    // The GSR supervisor formats execve as path, argv[0], argv[1..], so
-    // argv[0] commonly duplicates the executable. Direct callers/tests may
-    // provide the conventional executable, argv[1..] form instead.
-    let args_start = if command_tokens
-        .get(1)
-        .and_then(|token| whitelist_executable_name(token))
-        .is_some_and(|token| token == executable_name)
-    {
-        2
-    } else {
-        1
-    };
-
+    // The executable path is authoritative. argv[0] is deliberately absent
+    // from this interface; only actual operational arguments are compared.
     let expected_args = &pattern_tokens[1..];
-    let actual_args = command_tokens.get(args_start..).unwrap_or_default();
-    actual_args.starts_with(expected_args)
+    arguments.len() >= expected_args.len()
+        && arguments
+            .iter()
+            .take(expected_args.len())
+            .map(String::as_str)
+            .eq(expected_args.iter().copied())
 }
-
 /// Our shipped baseline: commands/patterns with essentially no legitimate
 /// use inside a CI job container, chosen to cover the vectors most
 /// commonly seen in self-hosted-runner compromise write-ups — privilege
@@ -910,6 +962,46 @@ mod tests {
     }
 
     #[test]
+    fn whitelist_argument_matching_preserves_case_sensitive_operations() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::new(true, vec!["git clean -d".into()]),
+        };
+
+        // Git distinguishes -d (remove empty directories) from -D
+        // (remove untracked directories containing files). Authorization
+        // must not erase that distinction before Docker receives argv.
+        assert_eq!(policy.evaluate("git clean -d"), Decision::Allowed);
+        assert!(matches!(
+            policy.evaluate("git clean -D"),
+            Decision::Denied { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate("GIT clean -d"),
+            Decision::Denied { .. }
+        ));
+    }
+
+    #[test]
+    fn blacklist_matching_remains_case_insensitive() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::new(true, vec!["dangerous-operation".into()]),
+            user_whitelist: PatternList::default(),
+        };
+
+        assert!(matches!(
+            policy.evaluate("tool dangerous-operation"),
+            Decision::Denied { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate("TOOL DANGEROUS-OPERATION"),
+            Decision::Denied { .. }
+        ));
+    }
+
+    #[test]
     fn whitelist_multiword_pattern_matches_executable_and_initial_arguments() {
         let policy = CommandPolicy {
             baseline_blacklist: PatternList::default(),
@@ -917,14 +1009,10 @@ mod tests {
             user_whitelist: PatternList::new(true, vec!["cargo build --release".into()]),
         };
 
-        // Direct command form and the supervisor's path/argv form both match,
-        // including additional trailing arguments.
+        // Direct command strings use their first token as the executable;
+        // every following token is an operational argument.
         assert_eq!(
             policy.evaluate("cargo build --release --locked"),
-            Decision::Allowed
-        );
-        assert_eq!(
-            policy.evaluate("/usr/bin/cargo cargo build --release --locked"),
             Decision::Allowed
         );
         assert_eq!(
@@ -932,20 +1020,120 @@ mod tests {
             Decision::Allowed
         );
 
+        // Structured exec authorization receives the executable pathname and
+        // argv[1..]. A repeated executable name is a real argument and cannot
+        // be guessed away by comparing it to the executable basename.
+        assert_eq!(
+            policy.evaluate_invocation(
+                "/usr/bin/cargo",
+                &["build".into(), "--release".into(), "--locked".into()]
+            ),
+            Decision::Allowed
+        );
+        assert!(matches!(
+            policy.evaluate_invocation(
+                "/usr/bin/cargo",
+                &["cargo".into(), "build".into(), "--release".into()]
+            ),
+            Decision::Denied { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate("cargo cargo build --release"),
+            Decision::Denied { .. }
+        ));
         assert!(matches!(
             policy.evaluate("cargo test"),
             Decision::Denied { .. }
         ));
+
         // The whitelisted phrase appearing later in another executable's
         // arguments must not authorize that executable.
         assert!(matches!(
-            policy.evaluate("/usr/bin/python python malicious.py cargo build --release"),
+            policy.evaluate("/usr/bin/python malicious.py cargo build --release"),
             Decision::Denied { .. }
         ));
         assert!(matches!(
             policy.evaluate("echo cargo build --release"),
             Decision::Denied { .. }
         ));
+    }
+
+    #[test]
+    fn structured_whitelist_never_uses_argv0_as_an_operational_argument() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::default(),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::new(true, vec!["cargo build".into()]),
+        };
+
+        // The supervisor passes only argv[1..]. A tracee-controlled argv[0]
+        // such as "build" cannot satisfy the required operational prefix.
+        assert!(matches!(
+            policy.evaluate_invocation("/usr/bin/cargo", &[]),
+            Decision::Denied { .. }
+        ));
+        assert_eq!(
+            policy.evaluate_invocation("/usr/bin/cargo", &["build".into()]),
+            Decision::Allowed
+        );
+        assert!(matches!(
+            policy.evaluate_invocation("/usr/bin/cargo", &["test".into()]),
+            Decision::Denied { .. }
+        ));
+    }
+
+    #[test]
+    fn blacklist_only_policy_allows_a_different_argv0_basename() {
+        let policy = baseline_only();
+        assert_eq!(
+            policy.evaluate_execve("/usr/bin/true", Some("build-worker"), &[]),
+            Decision::Allowed
+        );
+    }
+
+    #[test]
+    fn execve_authorization_preserves_argv0_dispatch_identity() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::new(true, vec!["nsenter".into()]),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::new(true, vec!["git status".into()]),
+        };
+        assert!(matches!(
+            policy.evaluate_execve("/usr/bin/busybox", Some("nsenter"), &[]),
+            Decision::Denied { .. }
+        ));
+        assert!(matches!(
+            policy.evaluate_execve("/usr/bin/git", Some("git-clean"), &["status".into()]),
+            Decision::Denied { .. }
+        ));
+        assert_eq!(
+            policy.evaluate_execve("/usr/bin/git", Some("git"), &["status".into()]),
+            Decision::Allowed
+        );
+    }
+
+    #[test]
+    fn command_policy_entry_points_agree_for_the_same_executable_and_argv() {
+        let policy = CommandPolicy {
+            baseline_blacklist: PatternList::new(true, baseline_patterns()),
+            user_blacklist: PatternList::default(),
+            user_whitelist: PatternList::new(true, vec!["cargo".into()]),
+        };
+        let allowed_args = vec!["test".to_owned(), "--release".to_owned()];
+        let from_command = policy.evaluate("cargo test --release");
+        let from_invocation = policy.evaluate_invocation("cargo", &allowed_args);
+        let from_execve = policy.evaluate_execve("cargo", Some("cargo"), &allowed_args);
+        assert_eq!(from_command, Decision::Allowed);
+        assert_eq!(from_command, from_invocation);
+        assert_eq!(from_invocation, from_execve);
+
+        let denied_args = vec!["rm".to_owned(), "-rf".to_owned(), "/".to_owned()];
+        let from_command = policy.evaluate("sudo rm -rf /");
+        let from_invocation = policy.evaluate_invocation("sudo", &denied_args);
+        let from_execve = policy.evaluate_execve("sudo", Some("sudo"), &denied_args);
+        assert!(matches!(from_command, Decision::Denied { .. }));
+        assert_eq!(from_command, from_invocation);
+        assert_eq!(from_invocation, from_execve);
     }
 
     #[test]

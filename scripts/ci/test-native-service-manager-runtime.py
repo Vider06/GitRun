@@ -218,6 +218,16 @@ class ServiceManagerCase:
 
     def start_container(self) -> None:
         self.docker("pull", self.image, timeout=900)
+        # Register the name before asking the daemon to create the detached
+        # container. The surviving CI parent can then clean it up even if this
+        # process group is killed before case.close() runs.
+        registry = os.environ.get("GITRUN_NATIVE_SERVICE_E2E_CONTAINER_REGISTRY")
+        if registry:
+            registry_path = Path(registry)
+            with registry_path.open("a", encoding="utf-8") as handle:
+                handle.write(self.container + "\\n")
+                handle.flush()
+                os.fsync(handle.fileno())
         self.docker(
             "run",
             "-d",

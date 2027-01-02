@@ -164,10 +164,10 @@ pub struct Config {
     pub gsr_command_blacklist_enabled: bool,
     /// Comma-separated substrings for `gsr_command_blacklist_enabled`.
     pub gsr_command_blacklist: String,
-    /// Operator-supplied whitelist: if enabled, ONLY matching commands are
-    /// allowed. Off by default — the strictest mode, needs real tuning.
+    /// Runner-container whitelist: if enabled, ONLY matching commands are
+    /// allowed inside the runner's supervised process tree. Off by default.
     pub gsr_command_whitelist_enabled: bool,
-    /// Comma-separated substrings for `gsr_command_whitelist_enabled`.
+    /// Comma-separated substrings for the runner-container whitelist.
     pub gsr_command_whitelist: String,
     /// Host-only allowlist for GitDockRun Execute. This is deliberately
     /// separate from the runner-container whitelist so enabling host Execute
@@ -897,8 +897,9 @@ impl Config {
         Ok(())
     }
 
-    /// Builds the runtime `CommandPolicy` from this config's flags/lists.
-    /// Returns `None` if `gsr_command_policy_enabled` is false — the single
+    /// Builds the runner-container runtime `CommandPolicy` from this
+    /// config's flags/lists. Returns `None` if `gsr_command_policy_enabled`
+    /// is false — the single
     /// kill switch for the whole feature — so callers don't need to
     /// separately check that flag before calling `evaluate`.
     pub fn command_policy(&self) -> Option<crate::command_policy::CommandPolicy> {

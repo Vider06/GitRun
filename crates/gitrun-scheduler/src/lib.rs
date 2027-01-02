@@ -2686,7 +2686,7 @@ fn execute(
                                         "gitrun.repo",
                                     )?
                                     .as_deref()
-                                        .is_some_and(|value| value.eq_ignore_ascii_case(repo))
+                                    .is_some_and(|value| value.eq_ignore_ascii_case(repo))
                                     && docker::container_label_on(
                                         &record.host,
                                         &successor_id,

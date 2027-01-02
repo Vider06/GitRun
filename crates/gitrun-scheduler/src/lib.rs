@@ -2812,6 +2812,18 @@ fn execute(
                     // only the exact container whose immutable labels were
                     // validated above, then retry creation under the same name.
                     ensure_current_container_identity(&record.host, successor_name, &successor_id)?;
+                    if let Some(failed_runner) =
+                        runners.iter().find(|runner| runner.name == successor_name)
+                    {
+                        if failed_runner.busy
+                            || client
+                                .find_active_workflow_job_for_runner(repo, successor_name)?
+                                .is_some()
+                        {
+                            return Ok(None);
+                        }
+                        client.delete_runner(repo, failed_runner.id)?;
+                    }
                     docker::remove_container_on(&record.host, &successor_id)?;
                 } else {
                     let Some(successor_runner) =
